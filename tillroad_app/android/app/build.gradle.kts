@@ -26,7 +26,12 @@ if (hasReleaseKeystore) {
 
 android {
     namespace = "com.tillroad.app"
-    compileSdk = flutter.compileSdkVersion
+    // ★ 硬编码 37：permission_handler_android（14.1.1）从 14.0.0 起要求
+    //   「依赖它的工程必须 compileSdk >= 37」，用 flutter.compileSdkVersion（当前 36）
+    //   会在 :app:checkReleaseAarMetadata 直接 FAILURE。
+    //   另：本机 SDK 目录名是 `android-37.0`，AGP 找的是 `android-37`，
+    //   已建 junction 指向；换机器时要重建（命令见 README 分发前检查清单）。
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

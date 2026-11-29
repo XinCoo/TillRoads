@@ -1242,3 +1242,178 @@ test('m32773 决策：overwrite 覆盖同 hash 的题（保留 id 与归属）�
     c.release();
   }
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ★ m36083 第 1 批：JSON 导入的字段兼容与格式识别
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 按题干前缀取本用户的题（含本轮新增的 formula_text / difficulty / tags）。 */
+async function ownQuestionsByStemPrefix(prefix) {
+  const c = await pool.connect();
+  try {
+    const r = await c.query(
+      `SELECT id, stem, type, answer, formula_text, difficulty, tags, generation_meta
+         FROM questions
+        WHERE owner_user_id = $1 AND deleted_at IS NULL AND stem LIKE $2
+        ORDER BY stem ASC`,
+      [seed.userId, `${prefix}%`],
+    );
+    return r.rows;
+  } finally {
+    c.release();
+  }
+}
+
+/** 造一份带 subject/node 之外「富字段」的 JSON 题库。 */
+function richJsonPayload(stemPrefix, questions) {
+  return {
+    questions: questions.map((q) => ({
+      type: 'choice',
+      stem: `${stemPrefix}${q.n}`,
+      options: [
+        { key: 'A', text: '选项甲' },
+        { key: 'B', text: '选项乙' },
+      ],
+      answer: 'A',
+      analysis: '解析文本',
+      ...q.extra,
+    })),
+  };
+}
+
+test('m36083 C3：JSON 里的 formula_text / difficulty / tags 双写法都能入库', skipOpt, async () => {
+  const prefix = 'm36083富字段';
+  const payload = richJsonPayload(prefix, [
+    // 第 1 题：snake_case + 英文 difficulty + 数组 tags
+    { n: '1：公式题', extra: { formula_text: 'x^2 + y^2 = z^2', difficulty: 'hard', tags: ['代数', '公式'] } },
+    // 第 2 题：camelCase + 中文 difficulty + 顿号字符串 tags
+    { n: '2：驼峰题', extra: { formulaText: 'a + b = c', difficulty: '简单', tags: '几何、面积' } },
+    // 第 3 题：三样都没有（不该被塞进默认值）
+    { n: '3：普通题', extra: {} },
+  ]);
+
+  const res = await req('POST', '/questions/import', {
+    filename: 'rich-3.json',
+    mime: 'application/json',
+    content_base64: Buffer.from(JSON.stringify(payload), 'utf8').toString('base64'),
+    subject_id: seed.subjectId,
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal(res.data.imported.new, 3, '三题都应入库');
+
+  // 统计侧：验证「字段确实被解析到了」——0 说明 JSON 里的键被吞了。
+  assert.equal(res.data.stats.formula_text_count, 2, '两题带公式');
+  assert.equal(res.data.stats.difficulty_count, 2, '两题带难度');
+  assert.equal(res.data.stats.tags_count, 2, '两题带标签');
+
+  const rows = await ownQuestionsByStemPrefix(prefix);
+  assert.equal(rows.length, 3, '库里应有三道题');
+
+  const byN = new Map(rows.map((r) => [r.stem.slice(prefix.length, prefix.length + 1), r]));
+  const first = byN.get('1');
+  const second = byN.get('2');
+  const third = byN.get('3');
+
+  // 第 1 题：snake_case 直接落库
+  assert.equal(first.formula_text, 'x^2 + y^2 = z^2');
+  assert.equal(first.difficulty, 'hard', '英文难度原样落库');
+  assert.deepEqual(first.tags, ['代数', '公式']);
+
+  // 第 2 题：camelCase 被 pickField 读到；中文难度归一成 medium；顿号字符串拆成数组
+  assert.equal(second.formula_text, 'a + b = c', 'camelCase formulaText 也要读到');
+  assert.equal(second.difficulty, 'easy', '中文「简单」必须归一成 easy');
+  assert.deepEqual(second.tags, ['几何', '面积'], '顿号要拆开');
+
+  // 第 3 题：三样全空，不能被塞默认值
+  assert.equal(third.formula_text, null);
+  assert.equal(third.difficulty, null, '没写难度就必须是 null，不能默认 easy/medium');
+  assert.deepEqual(third.tags, null);
+});
+
+test('m36083 C2：AI 自报 needs_review 的题会被统计并写进 generation_meta', skipOpt, async () => {
+  const prefix = 'm36083待校对';
+  const payload = {
+    questions: [
+      {
+        type: 'short_answer',
+        stem: `${prefix}1：自报需校对`,
+        answer: '略',
+        needs_review: true,
+        review_note: '答案可能不完整',
+      },
+      {
+        type: 'short_answer',
+        stem: `${prefix}2：驼峰自报`,
+        answer: '略',
+        needsReview: true,
+        reviewNote: '题干有缺字',
+      },
+      {
+        type: 'short_answer',
+        stem: `${prefix}3：未自报`,
+        answer: '略',
+      },
+    ],
+  };
+
+  const res = await req('POST', '/questions/import', {
+    filename: 'review-3.json',
+    mime: 'application/json',
+    content_base64: Buffer.from(JSON.stringify(payload), 'utf8').toString('base64'),
+    subject_id: seed.subjectId,
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal(res.data.imported.new, 3);
+
+  // D1：AI 自报的题数
+  assert.equal(res.data.stats.needs_review_count, 2, '两道题 AI 自报需校对');
+  // D2：题干前 30 字列表（供结果页定位）
+  assert.equal(res.data.stats.needs_review_stems.length, 2);
+  assert.ok(
+    res.data.stats.needs_review_stems.every((s) => s.startsWith(prefix)),
+    '列表里应是题干而不是别的字段',
+  );
+
+  const rows = await ownQuestionsByStemPrefix(prefix);
+  assert.equal(rows.length, 3);
+  const byN = new Map(rows.map((r) => [r.stem.slice(prefix.length, prefix.length + 1), r]));
+
+  assert.equal(byN.get('1').generation_meta.needs_review, true);
+  assert.equal(byN.get('1').generation_meta.review_note, '答案可能不完整', 'review_note 要进 generation_meta');
+  assert.equal(byN.get('2').generation_meta.needs_review, true, 'camelCase needsReview 也要认');
+  assert.equal(byN.get('2').generation_meta.review_note, '题干有缺字');
+  assert.equal(byN.get('3').generation_meta.needs_review, false, '没自报的题不该被标记');
+  assert.equal(byN.get('3').generation_meta.review_note, undefined);
+});
+
+test('m36083 B：MIME 是 octet-stream 时靠扩展名兜底仍能导入 JSON', skipOpt, async () => {
+  // Android 上 .json 常被系统选择器报成 application/octet-stream；
+  // extract.detectKind 是「MIME 优先、扩展名兜底」，这里锁住兜底分支。
+  const prefix = 'm36083兜底';
+  const payload = {
+    questions: [
+      { type: 'judge', stem: `${prefix}1：兜底第一题`, answer: '正确' },
+      { type: 'judge', stem: `${prefix}2：兜底第二题`, answer: '错误' },
+    ],
+  };
+
+  const res = await req('POST', '/questions/import', {
+    filename: 'fallback-2.json',
+    mime: 'application/octet-stream',
+    content_base64: Buffer.from(JSON.stringify(payload), 'utf8').toString('base64'),
+    subject_id: seed.subjectId,
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal(res.data.imported.new, 2, '扩展名兜底没生效会走到 415');
+  assert.equal(res.data.stats.kind, 'json', '识别出的 kind 必须是 json');
+
+  // 扩展名不在白名单的对象走「所有文件」也得能判出来：
+  // 用 .tillroad.gz 这种怪后缀时应直接 415（兜底只认已知扩展名）。
+  const unknown = await req('POST', '/questions/import', {
+    filename: 'unknown-2.weird',
+    mime: 'application/octet-stream',
+    content_base64: Buffer.from(JSON.stringify(payload), 'utf8').toString('base64'),
+    subject_id: seed.subjectId,
+  });
+  assert.equal(unknown.status, 415, '未知扩展名 + 通用 MIME 应该是 415');
+});

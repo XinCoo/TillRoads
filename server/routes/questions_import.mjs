@@ -279,6 +279,9 @@ export async function previewImport(pool, body = {}, ownerUserId = null) {
       bytes: Buffer.byteLength(extracted.text ?? '', 'utf8'),
       total: split.total ?? split.questions.length,
       sanitized: sanitizedCount,
+      // ★ m36083 C2：预检也告诉前端「N 道题 AI 标记为需人工校对」，
+      //   让用户在确认导入前就知道有多少题要回看。
+      needs_review_count: split.needsReviewCount ?? 0,
     },
   };
 }
@@ -329,12 +332,21 @@ function toCreateInput(question, ctx) {
   const type = useDetected ? detected.type : ctx.default_type;
 
   // generation_meta 记录本次的识别结论（jsonb，列已存在，不需要迁移）。
+  //
+  // ★ m36083 C2：`needs_review` 现在有两个来源 ——
+  //   ① AI 在题干里自报的 `needs_review: true`（json_import 已归一到 `flagged_for_review`）；
+  //   ② 规则层识别不确定（detected.needsReview）。
+  //   两者任一为真就记 true：只要有一条理由让人工看一眼，就该看一眼。
+  //   `review_note` 是 AI 给的校对提示，不属于 schema 列，只存在这里。
+  const reviewFlag =
+    question.flagged_for_review === true || (detected ? detected.needsReview === true : true);
   const generation_meta = {
     type_source: useDetected ? 'auto' : 'default',
     detected_type: detected?.type ?? null,
     confidence: detected?.confidence ?? null,
-    needs_review: detected ? detected.needsReview === true : true,
+    needs_review: reviewFlag,
     reason: detected?.reason ?? null,
+    ...(question.review_note ? { review_note: question.review_note } : {}),
   };
 
   return {
@@ -347,6 +359,12 @@ function toCreateInput(question, ctx) {
     options: question.options,
     answer: question.answer,
     analysis: question.analysis,
+    // ★ m36083 C3：JSON 里带的公式 / 难度 / 标签。
+    //   formula_text 尤其重要：它参与 content_hash 计算（core.normalizeQuestionText 第三参），
+    //   不注入就相等两道题 hash 不一致，重导入时判不住重。
+    formula_text: question.formula_text ?? null,
+    difficulty: question.difficulty ?? null,
+    tags: question.tags ?? null,
     // ★ m17431：归属由服务端按 token 决定（ctx.owner_user_id），
     //   不信任请求体里的 user_id。缺省 null = 公共题。
     owner_user_id: ctx.owner_user_id ?? null,
@@ -624,7 +642,12 @@ export async function runImport(pool, body = {}, ownerUserId = null) {
 
     // 题型识别统计：自动识别成功 / 需要人工确认。
     const typeDetected = candidates.filter((c) => c.generation_meta.type_source === 'auto').length;
+    // ★ m36083 C2：`needs_review` 现在包含「AI 自报」与「规则层不确定」两种来源，
+    //   两条都算进 typeNeedsReview；另外单独给 AI 自报的题数，供结果页展示
+    //   「其中 N 道题 AI 标记为需人工校对」（任务 D1）。
     const typeNeedsReview = candidates.filter((c) => c.generation_meta.needs_review === true).length;
+    const aiFlaggedQuestions = split.questions.filter((q) => q.flagged_for_review === true);
+    const needsReviewCount = split.needsReviewCount ?? aiFlaggedQuestions.length;
 
     // 题干/选项里的图片占位：MVP 不落存储，但要把数量告诉用户，
     // 否则「我的题图去哪了」会成为最常见的支持问题。
@@ -761,6 +784,19 @@ export async function runImport(pool, body = {}, ownerUserId = null) {
         type_needs_review: typeNeedsReview,
         subject_mode: fromFile ? SUBJECT_MODE_FROM_FILE : SUBJECT_MODE_UNIFORM,
         subject_from_file_available: isJson && hasAnySubject(split.questions),
+        // ★ m36083 C2/D1：AI 自报 needs_review 的题数 + 题干前 30 字列表（D2）。
+        //   题干只给前 30 字：结果页只用它做「哪几道要看一眼」的定位，
+        //   完整题干去题库页看，不在结果页堆一大块文字。
+        needs_review_count: needsReviewCount,
+        needs_review_stems: aiFlaggedQuestions.map((q) => {
+          const t = String(q.stem ?? '').replace(/\s+/g, ' ').trim();
+          const chars = Array.from(t);
+          return chars.length > 30 ? `${chars.slice(0, 30).join('')}…` : t;
+        }),
+        // ★ m36083 C3：有多少道题真的带上了公式 / 难度 / 标签（用于验证 JSON 字段没被吞）。
+        formula_text_count: candidates.filter((c) => c.formula_text !== null && c.formula_text !== undefined).length,
+        difficulty_count: candidates.filter((c) => c.difficulty !== null && c.difficulty !== undefined).length,
+        tags_count: candidates.filter((c) => Array.isArray(c.tags) && c.tags.length > 0).length,
       },
     };
   });

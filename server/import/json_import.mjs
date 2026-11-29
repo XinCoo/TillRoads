@@ -129,6 +129,57 @@ function normalizeAnswer(raw) {
   const text = String(raw).trim();
   return text === '' ? null : text;
 }
+/**
+ * 可选字段的「蛇形 + 驼峰」双写法取值（m36083 C3）。
+ *
+ * 为什么需要：`docs/question-recognition-prompt.md` 规定的是 snake_case
+ * （`formula_text`、`is_subjective`），但 AI 实际输出常写成 camelCase
+ * （`formulaText`、`isSubjective`）。任务书 C3 要求「不一致的做兼容（同时接受两种写法）」，
+ * 所以这里统一收口，调用点不用再写两避。
+ *
+ * @returns {*} 两个键都不存在时返回 `undefined`（调用方自己决定默认值）
+ */
+function pickField(raw, snake, camel) {
+  if (raw[snake] !== undefined && raw[snake] !== null) return raw[snake];
+  if (raw[camel] !== undefined && raw[camel] !== null) return raw[camel];
+  return undefined;
+}
+
+/** 难度归一化：只认 schema 的 easy/medium/hard 枚举 + 中文常见写法，其余 null。 */
+const DIFFICULTY_MAP = {
+  easy: 'easy',
+  简单: 'easy',
+  容易: 'easy',
+  易: 'easy',
+  medium: 'medium',
+  中等: 'medium',
+  中: 'medium',
+  一般: 'medium',
+  hard: 'hard',
+  困难: 'hard',
+  难: 'hard',
+};
+
+function normalizeDifficulty(raw) {
+  const text = String(raw ?? '').trim().toLowerCase();
+  if (text === '') return null;
+  return DIFFICULTY_MAP[text] ?? null;
+}
+
+/** 标签归一化：接受数组或逗号/顿号分隔的字符串，去空去重，上限 10 个。 */
+function normalizeTags(raw) {
+  const list = Array.isArray(raw) ? raw : String(raw ?? '').split(/[,，、]/);
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    const text = String(item ?? '').trim();
+    if (text === '' || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+    if (out.length >= 10) break;
+  }
+  return out.length > 0 ? out : null;
+}
 
 /**
  * 从 JSON 顶层取一个数组（多个候选键名，第一个命中的就用）；取不到返回空数组。
@@ -158,7 +209,13 @@ function pickArray(data, keys) {
  *
  * @param {string} text JSON 文本（已去 BOM）
  * @returns {{questions: Array<object>, errors: Array<{index:number,reason:string}>,
- *   total: number, subjects: Array<object>, knowledgeNodes: Array<object>, isTillroad: boolean}}
+ *   total: number, subjects: Array<object>, knowledgeNodes: Array<object>, isTillroad: boolean,
+ *   needsReviewCount: number}}
+ *
+ * ★ m36083 C2：`needs_review` / `review_note` 是提示词里的可选字段，之前完全没读（也没显式
+ *   忽略）—— 本题开始显式读：把 `needs_review === true` 的题计数返回（`needsReviewCount`），
+ *   并在题目上标记 `flagged_for_review`，供结果页提示「其中 N 道 AI 标记为需人工校对」。
+ *   它们**不是 schema 列**，所以不入库，只进 `generation_meta`。
  */
 export function parseQuestionJson(text) {
   let data;
@@ -166,7 +223,15 @@ export function parseQuestionJson(text) {
     data = JSON.parse(String(text ?? ''));
   } catch (err) {
     const reason = err && err.message ? String(err.message).slice(0, 200) : 'JSON 解析失败';
-    return { questions: [], errors: [{ index: -1, reason }], total: 0, subjects: [], knowledgeNodes: [], isTillroad: false };
+    return {
+      questions: [],
+      errors: [{ index: -1, reason }],
+      total: 0,
+      subjects: [],
+      knowledgeNodes: [],
+      isTillroad: false,
+      needsReviewCount: 0,
+    };
   }
 
   // 允许顶层直接是数组，或包一层 { questions: [...] }
@@ -183,7 +248,15 @@ export function parseQuestionJson(text) {
   }
 
   if (!list) {
-    return { questions: [], errors: [{ index: -1, reason: 'JSON 顶层既不是数组，也没有 questions 数组' }], total: 0, subjects: [], knowledgeNodes: [], isTillroad: false };
+    return {
+      questions: [],
+      errors: [{ index: -1, reason: 'JSON 顶层既不是数组，也没有 questions 数组' }],
+      total: 0,
+      subjects: [],
+      knowledgeNodes: [],
+      isTillroad: false,
+      needsReviewCount: 0,
+    };
   }
 
   // ★ m34301：.tillroad 导出文件除了 questions，还带 subjects / knowledge_nodes 两张表。
@@ -196,7 +269,8 @@ export function parseQuestionJson(text) {
 
   const questions = [];
   const errors = [];
-
+  // ★ m36083 C2：AI 自报「需人工校对」的题数（needs_review === true）。
+  let needsReviewCount = 0;
   list.forEach((raw, index) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       errors.push({ index, reason: '这一项不是对象' });
@@ -213,11 +287,33 @@ export function parseQuestionJson(text) {
     const answer = normalizeAnswer(raw.answer ?? raw.correct_answer ?? null);
     const analysis = raw.analysis ?? raw.explain ?? raw.explanation ?? null;
 
+    // ★ m36083 C3：提示词输出的是 formula_text / is_subjective（下划线），
+    //   AI 实际也常写 formulaText / isSubjective —— 两种都接受。
+    //   formula_text 会讲进 content_hash 的归一化（core 的 normalizeQuestionText 第三参），
+    //   不一致会导致同一道题判重不住，所以必须带上。
+    const formulaTextRaw = pickField(raw, 'formula_text', 'formulaText');
+    const formula_text =
+      formulaTextRaw === undefined ? null : String(formulaTextRaw).trim() || null;
+
+    // ★ m36083 C2：needs_review / review_note —— 显式读。
+    //   它们不是 schema 列，不入库；needs_review 只影响计数与本地标记，
+    //   review_note 进 generation_meta 保留给人工校对时参考。
+    const needsReviewRaw = pickField(raw, 'needs_review', 'needsReview');
+    const flaggedForReview = needsReviewRaw === true || String(needsReviewRaw).toLowerCase() === 'true';
+    const reviewNoteRaw = pickField(raw, 'review_note', 'reviewNote');
+    const reviewNote =
+      reviewNoteRaw === undefined ? null : String(reviewNoteRaw).trim() || null;
+    if (flaggedForReview) needsReviewCount += 1;
+
+    // 难度 / 标签：同样兼容两种写法；归一不了就 null，不报错。
+    const difficulty = normalizeDifficulty(pickField(raw, 'difficulty', 'difficulty'));
+    const tags = normalizeTags(pickField(raw, 'tags', 'tags'));
+
     // 题型：AI 给的能认就用，认不出或没给就交给规则层识别（needs_review 会如实记录）
     const declared = normalizeType(raw.type);
     const detected = detectQuestionType({ stem, options, answer });
     const detected_type = declared
-      ? { type: declared, confidence: 'high', needsReview: false, reason: 'json_declared' }
+      ? { type: declared, confidence: 'high', needsReview: flaggedForReview, reason: 'json_declared' }
       : detected;
 
     questions.push({
@@ -229,7 +325,13 @@ export function parseQuestionJson(text) {
       startLine: index + 1,
       endLine: index + 1,
       detected_type,
-      // ★ 本轮新增：每题自带的归属信息（只有 JSON 才有）
+      // ★ m36083 C2/C3：从 JSON 带过来的其余可选字段
+      formula_text,
+      difficulty,
+      tags,
+      flagged_for_review: flaggedForReview,
+      review_note: reviewNote,
+      // ★ m30197：每题自带的归属信息（只有 JSON 才有）
       subject: raw.subject === null || raw.subject === undefined ? '' : String(raw.subject).trim(),
       node: raw.node === null || raw.node === undefined ? '' : String(raw.node).trim(),
       // ★ m34301：.tillroad 导出文件里的题带着**原设备的** subject_id / knowledge_node_id。
@@ -240,7 +342,7 @@ export function parseQuestionJson(text) {
     });
   });
 
-  return { questions, errors, total: list.length, subjects, knowledgeNodes, isTillroad };
+  return { questions, errors, total: list.length, subjects, knowledgeNodes, isTillroad, needsReviewCount };
 }
 
 /** JSON 题库里是否有任何一道题带 subject（B1 的「文件里没有 subject 字段就回落统一指定」据此判断）。 */

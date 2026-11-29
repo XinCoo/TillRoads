@@ -3734,4 +3734,163 @@ SELECT id, title, parent_id FROM knowledge_nodes
 
 ---
 
-> 文档 v1.4 结束（m34301 跨设备 ID 重映射归档）
+## 57. m35884 归档（Flutter 构建失败：`compileSdk` 提到 37）
+
+### 57.1 现象与根因
+
+- 用户报告 `flutter build apk` 失败，并给出了归因（`permission_handler_android` 14.x 要求 `compileSdk >= 37`）。**先复现再改**：把 `compileSdk` 改回 `flutter.compileSdkVersion`（当时解析出 36）后重新构建，报错原文：
+
+  ```
+  > Warning: The plugin permission_handler_android requires Android SDK version 37 or higher.
+    Your project is configured to compile against Android SDK 36, but the following plugin(s) require to be compiled against a higher Android SDK version:
+  > - permission_handler_android compiles against Android SDK 37
+  FAILURE: Build failed with an exception.
+  Execution failed for task ':app:checkReleaseAarMetadata'.
+  >    An issue was found when checking AAR metadata:
+  >      1.  Dependency ':permission_handler_android' requires libraries and applications that
+  >          depend on it to compile against version 37 or later of the Android APIs.
+  >          Recommended action: Update this project to use a newer compileSdk of at least 37
+  ```
+
+- 版本链：`pubspec.yaml` 的 `permission_handler: ^13.0.2` → `pubspec.lock` 解析出 `permission_handler 13.0.2` + 其 Android 实现 `permission_handler_android 14.1.1`。**要求来自实现包不是 `permission_handler` 本身**，只看 `permission_handler` 的 changelog 会找不到这条。
+- 为什么之前能构建：`permission_handler` 原先声明的是 `^11.0.0`（对应 `permission_handler_android` 12.x，`compileSdk` 要求较低）；本轮升级到 `^13.0.2` 才把要求抬到 37。
+
+### 57.2 改动
+
+`tillroad_app/android/app/build.gradle.kts`：
+
+```kotlin
+android {
+    namespace = "com.tillroad.app"
+    // ★ 硬编码 37：permission_handler_android（14.1.1）从 14.0.0 起要求
+    //   「依赖它的工程必须 compileSdk >= 37」，用 flutter.compileSdkVersion（当前 36）
+    //   会在 :app:checkReleaseAarMetadata 直接 FAILURE。
+    //   另：本机 SDK 目录名是 `android-37.0`，AGP 找的是 `android-37`，
+    //   已建 junction 指向；换机器时要重建（命令见 README 分发前检查清单）。
+    compileSdk = 37
+    ndkVersion = flutter.ndkVersion
+    ...
+```
+
+其余未动：`applicationId` 仍是 `com.tillroad.app`、`compileOptions` Java 17、`signingConfigs` 逻辑不变。`targetSdkVersion` 仍是 36（**不需要跟着抬**：`compileSdk` 只决定能编译到哪些 API，运行时行为由 `targetSdk` 决定）。
+
+### 57.3 SDK 目录命名问题（`android-37.0` vs `android-37`）
+
+- 本机 `%LOCALAPPDATA%\Android\Sdk\platforms\` 下只有 `android-37.0`（`source.properties` 里 `AndroidVersion.ApiLevel=37.0`），没有 `android-37`。
+- `New-Item -ItemType SymbolicLink` 在非管理员 PowerShell 下报「此操作需要管理员权限」；**改用 `cmd /c mklink /J`（junction）不需要管理员**：
+
+  ```powershell
+  cmd /c mklink /J "$env:LOCALAPPDATA\Android\Sdk\platforms\android-37" "$env:LOCALAPPDATA\Android\Sdk\platforms\android-37.0"
+  ```
+
+- **实测结论**：把 junction 删掉后重新构建**仍然成功**（aapt2 / AGP 的 SDK 解析结果已被 Gradle 缓存，没再走 `Failed to find target with hash string 'android-37'` 那条路径）。所以 junction 不是本机当前构建的必要条件，但**干净环境（`flutter clean` 后、或无缓存的新机器）首次解析时仍建议保留**。
+
+### 57.4 验证
+
+| 项 | 结果 |
+| --- | --- |
+| `flutter clean` + `flutter pub get` | `Got dependencies!` |
+| `flutter build apk --release --dart-define=API_BASE_URL=https://tillroads-production.up.railway.app` | **`√ Built build\app\outputs\flutter-apk\app-release.apk (54.6MB)`**，文件 57,278,046 字节 |
+| `aapt2 dump badging` | `package name='com.tillroad.app' versionCode='3' versionName='1.1.5' compileSdkVersion='37'`、`minSdkVersion:'24'`、`targetSdkVersion:'36'` |
+| `apksigner verify --print-certs` | `V2 Signer: CN=TillRoad, OU=Mobile, O=TillRoad, L=Shanghai, ST=Shanghai, C=CN`（**正式 keystore**，`android/key.properties` 存在，非 debug 签名） |
+| `flutter analyze --no-fatal-infos` | **0 error / 0 warning / 101 info**（全为 `deprecated_member_use`） |
+| `flutter test` | **137/137 All tests passed** |
+
+### 57.5 踩坑（load-bearing）
+
+1. **`Set-Content -Encoding UTF8` 会毁掉含中文的源文件**：为验证根因，用 `(Get-Content x -Raw) -replace ... | Set-Content -Encoding UTF8 x` 把 `compileSdk = 37` 换成 36，结果整个 `build.gradle.kts` 的中文注释变成 `锛岄渶鍦?platforms` 这类乱码，并被压成 BOM + 单行。**恢复靠 `git checkout --`**。自此铁律：改含中文的文件只用 `edit` 工具或 `[System.IO.File]::WriteAllText(path, text, [System.Text.UTF8Encoding]::new($false))`，绝不用 `Set-Content` / `Out-File`。
+2. **`flutter test` 的 sqlite3 native asset 又会失效**：`Building native assets failed`（github.com 直连超时）。`sqlite3` 升到 **3.9.2** 后期望的 dll hash 也变了（旧缓存 `download-643956b0` 作废，新目录 `download-3f59880b`）：
+
+   ```powershell
+   $dir = "tillroad_app\.dart_tool\hooks_runner\shared\sqlite3\build\download-3f59880b"
+   New-Item -ItemType Directory -Force -Path $dir | Out-Null
+   curl.exe -L -s -o "$dir\sqlite3.dll" https://ghproxy.net/https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.2/sqlite3.x64.windows.dll
+   ```
+
+   期望 SHA-256 = `3f59880b6e502836e2aee92bacd2618857a51b35a25c9ba4951ed88adf7b424c`，大小 1,726,464 字节（与 `sqlite3-3.9.2/lib/src/hook/asset_hashes.dart` 一致）。
+3. **`README.md` 的「仍待补的后端缺口」整行超长（约 2000 字符）**：用 `edit` 把新里程碑行插在它前面时，`anchor_to` 落在该行上会导致整行被替换掉 —— 本次已发生一次。**安全做法**：先用 PowerShell 从 `git show HEAD:README.md` 取出该行原文存到临时文件，再用 `[System.IO.File]::WriteAllText` 做字符串级 `Replace(gapLine, newLine + "\n" + gapLine)`，写入前先断言 `Occurrences == 1`。
+
+## 58. m36083 归档（JSON 导入支持 + 格式精简 / 首页卡片堆叠重构）
+
+### 58.1 范围与三个关键判断
+
+任务书两批：**第 1 批**把题库导入入口从 7 种格式收成「JSON + `.tillroad`」两种，并让 JSON 里的扩展字段真正落库；**第 2 批**把首页考试卡片从 PageView 翻页改成「iOS 通知面板」式堆叠 + 按钮展开 + 左右滑循环。
+
+三个判断（决定了实现形状）：
+
+1. **格式收敛只在入口做，不在后端删**。任务书要求「md/txt/csv/pdf/xlsx 的解析代码保留」，而且 `import.integration.test.mjs`（sample-01-markdown.md / sample-02-plain.txt）、`questions.integration.test.mjs`、`splitter.test.mjs`（真实 PDF 端到端）全都依赖它们。删映射表会连带打掉一票既有测试，收益却是零 —— 用户根本点不到那些格式。所以 `extract.mjs` 的两张映射表一行没删，只在 `EXT_KINDS` 上方补了 18 行注释说明这条边界。**收敛发生在前端 `kSupportedExtensions`**。
+2. **`application/octet-stream` 绝不能登记进 `MIME_ALIASES`**。`detectKind` 是「MIME 优先、扩展名兜底」，而 Android 的文件选择器对 `.json` 经常报 `application/octet-stream`。一旦把这个 mime 映射成任何 kind，扩展名兜底就永远走不到 —— 这正是「Android 上传 JSON 一直 415」那个坑。所以只登记 `application/x-tillroad`（我们自己约定的 `.tillroad` mime），`octet-stream` 留空让兜底生效，并写了集成测试锁死（`.json` + `octet-stream` → 200；`.weird` + 同 mime → 415）。
+3. **JSON 扩展字段必须透传到 `toCreateInput`，尤其 `formula_text`**。`content_hash` = `normalizeQuestionText(stem, options, formula_text)`（`core/index.mjs`）。`json_import.mjs` 解析出 `formula_text` 却不传给仓储的话，同一道带公式的题「首导」和「重导」算出的 hash 不同，判重直接失效 —— 用户会看到同一道题进两份。这不是「少存一个字段」的小问题，而是让 m32773 的 skip/overwrite 整条链路失准。
+
+### 58.2 文件表
+
+| 文件 | 改动 |
+|---|---|
+| `tillroad_app/lib/pages/question_import_page.dart` | `kSupportedExtensions` 7 项 → `['json','tillroad']`；新增 `kSupportedFormatHint`；`_mimeOf` 只认 `.json` / `.tillroad`；`_friendlyError` 补 `INVALID_GZIP` 专项；结果页新增「AI 标记需校对」与「其他字段」两块 |
+| `server/import/extract.mjs` | `MIME_ALIASES` 加 `application/x-tillroad` → `json`（**`octet-stream` 故意不登记**）；415 文案收敛为「只支持 JSON 和 .tillroad」；`EXT_KINDS` 上方补注释说明为什么保留旧格式 |
+| `server/import/json_import.mjs` | 新增 `pickField(raw, snake, camel)`、`normalizeDifficulty`、`normalizeTags`；逐题产出 `formula_text` / `difficulty` / `tags` / `flagged_for_review` / `review_note`；返回值新增 `needsReviewCount` |
+| `server/routes/questions_import.mjs` | `toCreateInput` 透传 `formula_text` / `difficulty` / `tags`；`generation_meta.needs_review` 改 `flagged_for_review \|\| detected.needsReview`，有 `review_note` 时并入；`stats` 新增 5 个键；`previewImport` 的 stats 也带 `needs_review_count` |
+| `server/import/import.integration.test.mjs` | 新增 3 个用例 + 2 个 helper（`ownQuestionsByStemPrefix`、`richJsonPayload`），+175 行 |
+| `tillroad_app/lib/widgets/exam_card_stack.dart` | 361 → 524 行，**整份重写**：PageView → Stack + AnimatedPositioned |
+| `package.json` | `test:integration` 追加 `server/import/remap.integration.test.mjs`（m34301 遗留补登记，现 19 个文件） |
+
+### 58.3 第 1 批：导入格式收敛 + 扩展字段
+
+**前端入口收敛**：`kSupportedExtensions` 是 `FilePicker` 的 `allowedExtensions`，也是 `_isSupportedFilename` 的自校验白名单（`FileType.any` 兜底时用）。改成 `['json','tillroad']` 后两处同时生效，不需要分别改。配套把三处会显示格式名的文案统一走 `kSupportedFormatHint`，避免以后改格式要改三遍。
+
+**扩展字段落地**：`json_import.mjs` 用 `pickField(raw, 'formula_text', 'formulaText')` 兼容 snake_case 与 camelCase（AI 两版提示词输出的写法不一致）；`normalizeDifficulty` 把「简单 / 容易 / 易 → easy」「中等 / 中 / 一般 → medium」「困难 / 难 → hard」归一（否则仓储写进 enum 列会 22P02）；`normalizeTags` 兼容数组与 `,，、` 分隔字符串，trim + 去重 + 上限 10。
+
+`generation_meta.needs_review` 的语义改成「AI 自报的 `needs_review` **或** 题型检测认为需要校对」。原来的写法只看 `detected.needsReview`，而 JSON 声明了 `type` 时该分支恒为 `false` —— 也就是「AI 说自己也不确定」的题会被当成高置信度放过去。现在两者取或，`review_note` 也一起写进 `generation_meta`。
+
+**统计与展示**：`stats` 新增 `needs_review_count` / `needs_review_stems`（前 30 个码点 + 省略号）/ `formula_text_count` / `difficulty_count` / `tags_count`。结果页把「待校对题目 N 道」+ 最多 8 条题干 + 橙色说明放在「识别统计」之后、「重复的题」之前 —— 用户扫结果页时的顺序是「进了多少 → 哪些要复查 → 哪些重复了」，符合他下一步要做的事。
+
+### 58.4 第 2 批：卡片堆叠重构
+
+**为什么换掉 PageView**：PageView 的 `itemCount` 承载固定页数，「最后一张右滑回第一张」做不到。两条路都不好：复制首尾页会让卡片状态（翻转态、进度请求）错挂到两份控件上；接管 PageView 的滚动则丢掉跟手。改成自己用 `Stack` + `AnimatedPositioned` 驱动位置后，循环只体现在索引取模（`(_index ± 1 + n) % n`），而「堆叠 ⇄ 展开」只是同一批控件改 `top` / `left` / `scale` —— 两态共享一套定位逻辑，切换天然连贯。
+
+关键实现：
+
+- **两态**：`AnimatedContainer` 改高度（堆叠 `kExamFlipCardHeight + 12×2`；展开 `n×kExamFlipCardHeight + (n-1)×8`），每层 `AnimatedPositioned` 改 `top`，动画参数统一走 `morph` / `curve`。
+- **拖动时零时长**：`morph = _dragging ? Duration.zero : 300ms`、`curve = _dragging ? Curves.linear : Curves.easeOutBack`。这一条是「跟手」的全部秘密 —— 只要有非零时长，位置就永远慢手指一步。
+- **横向位移用 left/right 反向偏移**：`left: dx, right: -dx` 是纯平移，且松手 `dx` 归零时自动获得 300ms 的 `easeOutBack` 回弹。最初外层包了 `Transform.translate`，它在拖动中跟手，但松手回弹是**瞬跳**（Transform 不是隐式动画控件），所以拆掉。
+- **只画真实层**：第 2、3 层用 `_emptyShell()` 空壳而不是真卡。真卡会建 `ExamProgressApi`（HTTP client）与两个 `AnimationController`，堆叠态看不见背面却要付这份成本，三张卡就是三份。
+- **`+N` 徽标必须是独立层**：它一开始放在 `_stackSlot` 里，而 `_stackSlot` 对非顶层包了 `IgnorePointer`（防误触后面的卡）—— 徽标就再也点不到。改成同级的另一个 `AnimatedPositioned`（`key: ValueKey('badge-$i')`）。
+- **单卡短路**：`n == 1` 直接返回单卡，不堆叠、不渲染展开按钮、横向回调置 null（任务书 F3）。
+
+**Reduce Motion 四处**（任务书 G）：①不堆叠（只有当前一张）；②展开 / 收起走 `AnimatedSwitcher` 180ms 纯 `FadeTransition`；③左右滑改成淡入淡出不跟手（仍按 30% 位移 / 300px/s 速度判定）；④翻转直接换面（`ExamFlipCard` 内 `disableAnimations` 时把 `_controller.value` 直接置 0/1）。
+
+### 58.5 验证
+
+| 项 | 结果 |
+|---|---|
+| `flutter analyze --no-fatal-infos` | **0 error / 0 warning** / 101 info（判据 `Select-String '^\s*(error|warning)\s'` 命中 0 行） |
+| `flutter test` | **137/137 All tests passed** |
+| `npm test` | **434 tests / 215 pass / 0 fail / 219 skipped**（本机无 PG，集成全 skip） |
+| PGlite 真库 `import.integration.test.mjs` | **26/26**（既有 23 + 本轮 3） |
+
+PGlite 复现方法同前：`npm install --no-save @electric-sql/pglite` → 用 `ReadAllText` + `.Replace("from '../db/pool.mjs'", "from '../../.tmp-pglite-pool.mjs'")` 生成 `server/import/.tmp-pglite-import.test.mjs` → `$env:RUN_PG_INTEGRATION='1'` + `node --test --test-concurrency=1`；跑完删临时文件并 `npm prune`。
+
+### 58.6 踩坑
+
+1. **Dart 的 `String(e)` 不是构造函数**。写 `stats[key].map((e) => String(e))` 报 `new_with_undefined_constructor_default`；必须 `e.toString()`（`String` 只有 `fromCharCode` / `fromEnvironment` 等命名构造）。
+2. **`flutter test` 的退出码不可信**。`All tests passed!` 时 `$LASTEXITCODE` 仍是 1（日志里 `[exit code: 1]`），判据只能看输出里有没有 `All tests passed!`。同样 `flutter analyze` 的 `0 error` 也要用 `^\s*(error|warning)\s` 匹配，`\s+-` 会假绿（本项目老坑）。
+3. **`edit` 一次改多行极易吃掉/留下相邻行**。本轮又出现三例：`bool interactive;` 重复声明、`_stackSlot` 调用尾部四行孤立、`_friendlyError` 开头的 `code` / `body` 两行被吞（后者直接报 12 条 `undefined_identifier`）。**每批 edit 之后立刻 `node --check` / `flutter analyze`，不要连做多处再检查。**
+4. **批内某条 edit 失败会整批回滚**（`E_BATCH_ABORT`）。遇到 `E_STALE_ANCHOR` 要重新 `read` 拿新锚点，不能拿旧的一起重试。
+5. **`edit` 可能把 `anchor_from` / `anchor_to` 判反并自动交换**（`[W_REVERSED_ANCHORS]`），此时结果仍然是「替换这一段」，但要确认起止位置没跨过不该动的行。
+6. **`exam_card_stack.dart` 那次必须整份 `write`**：连续多批 edit 之后文件里已经留下重复的 `_buildPageLayers` / `_buildPage` 定义，再叠加 edit 只会越修越坏。**判断依据：同一文件连续 3 次以上结构损坏就用 `write` 重写整份。**
+
+### 58.7 偏离任务书
+
+1. **B1「MIME 优先、扩展名兜底」没有新写逻辑**：`detectKind` 本来就是这个顺序，本轮只补了 `application/x-tillroad` 一个映射 + 把「`octet-stream` 不登记」写成注释与测试。任务书描述的兜底行为在老代码里已经成立。
+2. **H2「展开态嵌套滚动冲突」改用规避而非解决**：展开态不接横向手势（横向留给卡片自身），外层 `CustomScrollView` 继续管竖向。真正让「展开后的卡片列表内部再滚动」需要 `NestedScrollView` 或手写 drag 优先级，本轮按「基础版」不做。
+3. **未做旋转木马式的层叠裁剪动画**：循环切换时卡片是平移 + 缩放，不是扇形旋转。任务书 E 只要求「类似 iOS 通知面板」，未要求 3D 旋转；`Transform` 的透视链已在 `ExamFlipCard` 的翻面上用过，叠加到堆叠上会让三层同时做矩阵变换，代价与收益不匹配。
+
+### 58.8 遗留
+
+1. 展开态的**嵌套滚动**未做（见 58.7-2）：卡片较多时外层滚动，卡片内部不独立滚动。
+2. **旋转木马裁剪动画**未做（见 58.7-3）。
+3. 导入格式收敛后，**后端仍支持 5 种旧格式**（见 58.1-1），但 App 里选不到 —— 若要恢复，只需把扩展名加回 `kSupportedExtensions`，后端无需改动。
+4. 结果页的「AI 标记需校对」**只展示前 8 条题干**，没有「查看全部」入口（要看去题库管理页按批次筛）。
+5. `needs_review` 只在**导入时**统计，**入库后没有字段可供筛选**（`generation_meta.needs_review` 存在 jsonb 里，`GET /questions` 不支持按它筛）。
+
+> 文档 v1.6 结束（m36083 JSON 导入支持 + 卡片堆叠重构归档）

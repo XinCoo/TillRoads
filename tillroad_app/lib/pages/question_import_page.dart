@@ -51,21 +51,24 @@ const int _importTimeoutSeconds = 60;
 /// 免得等上传完才看到 413。
 const int kLargeImportBytes = 2 * 1024 * 1024;
 
-/// 支持的文件类型（与后端 extract.mjs 的分派一致）。
+/// 支持的文件类型（产品入口白名单）。
 ///
-/// m18680 C1：补上 `markdown` —— 不少编辑器/导出工具存的是 `.markdown` 后缀，
-/// 后端 `extract.mjs` 按扩展名分派时也是 md/markdown 同等对待，前端不该比后端更严。
+/// ★ m36083 任务 A：入口收敛为 **只有两种**：
+///   - `.json`   —— 按 `docs/question-recognition-prompt.md` 生成的题库（每题带 subject / node）；
+///   - `.tillroad` —— App 自己导出的包（JSON + gzip）。
+///
+/// 为什么把 md / txt / csv / pdf / xlsx 从**前端入口**移除：
+///   纯文本切题拿不到每题的 subject / node，导入后只能全部堆在一个科目下，
+///   正是用户反馈「导入完还要手动搬题」的根源。后端解析函数一个没删（硬约束），
+///   只是不再从 UI 开放；将来要恢复只需把扩展名加回这个常量。
 const List<String> kSupportedExtensions = <String>[
-  'md',
-  'markdown',
-  'txt',
-  'csv',
-  'pdf',
-  'xlsx',
-  // 题库导出包（.tillroad）：导出与导入同源，后端 extract.mjs 按扩展名
-  // 就能直接还原成题目，所以前端也要能选它。
+  'json',
+  // 题库导出包（.tillroad）：导出与导入同源，后端 extract.mjs 看 gzip 字节头解压。
   'tillroad',
 ];
+
+/// 选错格式时的统一提示（A2 / A3 文案也用它，避免三处各写一份）。
+const String kSupportedFormatHint = '当前仅支持 JSON 和 .tillroad 格式';
 
 /// 科目归属模式（与后端 `POST /questions/import` 的 `subject_mode` 同值）。
 ///
@@ -185,8 +188,8 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
       if (anyFile && !_isSupportedFilename(file.name)) {
         setState(() {
           _error =
-              '不支持的格式（${_extOf(file.name)}），'
-              '请用 ${kSupportedExtensions.join(' / ')}。';
+              '不支持的格式（${_extOf(file.name)}）。$kSupportedFormatHint，'
+              '请重新选择文件。';
         });
         return;
       }
@@ -409,22 +412,29 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
   String _friendlyError(ApiException e) {
     final int code = e.statusCode ?? 0;
     final String body = e.body is Map
-        ? '${(e.body! as Map)['error'] ?? ''}'
-        : '';
+        ? (e.body as Map).values.map((Object? v) => '$v').join(' ')
+        : '${e.body ?? ''}';
     if (code == 413) {
       return '文件太大（后端限制 10MB），请拆分成多份再导入。';
     }
     if (code == 422) {
+      // ★ m36083：.tillroad 解压失败是独立错误码，必须单独提示，
+      //   否则用户拿着一个损坏的包反复重试。
+      if (body.contains('INVALID_GZIP')) {
+        return '这个 .tillroad 文件解压失败，可能已损坏。请重新导出一次，或直接用 JSON 文件导入。';
+      }
       if (body.contains('PDF')) {
         return '这份 PDF 是扫描件（没有文字层），请改成文字版或用 txt/md 上传。';
       }
       if (body.contains('IMAGE')) {
         return '暂不支持图片导入，请把题目整理成文字后再导入。';
       }
-      return '这个文件里有后端不支持的内容（扫描版 PDF / 图片 / 复杂 xlsx），请换成 md/txt/csv。';
+      // ★ m36083：入口只剩 JSON / .tillroad，旧文案（md/txt/csv）已不适用。
+      return '文件内容解析失败。如果是 JSON，请确认它是题库提示词直接输出的格式；'
+          '如果是 .tillroad，请重新导出后再试。';
     }
     if (code == 415) {
-      return '不支持的文件格式。支持的格式：${kSupportedExtensions.join('、')}。';
+      return '不支持的文件格式。$kSupportedFormatHint。';
     }
     if (code == 400) {
       if (body.contains('EMPTY_CONTENT')) {
@@ -452,15 +462,12 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
 
   String _mimeOf(String filename) {
     final String lower = filename.toLowerCase();
-    if (lower.endsWith('.md')) return 'text/markdown';
-    if (lower.endsWith('.txt')) return 'text/plain';
-    if (lower.endsWith('.csv')) return 'text/csv';
-    if (lower.endsWith('.pdf')) return 'application/pdf';
-    if (lower.endsWith('.xlsx')) {
-      return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-    }
-    // 题库导出包（.tillroad）：后端按扩展名识别，没有注册 MIME，
-    // 落到下面默认的 octet-stream 即可。
+    // ★ m36083：入口只剩两种格式。`.json` 必须显式声明 `application/json`
+    //   —— 虽然后端有扩展名兜底，但带上正确 MIME 可以少走一段兜底分支；
+    //   `.tillroad` 用自定义 MIME，老系统不认时后端依旧靠扩展名识别。
+    if (lower.endsWith('.json')) return 'application/json';
+    if (lower.endsWith('.tillroad')) return 'application/x-tillroad';
+    // 走到这里说明扩展名已被 _isSupportedFilename 拦下（正常不会发生）。
     return 'application/octet-stream';
   }
 
@@ -537,7 +544,10 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
               ),
               const SizedBox(height: 6),
               Text(
-                '支持 ${kSupportedExtensions.join(' / ')}，单个文件不超过 10MB。',
+                // ★ m36083 A3：入口只留两种格式，文案要写清各自用途，
+                //   而不是干巴巴列两个扩展名（用户不知道 json 从哪来）。
+                '支持 .json（题库生成提示词输出）和 .tillroad（App 导出文件），'
+                '单个文件不超过 10MB。',
                 style: const TextStyle(
                   fontFamily: kFontFamily,
                   fontSize: 12,
@@ -557,8 +567,10 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
                 ),
               ],
               const SizedBox(height: 8),
-              // m18680 C2：系统选择器按 MIME 过滤时 `.md` 可能变灰选不到，
+              // m18680 C2 保留：系统选择器按 MIME 过滤时自定义扩展名可能变灰选不到，
               // 这里给一条不依赖 MIME 的通道：不过滤任何类型，选完自己按扩展名判。
+              // ★ m36083 A2：「所有文件」不能去掉 —— 它是后端扩展名兜底在前端的
+              //   唯一入口（Android 上 .json 常被报成 application/octet-stream）。
               CupertinoButton(
                 padding: EdgeInsets.zero,
                 onPressed:
@@ -735,12 +747,28 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
         result.importedOverwritten == 0 &&
         result.duplicatesSkipped > 0;
     // ★ A2②：题型识别统计。这三个值旧后端可能不返回 ——
+    // ★ A2②：题型识别统计。这三个值旧后端可能不返回 ——
     // 缺失就整块不显示（显示 0 会让人误以为「一道都没识别出来」）。
     final int? detected = _statInt(result, 'type_detected');
     final int? review = _statInt(result, 'type_needs_review');
     final int? sanitized = _statInt(result, 'sanitized');
     final bool hasTypeStats = detected != null || review != null || sanitized != null;
-    // ★ 科目匹配结果：旧后端没有这两段字段时 fromJson 会归零，
+    // ★ m36083 C3：验证 JSON 里的 formula_text / difficulty / tags 没被吞掉。
+    //   这三个数为 0 不代表出错（大多数题本来就没公式、不改难度），
+    //   所以仅当两项以上非 0 时才显示，当作一个「字段都进来了」的信任信号。
+    final int? formulaCount = _statInt(result, 'formula_text_count');
+    final int? difficultyCount = _statInt(result, 'difficulty_count');
+    final int? tagsCount = _statInt(result, 'tags_count');
+    final int richFieldCount = <int?>[formulaCount, difficultyCount, tagsCount]
+        .whereType<int>()
+        .where((int n) => n > 0)
+        .length;
+    final bool hasRichFieldStats = richFieldCount >= 2;
+    // ★ m36083 D1/D2：AI 在 JSON 里自报 `needs_review: true` 的题。
+    //   与上面的 `type_needs_review` 是两个口径：后者还含「规则层识别不出题型」
+    //   的题；这里只数 AI 主动标记的题，并列出题干前30字供用户逐条回看。
+    final int? aiReview = _statInt(result, 'needs_review_count');
+    final List<String> aiReviewStems = _statStrings(result, 'needs_review_stems');
     // 全 0 就不显示（避免给用户看一个「匹配 0 题」的空区块）。
     final ImportSubjectMatch subjectMatch = result.subjectMatched;
     final ImportNodeCreated nodeCreated = result.nodeCreated;
@@ -817,6 +845,92 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
                       ),
                     ),
                   ),
+              ],
+            ),
+          ),
+        ],
+        // ── ★ m36083 D1/D2：AI 自报需校对的题。
+        // 放在「识别统计」之后、「科目匹配」之前：用户先看总量，再看要回看哪几道。
+        if (aiReview != null && aiReview > 0) ...<Widget>[
+          const SizedBox(height: 16),
+          const SectionHeader(text: 'AI 标记需校对'),
+          _CardBox(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                _ResultRow(label: '待校对题目', value: '$aiReview'),
+                // 只列前 8 条：再多就成了一张长清单，用户该去题库页逐条看了。
+                ...aiReviewStems.take(8).map(
+                      (String stem) => Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            const Text(
+                              '· ',
+                              style: TextStyle(
+                                fontFamily: kFontFamily,
+                                fontSize: 13,
+                                color: AppColors.secondaryLabel,
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                stem,
+                                style: const TextStyle(
+                                  fontFamily: kFontFamily,
+                                  fontSize: 13,
+                                  height: 1.4,
+                                  color: AppColors.secondaryLabel,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                if (aiReviewStems.length > 8)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      '还有 ${aiReviewStems.length - 8} 道未列出，可到题库页逐条查看。',
+                      style: const TextStyle(
+                        fontFamily: kFontFamily,
+                        fontSize: 12,
+                        color: AppColors.tertiaryLabel,
+                      ),
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(
+                    '这些题是 AI 自己标了「需要人工校对」的（题干或答案可能不完整）。'
+                    '题目已入库，可直接使用，但建议对照原题看一遍。',
+                    style: const TextStyle(
+                      fontFamily: kFontFamily,
+                      fontSize: 13,
+                      height: 1.4,
+                      color: AppColors.dueSoon,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        // ── ★ m36083 C3：富字段统计（公式/难度/标签）。
+        if (hasRichFieldStats) ...<Widget>[
+          const SizedBox(height: 16),
+          const SectionHeader(text: '其他字段'),
+          _CardBox(
+            child: Column(
+              children: <Widget>[
+                if (formulaCount != null && formulaCount > 0)
+                  _ResultRow(label: '带公式', value: '$formulaCount'),
+                if (difficultyCount != null && difficultyCount > 0)
+                  _ResultRow(label: '带难度', value: '$difficultyCount'),
+                if (tagsCount != null && tagsCount > 0)
+                  _ResultRow(label: '带标签', value: '$tagsCount'),
               ],
             ),
           ),
@@ -1073,6 +1187,19 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
     if (v is num) return v.toInt();
     if (v is String) return int.tryParse(v.trim());
     return null;
+  }
+
+  /// 同上，但读字符串数组（如 `needs_review_stems`）。缺失时返回空列表。
+  static List<String> _statStrings(ImportResult result, String key) {
+    final Object? v = result.stats[key];
+    if (v is! List) return const <String>[];
+    return v
+        .whereType<Object>()
+        // Dart 里 `String(x)` 不是构造函数（只有 String.fromCharCode 等命名构造），
+        // 必须用 toString()；写成 String(e) 会报 new_with_undefined_constructor_default。
+        .map((Object e) => e.toString().trim())
+        .where((String s) => s.isNotEmpty)
+        .toList(growable: false);
   }
 
   static String _sizeLabel(int bytes) {

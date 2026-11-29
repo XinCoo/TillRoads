@@ -19,7 +19,7 @@ dependencies:
   flutter:
     sdk: flutter
 
-  cupertino_icons: ^1.0.8
+  cupertino_icons: ^2.0.0
 
   # FE-03 联调：唯一新增的运行时依赖。Dart 官方包，无传递依赖负担。
   # 不用 dio 的理由：只有 7 个端点（2 个读 + 5 个写），http 的简单 API 足够；
@@ -53,7 +53,7 @@ dependencies:
   #   卸载即删、无需任何存储权限）与 getApplicationDocumentsDirectory()（回落）。
   # 注意：path_provider 本来是 share_plus 的传递依赖（且被钉在 ^2.1.5），
   #   这里显式声明成直接依赖 —— 与日志模块原先「不直接 import 未声明的包」的原则一致。
-  permission_handler: ^11.0.0
+  permission_handler: ^13.0.2
   path_provider: ^2.1.5
   dir_picker: 0.8.1
   saf_stream: 4.0.3

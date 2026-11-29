@@ -39,6 +39,10 @@ export const MIME_ALIASES = Object.freeze({
   //   只有 JSON 里才有每题的 subject / node，所以必须能直接吃。
   'application/json': 'json',
   'text/json': 'json',
+  // ★ m36083 A4/B2：`.tillroad` 的自定义 mime（部分系统/桌面端会这么标）。
+  //   注意 `application/octet-stream` **故意不登记** —— 它是「什么都可能是」的泛型，
+  //   登记了就再也命中不了下面的扩展名兜底，正是 Android 传 .json 失败的那个坑。
+  'application/x-tillroad': 'json',
   'image/png': 'image',
   'image/jpeg': 'image',
   'image/jpg': 'image',
@@ -65,6 +69,22 @@ const EXT_KINDS = Object.freeze({
   //   所以 detectKind 靠扩展名就能认出来；真正的 gzip 解压看字节头。
   '.tillroad': 'json',
 });
+
+// ★ m36083 任务 B：产品入口收敛为 **json / tillroad 两种**（前端 `kSupportedExtensions`
+//   只剩这两个，见 question_import_page.dart）。
+//
+//   为什么上面两张表 **没有** 把 md/txt/csv/pdf/xlsx/image 删掉：
+//     - 任务书硬约束是「解析代码保留在仓库（不删函数），只是前端不开放入口」；
+//     - 已有集成测试（import.integration.test.mjs / questions.integration.test.mjs）
+//       直接用 sample-01-markdown.md、sample-02-plain.txt 当素材，删映射会连带把它们
+//       打挂，属于「为了收敛入口而制造回归」；
+//     - `splitter.test.mjs` 还有一条真实 PDF 的端到端用例。
+//   所以改为：**入口收敛在前端白名单**，后端保留能力（也方便将来重新开放）。
+//   真要禁，改前端一处即可，不用动服务端。
+//
+// ★ m36083 任务 B5（Android 上最常见的坑）：`application/octet-stream` **故意不登记**
+//   在 MIME_ALIASES 里，让它落空到下面的扩展名兜底。一旦登记成任何 kind，
+//   「用系统下载目录选 .json」就永远认不出来。
 /**
  * 构造带 HTTP 语义的导入错误。
  * 形状对齐 repositories/_common.mjs：err.statusCode + err.code + err.body，
@@ -205,7 +225,9 @@ export async function extractText(file = {}) {
     throw importError(
       'UNSUPPORTED_MEDIA',
       415,
-      '不支持的文件类型，请上传 Markdown / TXT / CSV / 文字版 PDF / XLSX / JSON / .tillroad',
+      // ★ m36083：入口只开放 JSON / .tillroad（提示词产出与 App 导出），
+      //   文案只列这两个，避免用户以为还能传 md/txt。
+      '不支持的文件类型，当前只支持 JSON（题库提示词输出）和 .tillroad（App 导出文件）',
       { mime: file.mime || null, filename: file.filename || null },
     );
   }
