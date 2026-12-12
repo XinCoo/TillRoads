@@ -384,20 +384,16 @@ class QuestionDao extends SyncTableDao {
       existing = await getByServerId(db, sid);
     }
     if (existing == null) {
-      existing = await db
-          .query(
-            table,
-            where: 'content_hash = ? AND is_official = ?',
-            whereArgs: <Object?>[
-              question.contentHash,
-              question.isOfficial ? 1 : 0,
-            ],
-            limit: 1,
-          )
-          .then(
-            (List<Map<String, Object?>> rows) =>
-                rows.isEmpty ? null : rows.first,
-          );
+      // 按 hash 找同题：未同步（pending/dirty）的本地行绝不覆盖，
+      // 同 hash 云端行也不重复插入，保留用户的本地编辑。
+      final Map<String, Object?>? byHash = await getByHashRaw(
+        db,
+        question.contentHash,
+      );
+      if (byHash != null) {
+        if (byHash[Col.syncState] != SyncState.synced) return 0;
+        existing = byHash;
+      }
     }
 
     final int syncState =
@@ -454,6 +450,31 @@ class QuestionDao extends SyncTableDao {
       limit: 1,
     );
     return rows.isEmpty ? null : LocalQuestion.fromRow(rows.first);
+  }
+
+  /// 按 content_hash 取原始行（含 sync_state），供 upsertCloudQuestion 判定
+  /// 是否可安全覆盖；[userId] 非空时限定归属。
+  Future<Map<String, Object?>?> getByHashRaw(
+    DatabaseExecutor db,
+    String contentHash, {
+    String? userId,
+  }) async {
+    final List<String> clauses = <String>[
+      'content_hash = ?',
+      'deleted_at IS NULL',
+    ];
+    final List<Object?> args = <Object?>[contentHash];
+    if (userId != null) {
+      clauses.add('user_id = ?');
+      args.add(userId);
+    }
+    final List<Map<String, Object?>> rows = await db.query(
+      table,
+      where: clauses.join(' AND '),
+      whereArgs: args,
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first;
   }
 
   /// 按 `content_hash` 查所有同题（含已软删），供导入时决定「恢复」还是「新增」。

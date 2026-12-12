@@ -25,7 +25,8 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show ValueNotifier;
-import 'package:sqflite/sqflite.dart' show DatabaseExecutor, Database, Transaction;
+import 'package:sqflite/sqflite.dart'
+    show DatabaseExecutor, Database, Transaction;
 
 import '../api/api_client.dart';
 import '../config/api_config.dart';
@@ -37,9 +38,10 @@ import 'dao/sync_table_dao.dart';
 import 'dao/table_daos.dart';
 import 'local_db.dart';
 import 'local_schema.dart';
-import 'question_hash.dart';
+
 import 'sha256.dart';
-import '../mock/defects_mock.dart' show DefectTicket, DefectAction, VerifyResult;
+import '../mock/defects_mock.dart'
+    show DefectTicket, DefectAction, VerifyResult;
 
 /// 单页条数。**必须**与服务端 `pageParams` 的上限 200 一致，
 /// 否则服务端会把 limit 夹回 50，而客户端用 200 判断「还有下一页」→ 死循环。
@@ -84,26 +86,32 @@ abstract final class LocalCache {
   /// T5 `actions`。父键用 `defect_ticket_local_id`（= 缺陷单 server_id）。
   ///
   /// 注意：子表只能按父键范围重写（见 [_rewriteChildren]），不能整表清空。
-  static Future<int> writeActions(String ticketLocalId, List<Object?> actions) =>
-      _rewriteChildren(
-        LocalDaos.actions,
-        ticketLocalId,
-        actions
-            .whereType<Map>()
-            .map((Map m) => actionRow(m.cast<String, Object?>(), ticketLocalId))
-            .toList(),
-      );
+  static Future<int> writeActions(
+    String ticketLocalId,
+    List<Object?> actions,
+  ) => _rewriteChildren(
+    LocalDaos.actions,
+    ticketLocalId,
+    actions
+        .whereType<Map>()
+        .map((Map m) => actionRow(m.cast<String, Object?>(), ticketLocalId))
+        .toList(),
+  );
 
   /// T6 `verifications`。
-  static Future<int> writeVerifications(String ticketLocalId, List<Object?> verifications) =>
-      _rewriteChildren(
-        LocalDaos.verifications,
-        ticketLocalId,
-        verifications
-            .whereType<Map>()
-            .map((Map m) => verificationRow(m.cast<String, Object?>(), ticketLocalId))
-            .toList(),
-      );
+  static Future<int> writeVerifications(
+    String ticketLocalId,
+    List<Object?> verifications,
+  ) => _rewriteChildren(
+    LocalDaos.verifications,
+    ticketLocalId,
+    verifications
+        .whereType<Map>()
+        .map(
+          (Map m) => verificationRow(m.cast<String, Object?>(), ticketLocalId),
+        )
+        .toList(),
+  );
 
   /// 子表单事务「按父键删旧行 + 批量插入」。
   ///
@@ -138,6 +146,7 @@ abstract final class LocalCache {
     }
     return rows.length;
   }
+
   /// 缓存**单张**缺陷单的详情（含 actions / verifications）。
   ///
   /// 由详情页在云端刷新成功后调用。为什么需要它：子表刷新只覆盖
@@ -172,18 +181,20 @@ abstract final class LocalCache {
         LocalDaos.actions,
         detail.id,
         detail.actions
-            .map((DefectAction a) => <String, Object?>{
-                  'local_id': a.id,
-                  'server_id': a.id,
-                  'sync_state': SyncState.synced,
-                  'defect_ticket_local_id': detail.id,
-                  'content': a.content,
-                  'done': a.done ? 1 : 0,
-                  'created_at': detail.createdAt.toUtc().toIso8601String(),
-                  'updated_at': nowIso(),
-                  // R4a：动作行的乐观锁版本号独立于缺陷单，必须原样落库。
-                  'version': a.version,
-                })
+            .map(
+              (DefectAction a) => <String, Object?>{
+                'local_id': a.id,
+                'server_id': a.id,
+                'sync_state': SyncState.synced,
+                'defect_ticket_local_id': detail.id,
+                'content': a.content,
+                'done': a.done ? 1 : 0,
+                'created_at': detail.createdAt.toUtc().toIso8601String(),
+                'updated_at': nowIso(),
+                // R4a：动作行的乐观锁版本号独立于缺陷单，必须原样落库。
+                'version': a.version,
+              },
+            )
             .toList(),
       );
       final List<Map<String, Object?>> verifications = <Map<String, Object?>>[];
@@ -191,8 +202,8 @@ abstract final class LocalCache {
         final VerifyResult r = stage == 'V1'
             ? detail.v1
             : stage == 'V2'
-                ? detail.v2
-                : detail.v3;
+            ? detail.v2
+            : detail.v3;
         if (r == VerifyResult.pending) continue;
         verifications.add(<String, Object?>{
           'local_id': '${detail.id}:$stage:${detail.verificationRound}',
@@ -241,7 +252,10 @@ abstract final class LocalCache {
   }
 
   /// 单表单事务「删一致行 + 批量插入」。
-  static Future<int> _rewrite(SyncTableDao dao, List<Map<String, Object?>> rows) async {
+  static Future<int> _rewrite(
+    SyncTableDao dao,
+    List<Map<String, Object?>> rows,
+  ) async {
     if (rows.isEmpty) {
       // 空结果也要清掉旧行：服务端删了数据，本地不能继续显示。
       final db = await LocalDb.instance.database;
@@ -256,6 +270,84 @@ abstract final class LocalCache {
   }
 
   // ───────────── 行映射（云端 JSON → 本地表行）─────────────
+
+  /// 云端 `/questions` 行 → [LocalQuestion]。
+  ///
+  /// 字段口径直接复用 DAO 的 [LocalQuestion]/[LocalQuestionOption]，
+  /// 不在这里重复维护一套列名 / JSON 解析逻辑；`content_hash` 缺失时
+  /// 走 DAO 的 `contentHashOf` 兜底算一份，保证幂等键始终存在。
+  static LocalQuestion? questionFromCloud(Map<String, Object?> json) {
+    final String? id = text(json['id']);
+    final String? stem = text(json['stem']);
+    if (id == null || stem == null || stem.isEmpty) return null;
+
+    final Object? rawOptions = json['options'];
+    final List<LocalQuestionOption> options = <LocalQuestionOption>[];
+    if (rawOptions is List) {
+      for (final Object? o in rawOptions) {
+        final LocalQuestionOption? option = LocalQuestionOption.fromJson(o);
+        if (option != null) options.add(option);
+      }
+    } else if (rawOptions is Map) {
+      rawOptions.forEach((Object? k, Object? v) {
+        options.add(LocalQuestionOption(key: '$k', text: '$v'));
+      });
+    }
+
+    final List<String> tags = <String>[];
+    final Object? rawTags = json['tags'];
+    if (rawTags is List) {
+      for (final Object? t in rawTags) {
+        final String? tag = text(t);
+        if (tag != null) tags.add(tag);
+      }
+    } else if (rawTags is String) {
+      final String? tag = text(rawTags);
+      if (tag != null) tags.add(tag);
+    }
+
+    final Object? rawMeta = json['generation_meta'];
+    final Map<String, Object?> generationMeta = rawMeta is Map
+        ? rawMeta.cast<String, Object?>()
+        : <String, Object?>{};
+
+    final bool isOfficial =
+        json['is_official'] == true ||
+        json['is_official'] == 1 ||
+        text(json['source']) == 'public';
+    final String contentHash =
+        text(json['content_hash']) ??
+        contentHashOf(
+          stem: stem,
+          options: rawOptions,
+          formulaText: text(json['formula_text']),
+        );
+    final String now = nowIso();
+
+    return LocalQuestion(
+      localId: id,
+      serverId: id,
+      userId: text(json['owner_user_id']) ?? kDemoUserId,
+      subjectId: text(json['subject_id']),
+      knowledgeNodeId: text(json['knowledge_node_id']),
+      type: text(json['type']) ?? 'choice',
+      stem: stem,
+      options: options,
+      answer: text(json['answer']),
+      analysis: text(json['analysis']),
+      formulaText: text(json['formula_text']),
+      difficulty: text(json['difficulty']),
+      tags: tags,
+      isSubjective: json['is_subjective'] == true || json['is_subjective'] == 1,
+      isOfficial: isOfficial,
+      contentHash: contentHash,
+      generationMeta: generationMeta,
+      createdAt: utcIso(json['created_at']) ?? now,
+      updatedAt: utcIso(json['updated_at']) ?? now,
+      deletedAt: utcIso(json['deleted_at']),
+      version: asInt(json['version'], 1) ?? 1,
+    );
+  }
 
   static Map<String, Object?> examProfileRow(Map<String, Object?> json) {
     final String? id = text(json['id']);
@@ -340,7 +432,10 @@ abstract final class LocalCache {
     };
   }
 
-  static Map<String, Object?> actionRow(Map<String, Object?> json, String ticketLocalId) {
+  static Map<String, Object?> actionRow(
+    Map<String, Object?> json,
+    String ticketLocalId,
+  ) {
     final String? id = text(json['id']);
     return <String, Object?>{
       'local_id': id,
@@ -428,7 +523,10 @@ Future<bool> ensureInitialData({ApiClient? client}) async {
   final String fingerprint = Sha256.hex(token).substring(0, 16);
   final db = await LocalDb.instance.database;
 
-  final String? stored = await LocalDaos.meta.getMeta(db, MetaKey.tokenFingerprint);
+  final String? stored = await LocalDaos.meta.getMeta(
+    db,
+    MetaKey.tokenFingerprint,
+  );
   final String? completed = await LocalDaos.meta.getMeta(db, _kCompletedKey);
 
   if (stored == fingerprint && completed == '1') {
@@ -437,7 +535,10 @@ Future<bool> ensureInitialData({ApiClient? client}) async {
   }
   if (stored != null && stored != fingerprint) {
     // 换账号：旧账号的行必须清掉，否则两个账号的数据会混在一张表里（设计 §5 的风险 5）。
-    AppLogger.instance.warn('FILL', 'token 指纹变化（$stored → $fingerprint），清空本地缓存后重新填充');
+    AppLogger.instance.warn(
+      'FILL',
+      'token 指纹变化（$stored → $fingerprint），清空本地缓存后重新填充',
+    );
     await _wipeAllSynced(db);
   }
 
@@ -447,14 +548,16 @@ Future<bool> ensureInitialData({ApiClient? client}) async {
   }
   _running = true;
 
-  final ApiClient client = client ?? ApiClient();
+  final ApiClient apiClient = client ?? ApiClient();
   final Stopwatch watch = Stopwatch()..start();
   try {
     AppLogger.instance.info('FILL', '首次填充开始（指纹 $fingerprint）');
 
     // ① 考试目标（父）
-    final List<Map<String, Object?>> profiles =
-        await _pullAll(client, '/users/${_enc(kDemoUserId)}/exam-profiles');
+    final List<Map<String, Object?>> profiles = await _pullAll(
+      apiClient,
+      '/users/${_enc(kDemoUserId)}/exam-profiles',
+    );
     final int nProfiles = await LocalCache.writeExamProfiles(profiles);
 
     // ② 科目（子）—— 逐个 profile
@@ -462,7 +565,9 @@ Future<bool> ensureInitialData({ApiClient? client}) async {
     for (final Map<String, Object?> p in profiles) {
       final String? pid = text(p['id']);
       if (pid == null) continue;
-      subjects.addAll(await _pullAll(client, '/exam-profiles/${_enc(pid)}/subjects'));
+      subjects.addAll(
+        await _pullAll(apiClient, '/exam-profiles/${_enc(pid)}/subjects'),
+      );
     }
     final int nSubjects = await LocalCache.writeSubjects(subjects);
 
@@ -471,18 +576,22 @@ Future<bool> ensureInitialData({ApiClient? client}) async {
     for (final Map<String, Object?> s in subjects) {
       final String? sid = text(s['id']);
       if (sid == null) continue;
-      nodes.addAll(await _pullAll(client, '/subjects/${_enc(sid)}/knowledge-nodes'));
+      nodes.addAll(
+        await _pullAll(apiClient, '/subjects/${_enc(sid)}/knowledge-nodes'),
+      );
     }
     final int nNodes = await LocalCache.writeKnowledgeNodes(nodes);
 
     // ④ 缺陷单（核心）
-    final List<Map<String, Object?>> tickets =
-        await _pullAll(client, '/users/${_enc(kDemoUserId)}/defect-tickets');
+    final List<Map<String, Object?>> tickets = await _pullAll(
+      apiClient,
+      '/users/${_enc(kDemoUserId)}/defect-tickets',
+    );
     final int nTickets = await LocalCache.writeDefectTickets(tickets);
 
     // ⑤⑥ 动作与验证：只有「详情」端点会返回，逐单补拉。
     final ({int actions, int verifications}) children =
-        await _fillTicketChildren(client, tickets);
+        await _fillTicketChildren(apiClient, tickets);
     final int nActions = children.actions;
     final int nVerifications = children.verifications;
 
@@ -491,20 +600,25 @@ Future<bool> ensureInitialData({ApiClient? client}) async {
     for (final Map<String, Object?> p in profiles) {
       final String? pid = text(p['id']);
       if (pid == null) continue;
-      mocks.addAll(await _pullAll(client, '/exam-profiles/${_enc(pid)}/mock-exams'));
+      mocks.addAll(
+        await _pullAll(apiClient, '/exam-profiles/${_enc(pid)}/mock-exams'),
+      );
     }
     final int nMocks = await LocalCache.writeMockExams(mocks);
 
     // ⑧ 复盘周期
-    final List<Map<String, Object?>> cycles =
-        await _pullAll(client, '/review-cycles', baseQuery: <String, String>{'user_id': kDemoUserId});
+    final List<Map<String, Object?>> cycles = await _pullAll(
+      apiClient,
+      '/review-cycles',
+      baseQuery: <String, String>{'user_id': kDemoUserId},
+    );
     final int nCycles = await LocalCache.writeReviewCycles(cycles);
 
     // ⑨ 题库（官方题 + 用户本人的云端的私有题）。
     // scope=all 让服务端同时返回官方题与 authUserId 自己上传的题；
     // 分页规则与其它表一致。失败由最外层 catch 统一标记 fill 未完成。
     final List<Map<String, Object?>> questions = await _pullAll(
-      client,
+      apiClient,
       '/questions',
       baseQuery: <String, String>{'scope': 'all'},
     );
@@ -534,6 +648,7 @@ Future<bool> ensureInitialData({ApiClient? client}) async {
           '动作 $nActions / 验证 $nVerifications / 模考 $nMocks / 复盘 $nCycles / 题目 $nQuestions，'
           '耗时 ${watch.elapsedMilliseconds}ms',
     );
+    return true;
   } catch (e, stack) {
     await LocalDaos.meta.setAll(db, <String, String>{
       _kCompletedKey: '0',
@@ -546,7 +661,7 @@ Future<bool> ensureInitialData({ApiClient? client}) async {
     );
     return false;
   } finally {
-    client.close();
+    apiClient.close();
     _running = false;
   }
 }
@@ -608,7 +723,10 @@ Future<({int actions, int verifications})> _fillTicketChildren(
         nActions += await LocalCache.writeActions(id, actions);
       }
       if (verifications is List) {
-        nVerifications += await LocalCache.writeVerifications(id, verifications);
+        nVerifications += await LocalCache.writeVerifications(
+          id,
+          verifications,
+        );
       }
       fetched++;
     } catch (e) {
@@ -655,7 +773,10 @@ Future<List<Map<String, Object?>>> _pullAll(
     if (items.length < kFillPageSize) return out;
     offset += items.length;
   }
-  AppLogger.instance.warn('FILL', '$path 拉到 $kFillMaxPages 页仍未结束，已截断（共 ${out.length} 行）');
+  AppLogger.instance.warn(
+    'FILL',
+    '$path 拉到 $kFillMaxPages 页仍未结束，已截断（共 ${out.length} 行）',
+  );
   return out;
 }
 
