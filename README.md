@@ -1295,11 +1295,11 @@ App 给外部测试用户后拿不到 adb logcat，所以自带一份「可导�
 | 文件 | 行数 | 职责 | 引入 |
 |---|---|---|---|
 | `lib/config/local_config.dart` | 40 | `kLocalFirstEnabled`（**R2 起为 `true`**，读路径开关）+ **`kLocalDbReady`（R4b 起，写路径判据）** + `kLocalDbUnavailableReason` + `kLocalDbFileName` | R1 / R4b |
-| `lib/local/local_schema.dart` | 317 | `kLocalSchemaVersion = 1` + 10 个 `CREATE TABLE` + 22 个索引（字符串常量，测试靠 `kLocalTableNames` / `kLocalIndexNames` 断言） | R1 |
+| `lib/local/local_schema.dart` | 442 | `kLocalSchemaVersion = 4`（v3 加 `questions`，v4 加模考三表）+ 14 张表（10 原有 + `questions` + `mock_exam_local` / `mock_exam_questions` / `mock_reports`）+ questions 5 个索引（含官方题部分索引） | R1 / 第一轮 |
 | `lib/local/local_db.dart` | 146 | `LocalDb` 单例：惰性打开、并发只开一次、`close()`、`inspect()` 查 `sqlite_master` | R1 |
 | `lib/local/dao/dao_base.dart` | 129 | `SyncState` / `PendingStatus` / `Col` / `LocalQuery` + `nowIso()` / `toLocalValue()` | R1 |
 | `lib/local/dao/sync_table_dao.dart` | 180 | 基类 CRUD：`insert` / `insertAll` / `getByPk` / `getByServerId` / `list` / `update` / `delete` / `deleteSynced` / `deleteSyncedWhere` / `count` / `countUnsynced`（全部收 `DatabaseExecutor`，可传 `Transaction`） | R1 / R2 |
-| `lib/local/dao/table_daos.dart` | 320 | 8 个表子类 + `LocalDaos` 聚合（含 `pending` / `meta`）；R2 新增 `countOpenByLayer` / `listVerifiableWithEnteredAt` | R1 / R2 |
+| `lib/local/dao/table_daos.dart` | 302 | 8 个表子类 + `LocalDaos` 聚合（含 `pending` / `meta` / T7 `questions`）；R2 新增 `countOpenByLayer` / `listVerifiableWithEnteredAt` | R1 / R2 / 第一轮 |
 | `lib/local/dao/local_meta_dao.dart` | 105 | `local_meta` 读写 + `MetaKey`（`token_fingerprint` / `last_sync_at` / `sync.<resource>.<field>`） | R1 |
 | `lib/local/dao/pending_operations_dao.dart` | 234 | 写队列：`enqueue` / `listPending` / `markDone` / `markFailed` / `incrementRetry` / `markConflict` / `markDead`（R4a 起由推送引擎调用） | R1 |
 | `lib/local/local.dart` | 110 | barrel，页面层只需一个 import | R1 / R2 / R4a |
@@ -1316,7 +1316,7 @@ App 给外部测试用户后拿不到 adb logcat，所以自带一份「可导�
 | `test/local_state_machine_test.dart` | 251 | R4a 的 24 个用例，与 `core/index.test.mjs` 逐条对齐 | R4a |
 | `test/write_queue_test.dart` | 335 | R4a 的 11 个用例：base_version 来源、门禁、冲突消解、SQL 插值回归 | R4a |
 | `test/verify_window_test.dart` | 267 | R2 的 29 个用例（边界 / 取整 / 非法入参 / wire 格式） | R2 |
-**10 张表**：`local_meta` / `exam_profiles` / `subjects` / `knowledge_nodes` / `defect_tickets` / `actions` / `verifications` / `mock_exams` / `review_cycles` / `pending_operations`。设计里的 `questions_cache`（T7）本轮**不建**（拍板第 6 条）；T11 `sync_state` 并入 `local_meta` 的 key/value（省一张表 + 一套 DAO）。
+**14 张表**：`local_meta` / `exam_profiles` / `subjects` / `knowledge_nodes` / `defect_tickets` / `actions` / `verifications` / `mock_exams` / `review_cycles` / `pending_operations` + **第一轮新增** `questions` / `mock_exam_local` / `mock_exam_questions` / `mock_reports`。第一轮把 T7 `questions` 建成完整表（列齐、可写、有 DAO），`questions.json` / md / txt / csv / pdf / xlsx 的解析与查重写库全在前端完成，**不经过后端**；`sync_state` 沿用 `local_meta` 的 key/value 方案（T11）。
 
 **`defect_tickets` 本地不落 4 类列**：`actions` jsonb（与 `actions` 表重复的快照，双写会不一致）、`verification_state` jsonb（实测恒 `pending`，前端早已改读 `verifications` 数组）、`knowledge_node_title` / `subject_name`（服务端 LEFT JOIN 出来的展示字段）、`deleted_at`（本地是投影，软删行拉取时直接不落库）。
 
@@ -1344,6 +1344,22 @@ App 给外部测试用户后拿不到 adb logcat，所以自带一份「可导�
 **R4b：首页「今日待验证」读本地真实任务**：R4a 之前首页这张卡始终渲染 mock 常量 `kHomeSnapshot.tasks`（只有三色计数是真的）。R4b 改为读 `loadVerificationTasks()` 的本地结果，空时才回落 mock；点卡片直接进该单的详情页。
 
 **R4b：启动一致性校验**：`checkLocalStatusConsistency()` 对比本地与云端的 `defect_tickets` status 分布，不一致就记 warn 并触发一次全量对账。埋点：`[QUEUE] 入队 xxx op_id=N` / `[PUSH] xxx 成功，本地 status=… version=…` / `[LOCAL] 读取缺陷单 N 条`——三行日志能把「写入 → 队列 → 推送 → 本地刷新」整条链自证出来（详见设计文档 §11）。
+### 本地优先【第一轮】（m42513）
+
+> 目标：题目全存本地 SQLite；练习 / 模考从本地抽题；云端 questions 只留 `is_official` 官方题。详见 `docs/local-first-design.md` §12 与 `REVIEW-NOTES.md` §62。
+
+| 任务 | 落地 |
+| --- | --- |
+| A 本地 questions 表 | `lib/local/local_schema.dart` v3：完整列 + 5 索引；`lib/local/dao/question_dao.dart`（`QuestionDao`，`getByHash` / `countByUser` / `listForPractice`）；`lib/local/question_hash.dart` 与后端 `core/index.mjs` 字节等价的 15 项标点归一 + sha256 |
+| B Dart 归一化 | `question_hash.dart` 与后端哈希同口径，导入查重与云端 `content_hash` 可互认 |
+| C 导入本地化 | `lib/local/local_import.dart`：md/txt/csv/pdf/xlsx/json/.tillroad 全前端解析，hash 判重、科目自动匹配 / 考点自动创建、导入进度四段；**不再调 `POST /questions/import`**；两页（`question_import_page.dart` / `import_preview_page.dart`）改走本地 |
+| D1 练习本地抽题 | `lib/local/local_practice.dart`：`pickPracticeQuestions()` / `submitPracticeLocally()`；本地题（serverId 为空）整轮不上传云端（外键会失败）；答题页 `_canUploadToCloud` 按此判定 |
+| D2/D3 模考本地化 | `lib/local/local_mock.dart`：`createLocalMockExam()` / `submitLocalMockExam()` / `loadLocalMockReport()`；本地卷 `server_id = NULL` 且 `sync_state = pendingCreate`；本地三表 v4 落地 |
+| E 云端仅官方题 | 迁移 `migrations/0008_question_official.sql`（0007 已被 import_batch 占用）+ down；`schema.sql` / migrate 工具 / test_schema 同步；`is_official` 由仓储 `create()` 按 owner 派生且**不进 PATCH 白名单**；`GET /questions?scope=official｜owned｜all` 默认 official；9 个集成测试统一 `scope=all` 保老口径 |
+| F 首填题库 | `first_fill.dart` ⑨ `scope=all` 分页拉题 → `LocalCache.writeQuestions()` → `QuestionDao.upsertCloudQuestion()`（server_id → hash 判重、dirty 行不覆盖、官方题以云端为准）；`ensureInitialData({ApiClient? client})` 注入 seam；私有题迁移 `private_question_migration.dart` 的 `countByUser(includeOfficial:false)` 避免官方题误判 |
+
+**验证**：`npm test` 447 tests / 222 pass / 0 fail / 225 skipped；`flutter test` 242/242；`flutter analyze` 过滤 error/warning = 0（105 infos，均为既有 Cupertino 弃用提示）。
+
 ### App 私有目录与通知权限（m32036）
 
 **背景**：m32036 之前日志落在 `Directory.systemTemp/tillroad/logs`。Android 上 `systemTemp` 是应用私有**缓存**目录（`/data/user/0/<包名>/cache`），系统存储吃紧时会整个清掉——用户报障时常发现日志目录是空的。

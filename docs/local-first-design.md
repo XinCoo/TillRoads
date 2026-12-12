@@ -1254,3 +1254,36 @@ LIMIT 1
 - **没做 dead 队列的 UI 管理入口**：dead 行只能在数据库里看。
 - **没改写操作的云端契约**：五页在 `kLocalDbReady == false` 时行为与 R2 之前完全一致。
 - 模考提交、复盘生成仍**必须在线**。
+---
+
+## 12. 第一轮实现记录（m42513：题目全存本地 / 云端只留官方题）
+
+### 12.1 范围与表结构
+
+- 本地 schema v3→v4：`questions`（完整列 + `is_official` + 5 索引，含官方题部分索引）、`mock_exam_local` / `mock_exam_questions` / `mock_reports`，共 14 张表；`onUpgrade` 全部 `CREATE TABLE IF NOT EXISTS`，幂等。
+- `lib/local/dao/question_dao.dart`：`QuestionDao extends SyncTableDao`；`getByHash(db,hash,{userId})` / `countByUser(db,userId,{includeOfficial})` / `listForPractice(...)`（ORDER BY RANDOM() LIMIT）/ `upsertCloudQuestion`（server_id→hash 判重，dirty 行跳过，官方题云端权威）/ `getByHashRaw`（读 sync_state）。
+- `lib/local/question_hash.dart`：与后端 `core/index.mjs` 字节等价：15 项全角标点归一（含顿号→逗号）+ `\\s+` 折叠 + options 递归排序 → 64 位 sha256。`test/question_hash_test.dart` 11 用例验证同口径。
+
+### 12.2 导入 / 练习 / 模考
+
+- 导入：`lib/local/local_import.dart`（~1400 行）完全离线解析 md / txt / csv / pdf / xlsx / json / .tillroad；一次性 SELECT 哈希进 Set 判重；`.tillroad` 用 `gzip.decode`；单事务写库、单项失败不影响整批；`is_official: false`。两页改走本地，云端导入端点保留但前端不再调用。
+- 练习：`lib/local/local_practice.dart` 本地 `pickPracticeQuestions` / `submitPracticeLocally`（accuracy = round(correct/total*1000)/10）。`PracticeQuestion.id = serverId ?? localId`，serverId 是否为空是能否上云的唯一判据；本地题整轮不上云（否则 `practice_answers.question_id` 外键失败）。
+- 模考：`lib/local/local_mock.dart` 本地组卷 / 判分 / 报告，本地卷 `server_id=NULL`、`sync_state=pendingCreate`，不推云端；`mock_exam_questions` 逐题快照。
+
+### 12.3 云端只留官方题
+
+- 迁移编号 0008（0007 已被 BE-02 的 import_batch 占用）：`migrations/0008_question_official.sql` + down，`schema.sql` / `scripts/migrate.mjs` / `server/db/test_schema.mjs` 同步；回填规则 `is_official = (owner_user_id IS NULL)`。
+- `server/repositories/questions.mjs`：`create()` 显式写 `is_official = (owner_user_id === null)`，调用方传值不可信；`is_official` 进 `WRITABLE_COLUMNS` / `INSERT_COLUMNS` 但**排除在 `UPDATE_COLUMNS` 之外**（不允许 PATCH 翻标记）。
+- `listVisible({ownerMode})`：`official`→`is_official=true`；`owned`→`owner_user_id=我 AND is_official=false`（无 userId 恒假 fail-closed）；`all`→`is_official=true OR owner_user_id=我`；未传时保留 m17431 老口径（公共题 + 我的题）。路由默认 `scope=official`，非法值回落 official；9 个 PG 集成测试统一补 `scope=all` 保老语义。
+
+### 12.4 首填与私有题迁移
+
+- `first_fill.dart` 新增 ⑨：`_pullAll(client, '/questions', {'scope':'all'})` 分页拉题 → `LocalCache.questionFromCloud` 投影 → `upsertCloudQuestion`。失败由外层 catch 统一标记 `sync.first_fill.completed=0` 下次重试，不崩溃。
+- `private_question_migration.dart` 的触发条件用 `countByUser(kDemoUserId, includeOfficial:false)`：首填已把官方题写进本地，若不过滤官方题会让「是否还有私有题」判断恒假。
+- `ensureInitialData({ApiClient? client})` 注入 seam 用于单测；生产 `main.dart` 调用签名不变。
+
+### 12.5 测试与已知边界
+
+- 测试：`question_hash_test` 11 / `local_import_test` 23 / `local_practice_test` 22 / `local_mock_test` 23 / `private_question_migration_test` 10 / `first_fill_question_test` 4 / `local_first_e2e_test` 6 / `question_scope.test.mjs` 7。全量 flutter test 242/242、npm test 447（222 pass / 225 skip）。
+- 边界：题库管理页（建题 / 编辑）本轮仍走云端，未做本地化；“云端只留官方题”在**新建题路径**已由仓储派生保证，但历史存量私有题需通过 `0008` 回填 + 运维清理；`D:/DSH/TillRoads/questions.json` 36 题 answer 全空属源数据问题，不在本轮范围。
+- 迁移脚本路径差异：任务书写 0007，实际为 0008（0007 已占用）。

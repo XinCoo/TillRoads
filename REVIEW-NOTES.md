@@ -4242,4 +4242,17 @@ schema、导入管线的其他部分（subject / node / needs_review 内容标�
 2. **多空填空按整句判**：见 61.5，已写入 README 遗留㉗。
 3. **本次未验证真实 JSON 文件上传路径**：端到端脚本走的是 `runImport` 函数（绕过 multipart 上传），JSON 解析与入库都真跑了，但“选文件 → 上传 → 解析”这一段未在真机走。
 
-> 文档 v1.9 结束（m41982 归档）
+
+---
+
+## §62 本地优先【第一轮】归档（m42513）
+
+- 目标：题目全存本地 SQLite，练习 / 模考本地抽题，云端 questions 仅保留官方题（`is_official`）。
+- A/B：`local_schema.dart` v4 共 14 表（questions + mock 三表）；`question_hash.dart` 与后端哈希字节等价（15 项标点归一 + 折叠 + options 排序）。
+- C：`local_import.dart` 前端解析 md/txt/csv/pdf/xlsx/json/.tillroad，hash 判重 + 本地事务写库，导入两页不再走云端；旧 `POST /questions/import` 保留但前端不再调用。
+- D1/D2/D3：练习本地抽题与提交；本地题不上云（外键约束）；模考三表 + 本地组卷 / 判分 / 报告。
+- E：`migrations/0008_question_official.sql`（0007 已占用）+ down，`schema.sql` / migrate 工具 / test_schema 同步；`create()` 按 owner 派生 `is_official`，UPDATE 白名单排除该列；`GET /questions?scope=official|owned|all` 默认 official；9 个集成测试加 `scope=all`。发现并修复仓储 create 不写 `is_official` 导致官方题查不到的真 bug。
+- F：`first_fill.dart` ⑨ 分页拉题 + `upsertCloudQuestion`（dirty 不覆盖、官方云端权威、server_id/hash 判重）；私有题迁移 `countByUser(includeOfficial:false)` 防止官方题误判。
+- 验证：`npm test` 447 tests / 222 pass / 0 fail / 225 skipped；`flutter test` 242/242；`flutter analyze` 过滤后 error/warning = 0（105 infos 既有）。
+- 边界：题库管理页（建题 / 编辑）仍云端；历史私有题依赖 0008 回填；`questions.json` 36 题 answer 全空属源数据问题。迁移编号 0007→0008（0007 已被 import_batch 占用）。
+> 文档 v2.0 结束（m42513 归档）
