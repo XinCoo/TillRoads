@@ -6,7 +6,7 @@ import 'exam_flip_card.dart';
 /// 卡片容器的两种形态（m36083 第 2 批 E）。
 ///
 /// [stacked]  —— iOS 通知面板式堆叠：当前卡完整显示，后面两张各露出 12px 层差，
-///               缩放 0.95 / 0.90，超过 3 张时第三层右上角挂「+N」。
+///               缩放 0.95 / 0.90，超过 3 张时在露出的边缘带上挂「+N」。
 /// [expanded] —— 全部卡片竖排展开，间距 8px，每张都能点、能长按。
 enum CardStackState { stacked, expanded }
 
@@ -27,6 +27,12 @@ const double _kSwipeVelocity = 300.0;
 
 /// 堆叠态最多同时露出的卡片数（第 3 层之后收成「+N」）。
 const int _kStackVisible = 3;
+
+/// 堆叠态「非当前卡」的淡化比例（m41653）。
+///
+/// 只淡化、不隐藏：后面几层露出的那一条边缘上要能看清自己的标题与倒计时，
+/// 同时靠透明度保留「当前卡最实、越往深处越淡」的层次。
+const double _kBackLayerOpacity = 0.6;
 
 /// 首页「考试目标」卡片容器（m29656 任务 B → m36083 第 2 批重构）。
 ///
@@ -214,28 +220,35 @@ class _ExamCardStackState extends State<ExamCardStack> {
     );
   }
 
-  /// 「+N」徽标（E2：堆叠超过 3 张时挂在第三层右上角）。
+  /// 「+N」徽标（E2：堆叠超过 3 张时出现）。
   ///
   /// 单独做成一个 Positioned 兄弟节点（不放进 `_stackSlot` 的 IgnorePointer）：
-  /// 后面几层是不可点的空壳，但徽标本身要能点开「全部考试目标」。
+  /// 后面几层是不可点的卡片，但徽标本身要能点开「全部考试目标」。
+  ///
+  /// 位置取第三层「露出的下沿」靠右，而不是第三层右上角：当前卡从 y=0 铺到
+  /// y=108 且满宽，第三层的右上角被它整块盖住——徽标画在那里要么看不见（被压在
+  /// 当前卡下面），要么压住当前卡的倒计时数字。挂在下沿露出带上两个问题都没有。
   Widget _overflowBadge(int hidden) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 10, right: 14),
-      child: GestureDetector(
-        onTap: widget.onOverflowTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          decoration: BoxDecoration(
-            color: AppColors.accent.withValues(alpha: 0.12),
-            borderRadius: BorderRadius.circular(9),
-          ),
-          child: Text(
-            '+$hidden',
-            style: const TextStyle(
-              fontFamily: kFontFamily,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: AppColors.accent,
+    return Align(
+      alignment: Alignment.bottomRight,
+      child: Padding(
+        padding: const EdgeInsets.only(right: 14, bottom: 10),
+        child: GestureDetector(
+          onTap: widget.onOverflowTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: AppColors.accent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Text(
+              '+$hidden',
+              style: const TextStyle(
+                fontFamily: kFontFamily,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: AppColors.accent,
+              ),
             ),
           ),
         ),
@@ -243,7 +256,44 @@ class _ExamCardStackState extends State<ExamCardStack> {
     );
   }
 
-  /// 堆叠态的一张卡占位（位置与缩放由调用方给，这里只包交互与圆角裁剪）。
+  /// 堆叠 / 展开态的一个层：位置、透明度与动画参数由调用方给（m41653 抽出）。
+  ///
+  /// 抽出来是为了让「画层顺序」可以在 `build` 里显式组装（见那里的注释）：
+  /// 层的位置由堆叠深度决定，而 Stack 的画层顺序由 children 顺序决定，
+  /// 两者必须解耦，否则当前卡会被更深的层盖住。
+  Widget _layerSlot({
+    required Key key,
+    required Duration duration,
+    required Curve curve,
+    required double top,
+    required double dx,
+    required double scale,
+    required double opacity,
+    required bool interactive,
+    required Widget child,
+  }) {
+    return AnimatedPositioned(
+      key: key,
+      duration: duration,
+      curve: curve,
+      // 横向位移也交给 AnimatedPositioned（left/right 反向偏移 = 纯平移）：
+      // 拖动中 morph 为 0 所以跟手；松手后 dx 回 0 就自动获得 300ms easeOutBack 回弹。
+      top: top,
+      left: dx,
+      right: -dx,
+      child: AnimatedOpacity(
+        duration: duration,
+        curve: Curves.easeOut,
+        opacity: opacity,
+        child: _stackSlot(
+          scale: scale,
+          interactive: interactive,
+          child: child,
+        ),
+      ),
+    );
+  }
+
   /// 堆叠态的一张卡占位（位置与缩放由调用方给，这里只包交互与缩放）。
   Widget _stackSlot({
     required Widget child,
@@ -255,12 +305,17 @@ class _ExamCardStackState extends State<ExamCardStack> {
       child: Transform.scale(
         scale: scale,
         alignment: Alignment.topCenter,
-        child: SizedBox(height: kExamFlipCardHeight, child: child),
+        // 后面几层现在也是真卡片：读屏软件不该把同一批考试目标念三遍。
+        // IgnorePointer 只挡指针、不挡语义，所以这里再显式排除非当前卡的语义。
+        child: SizedBox(
+          height: kExamFlipCardHeight,
+          child: interactive ? child : ExcludeSemantics(child: child),
+        ),
       ),
     );
   }
 
-  /// 空白卡壳（后面两层用）。
+  /// 空白卡壳（只在完全看不见的深层用，见 `build` 里对 opacity == 0 的判断）。
   Widget _emptyShell() {
     return Container(
       decoration: BoxDecoration(
@@ -313,7 +368,18 @@ class _ExamCardStackState extends State<ExamCardStack> {
     final double stackedHeight = kExamFlipCardHeight + _StackMetrics.layerGap * 2;
     final double height = expanded ? expandedHeight : stackedHeight;
 
-    final List<Widget> layers = <Widget>[];
+    // 画层顺序按「堆叠深度」倒序：越深的层越先画，当前卡永远最后画。
+    //
+    // 这里不能按 `for (i = 0..n)` 的顺序直接 add —— 那是 profile 数组顺序，与堆叠
+    // 深度无关。当 _index 不等于 n-1 时（默认 _index = 0 正是这种情况），当前卡会
+    // 被后面才画出来的层盖住，而盖住它的是不透明卡片背景，于是「文字消失、只剩背景」。
+    final List<Widget> expandedLayers = <Widget>[];
+    final List<Widget> deepLayers = <Widget>[];
+    Widget? afterLayer;
+    Widget? incomingLayer;
+    Widget? topLayer;
+    Widget? overflowBadge;
+
     for (int i = 0; i < n; i++) {
       final bool isTop = i == _index;
       final bool isIncoming = i == incoming;
@@ -325,77 +391,106 @@ class _ExamCardStackState extends State<ExamCardStack> {
       double opacity = 1;
       bool interactive;
       int hidden = 0;
+      final Widget child;
       if (expanded) {
         // E3：展开态 —— 全部竖排、间距 8px、全部可交互。
         top = i * (kExamFlipCardHeight + _kExpandedGap);
         scale = 1;
         interactive = true;
+        child = _card(i);
       } else if (isTop) {
         // 当前卡：跟手横移，滑出时轻微缩小。
         top = 0;
         scale = 1 - 0.05 * progress;
         dx = _dragDx;
         interactive = true;
+        child = _card(i);
       } else if (isIncoming) {
         // 顶上来的一张：从 12px 层差升到 0，缩放从 0.95 长到 1。
         top = _StackMetrics.layerGap * (1 - progress);
         scale = _StackMetrics.scale1 + 0.05 * progress;
         interactive = false;
+        // 第 2 层也画真卡片，只按 _kBackLayerOpacity 淡化：
+        // 用空壳会让露出来的那条边缘上没有文字（m41653 的 bug）。
+        opacity = _kBackLayerOpacity;
+        child = _card(i);
       } else if (isAfter) {
         // 第三层：固定层差；超过 3 张时把「还有几张」挂在它身上。
         top = _StackMetrics.layerGap * 2;
         scale = _StackMetrics.scale2;
         interactive = false;
+        opacity = _kBackLayerOpacity;
         hidden = n > _kStackVisible ? n - _kStackVisible : 0;
+        child = _card(i);
       } else {
         // 更深的卡：不画（保留占位以便展开时淡入）。
         top = _StackMetrics.layerGap * 2;
         scale = _StackMetrics.scale2;
         opacity = 0;
         interactive = false;
+        // opacity 恒为 0，不必为它建真卡片：每张真卡片都会建一个
+        // AnimationController 外加一个 http.Client，n 很大时不该白花。
+        child = _emptyShell();
       }
 
-      layers.add(
-        AnimatedPositioned(
-          // 用固定 key：位置变化走隐式动画，切卡时不重建卡片状态。
-          key: ValueKey<String>('slot-$i'),
+      final Widget slot = _layerSlot(
+        key: ValueKey<String>('slot-$i'),
+        duration: morph,
+        curve: curve,
+        top: top,
+        dx: dx,
+        scale: scale,
+        opacity: opacity,
+        interactive: interactive,
+        child: child,
+      );
+
+      if (expanded) {
+        // 展开态卡片互不重叠，顺序不影响观感，保持 profile 顺序。
+        expandedLayers.add(slot);
+        continue;
+      }
+      if (isTop) {
+        topLayer = slot;
+      } else if (isIncoming) {
+        incomingLayer = slot;
+      } else if (isAfter) {
+        afterLayer = slot;
+      } else {
+        deepLayers.add(slot);
+      }
+
+      // 「+N」徽标独立成一个可点的层：它不属于被 IgnorePointer 包住的卡片。
+      if (isAfter && hidden > 0) {
+        overflowBadge = AnimatedPositioned(
+          key: ValueKey<String>('badge-$i'),
           duration: morph,
           curve: curve,
-          // 横向位移也交给 AnimatedPositioned（left/right 反向偏移 = 纯平移）：
-          // 拖动中 morph 为 0 所以跟手；松手后 dx 回 0 就自动获得 300ms easeOutBack 回弹。
           top: top,
-          left: dx,
-          right: -dx,
-          child: AnimatedOpacity(
-            duration: morph,
-            curve: Curves.easeOut,
-            opacity: opacity,
-            child: _stackSlot(
-              scale: scale,
-              interactive: interactive,
-              child: isTop || expanded ? _card(i) : _emptyShell(),
-            ),
-          ),
-        ),
-      );
-      // 「+N」徽标独立成一个可点的层：它不属于被 IgnorePointer 包住的空壳。
-      if (!expanded && isAfter && hidden > 0) {
-        layers.add(
-          AnimatedPositioned(
-            key: ValueKey<String>('badge-$i'),
-            duration: morph,
-            curve: curve,
-            top: top,
-            left: 0,
-            right: 0,
-            child: SizedBox(
-              height: kExamFlipCardHeight,
-              child: _overflowBadge(hidden),
-            ),
+          left: 0,
+          right: 0,
+          child: SizedBox(
+            height: kExamFlipCardHeight,
+            child: _overflowBadge(hidden),
           ),
         );
       }
     }
+
+    // 组装顺序：深层 → 第三层 → 第二层 → 当前卡 →「+N」徽标。
+    // 徽标必须压在最后：它落在第三层露出的下沿，其余层（含当前卡）在那一带都已
+    // 让开，压在最上面才既看得见也点得到。
+    final List<Widget> layers = <Widget>[
+      if (expanded)
+        ...expandedLayers
+      else ...<Widget>[
+        ...deepLayers,
+        ?afterLayer,
+        ?incomingLayer,
+        ?topLayer,
+      ],
+      if (!expanded) ?overflowBadge,
+    ];
 
     final Widget stack = AnimatedContainer(
       duration: morph,

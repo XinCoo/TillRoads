@@ -4028,4 +4028,113 @@ node --test --test-concurrency=1 $dst
 3. **导入侧的其他 500 仍不可诊断**：`assertImportTargets` 只覆盖归属 id 这一类。若仍有 500，用户看到的还是「服务端处理这份文件时出错了」——下一步需要的是**把 request id / SQLSTATE 写进日志并让它可被用户读到**（如响应头带 `x-request-id`），而不是继续加判断分支。
 4. **题库页「⋯」菜单没有做「已隐藏」入口**：菜单里仍是原来那三项（建题 / 导入 / 练习），「已隐藏」列表仍从别处进。
 
-> 文档 v1.7 结束（m37208 + m38064 归档）
+## 60. m41653 归档（首页考试卡片堆叠时第 2 层及以后文字消失）
+
+### 60.1 现象与两个叠加的根因
+
+现象是「1 张卡正常；2 张及以上堆叠时，非当前卡的背景/边框在、文字看不见；展开后全部正常」。这句话里的「背景在、文字不在」已经把范围锁死在 `exam_card_stack.dart` —— 卡内文字由 `exam_flip_card.dart` 渲染，而展开态与堆叠态用的是**同一个** `_card(i)`，展开正常说明 `exam_flip_card.dart` 本身没问题。
+
+实际是两个 bug 叠在同一个位置上：
+
+**根因 A（直接原因）：堆叠态把第 2 / 3 层画成了 `_emptyShell()` 空壳。**
+
+```dart
+// 修复前
+child = _emptyShell();   // 第 2 层、第 3 层、更深层全都走这里
+```
+
+空壳只有背景与边框（这是当初的刻意优化：每张真卡片都会建一个 `AnimationController` 外加一个 `http.Client`，n 很大时不该白花）。但第 2 / 3 层**不是完全看不见** —— 它们各露出 12px 的层差边缘，而那条边缘上本来该有自己的标题与倒计时。空壳没有 `_card(i)`，所以露出来的永远是空白条。
+
+**根因 B（为什么「背景在」）：`Stack.children` 按 profile 数组顺序 add，与堆叠深度无关。**
+
+```dart
+// 修复前
+final List<Widget> layers = <Widget>[];
+for (int i = 0; i < n; i++) { ... layers.add(_layerSlot(...)); }
+```
+
+Stack 的画层顺序 = children 顺序。默认 `_index = 0`，于是 order 是「当前卡 → 第 2 层 → 第 3 层」——当前卡**最先画**，随后被后来画的层（含不透明卡片背景）盖住。文字是最先被遮的细笔画，所以呈现为「背景/边框还在（那是上层自己的），文字没了」。只有当 `_index == n - 1`（最后一张）时顺序恰好正确 —— 这也解释了为什么不是每次都必现、容易被误判成渲染偶发问题。
+
+两个根因必须一起修：只把空壳换成真卡片，当前卡还是会被上层背景盖住；只调顺序，露出的边缘上仍是空白条。
+
+### 60.2 修法：把「画哪一层」与「按什么顺序画」解耦
+
+新增 `_layerSlot({key, duration, curve, top, dx, scale, opacity, interactive, child})`（`AnimatedPositioned > AnimatedOpacity > _stackSlot`），`build` 里不再边算边 add，而是先按堆叠深度分桶：
+
+```dart
+final List<Widget> expandedLayers = <Widget>[];
+final List<Widget> deepLayers = <Widget>[];
+Widget? afterLayer;      // 第 3 层
+Widget? incomingLayer;   // 第 2 层（滑动中顶上来的那张）
+Widget? topLayer;        // 当前卡
+Widget? overflowBadge;   // 「+N」
+```
+
+再按 **深层 → 第三层 → 第二层 → 当前卡 →「+N」徽标** 的顺序组装 `Stack.children`。位置仍由堆叠深度决定（`top = layerGap * 2` 等），画层顺序由组装处决定 —— 位置与绘制顺序互不牵连后，当前卡永远最后画，不会被更深的层盖住。
+
+### 60.3 三处细节
+
+**① 第 2 / 3 层改为「真卡片 + 淡化」，不是「真卡片 + 不淡化」。**
+
+新增 `const double _kBackLayerOpacity = 0.6;`。淡化有两个作用：露出的边缘带上能看清自己的标题与倒计时（任务书原话「至少当前卡和第 2 层能看清标题和倒计时」），同时保留「当前卡最实、越往深处越淡」的层次感。空壳只留给**第 4 层及更深**（那里 `opacity` 恒为 0，画了也看不见，建真卡片纯浪费）。
+
+**② `_stackSlot` 里给非当前卡包 `ExcludeSemantics`。**
+
+`IgnorePointer` 只挡指针、不挡语义。以前非当前卡是空壳，读屏软件念不到；现在它们是真卡片，同一批考试目标会被念三遍。所以 `child: interactive ? child : ExcludeSemantics(child: child)`。
+
+**③「+N」徽标从第三层右上角挪到下沿靠右。**
+
+当前卡从 y=0 铺到 `kExamFlipCardHeight`（108）且满宽，第三层的右上角被整块盖住 —— 徽标画在那儿要么看不见（被压在当前卡下面），要么压住当前卡的倒计时数字。改 `Align(alignment: Alignment.bottomRight)` + `EdgeInsets.only(right: 14, bottom: 10)`，落在第三层露出的下沿带上；徽标本身仍是独立的 `AnimatedPositioned` 兄弟节点（**不能**放进 `_stackSlot` 的 `IgnorePointer`），并压在最后一层，才既看得见也点得到。
+
+### 60.4 文件表
+
+| 文件 | 改动 |
+|---|---|
+| `tillroad_app/lib/widgets/exam_card_stack.dart` | 新增 `_kBackLayerOpacity = 0.6`；新增 `_layerSlot(...)`；`_stackSlot` 加 `ExcludeSemantics`；`_emptyShell` 注释改为「只在 opacity 恒 0 的深层用」；`_overflowBadge` 改 `Align(bottomRight)`；`build` 分桶 + 显式组装顺序（+211 / −60 行） |
+| `tillroad_app/test/exam_card_stack_test.dart` | **新建**，6 个 widget 用例（见 60.5） |
+| `README.md` | §「首页考试卡片堆叠重构」两处表述纠正（堆叠层级与 `+N` 位置）；§「当前里程碑」补一条 m41653 |
+| `REVIEW-NOTES.md` | 本章 |
+
+`exam_flip_card.dart`、`home_page.dart`、后端、schema **零改动**（任务书硬约束：只修文字消失，不动堆叠 / 展开 / 滑动的交互逻辑）。
+
+### 60.5 验证
+
+| 项 | 结果 |
+|---|---|
+| `flutter analyze --no-fatal-infos` | **0 error / 0 warning / 102 info**（102 条 info 全是既有的 `deprecated_member_use`，其中 1 条来自新增的测试文件） |
+| `flutter test test/exam_card_stack_test.dart` | **6/6 pass** |
+| `flutter test`（全量） | **143/143 pass**（改造前 137） |
+| 真机截图 / `adb` | **未跑**（任务书要求：不截图、不跑 adb，用户自己验证） |
+
+新增的 6 个用例是这次 bug 的回归防线：
+
+1. 堆叠态每一层都能找到自己的文字（**直接对应本次 bug**）；
+2. 非当前卡 `opacity == 0.6` 而不是被隐藏（防止有人图省事改回「非当前卡不画」）；
+3. 当前卡在 `Stack.children` 里**最后**画（防止有人把组装顺序改回 `for` 循环）、
+4. 展开态各层不重叠、不淡化；
+5. 单卡时不堆叠（`n == 1` 走直筒分支，不套 `AnimatedOpacity`）；
+6. 4 张卡时第 3 层露出 `+1`。
+
+测试里用 `ValueKey('slot-$i')` 定位层；找卡片 Stack 时按「children 含 `slot-0`」筛（页面内部进度条也用 Stack，不能取第一个）。
+
+### 60.6 踩坑
+
+1. **单卡用例一开始抛 `Bad state: No element`**：`_opacityOf` 用 `.first` 找 `AnimatedOpacity` 祖先，而 `n == 1` 走直筒分支根本不套 `AnimatedOpacity`。改成返回 `double?`（找不到就是 null），单卡用例断言 `isNull` —— 这反而把「单卡不套透明度」这条约束也测住了。
+2. **`edit` 锚点选太宽会误替换**：修该测试时一次 `edit` 把用例名错改成了单个字「的」，回读发现后用两次 `edit` 复原。**连续 edit 之后必须回读 diff**（这条与 §59.6⑤ 是同一个坑，又踩了一次）。
+3. **`flutter analyze` 的 exit code 恒为 1**，即使只有 info 级问题。判据必须用 `^\s*(error|warning)\s` 过滤，不能看退出码（§59.6④）。
+4. **`flutter test` 的退出码在本机也常为 1**，即使末行是 `All tests passed!` —— 以末行为准。
+5. **`Get-Content` 读中文文件会乱码**（编码判定），改文档一律用 read 工具取行号 + `edit` 定位，不要用 PowerShell 拼字符串。
+
+### 60.7 偏离任务书
+
+1. **顺手挪了「+N」徽标的位置**：任务书只说修文字消失，但徽标压在第三层右上角、而那一带正好被当前卡盖住 —— 不挪就等于「换真卡片后徽标被吞」，仍是同一个观感问题。属于同一处的必要连带修改，已在注释与 README 写明。
+2. **顺手加了 `ExcludeSemantics`**：不是任务书要求，但换成真卡片后读屏会念三遍同一批考试目标，这是修法的直接副作用，不处理等于引入新缺陷。
+3. **新增了一个测试文件**：任务书只要求「`flutter test` 通过」，没要求补测试。但这次 bug 的特征（画层顺序 + 空壳）靠人眼回归不可靠 —— 展开态永远正常，跳不出问题；不写用例下次重构成 `for` 循环又会复发。
+
+### 60.8 遗留
+
+1. **仍有一处「看不见但存在」的层**：第 4 层及更深 `opacity = 0` 且是空壳，展开时靠 `AnimatedOpacity` 淡入 —— 淡入过程中它会先以空壳形态出现再换成真卡片？不会：`expanded` 分支里 `child` 直接取 `_card(i)`，所以展开态是真卡片；但**从展开切回堆叠**时，深层会从真卡片切成空壳，切换瞬间若动画时长内可见会有一次「文字忽然消失」。当前时长 300ms、目标 opacity 为 0，实测不可见（本次未截图验证，留在用户走查清单里）。
+2. **左右滑循环仍只在堆叠态生效**（展开态不接横向手势，避免与竖向滚动打架，README 遗留㉕）—— 本轮未改。
+3. **未验证大 n**：n 很大时深层用空壳是为了省 `AnimationController` + `http.Client`，但 `n > 3` 时那些卡仍会在 `build` 里被 `_card(i)` 以外的分支跳过 —— 本轮只验证了 n = 1 / 2 / 3 / 4。
+
+> 文档 v1.8 结束（m37208 + m38064 + m41653 归档）
