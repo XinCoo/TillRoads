@@ -319,12 +319,16 @@ function decodeBase64(input) {
 /**
  * 切题结果 -> 待入库的题（补上归属、题型、source）。
  *
- * 题型来源有两条路：
- *   1. splitter 的自动识别结果（question.detected_type）；
+ * 题型来源有三条路（优先级从高到低）：
+ *   1. 声明型：JSON 里 AI 明确写了 `type`（detected.reason === 'json_declared'）。
+ *      这是**声明**而不是猜测，无条件采信 —— 不得因为其它字段（如 needs_review）被否决。
+ *      历史 bug：这里曾让声明型也过 needsReview === false 的门，于是
+ *      `type:'fill'` + `needs_review:true` 的填空题被降级成 default_type=choice。
+ *   2. splitter 的自动识别结果（question.detected_type）；
  *      只有 needsReview === false（识别可靠）时才采用。
- *   2. 调用方给的 default_type（识别不确定 / 没有识别结果时的兜底）。
+ *   3. 调用方给的 default_type（识别不确定 / 没有识别结果时的兜底）。
  *
- * 识别不确定就退回默认题型，是刻意的：宁可沿用调用方的默认口径，
+ * 规则层识别不确定就退回默认题型，是刻意的：宁可沿用调用方的默认口径，
  * 也不要把「猜的题型」写进库里让人以为识别成功（needs_review 会记在 generation_meta 里）。
  */
 function toCreateInput(question, ctx) {
@@ -332,7 +336,10 @@ function toCreateInput(question, ctx) {
   const assets = separateAssets(question);
 
   const detected = question.detected_type ?? null;
-  const useDetected = Boolean(detected) && detected.needsReview === false;
+  // ★ m42080：声明型题型（payload 里明确写了 type）无条件采信；
+  //   只有规则层「猜出来」的结果才受 needsReview 约束。
+  const declaredType = detected && detected.reason === 'json_declared';
+  const useDetected = Boolean(detected) && (declaredType || detected.needsReview === false);
   const type = useDetected ? detected.type : ctx.default_type;
 
   // generation_meta 记录本次的识别结论（jsonb，列已存在，不需要迁移）。
@@ -345,7 +352,7 @@ function toCreateInput(question, ctx) {
   const reviewFlag =
     question.flagged_for_review === true || (detected ? detected.needsReview === true : true);
   const generation_meta = {
-    type_source: useDetected ? 'auto' : 'default',
+    type_source: useDetected ? (declaredType ? 'declared' : 'auto') : 'default',
     detected_type: detected?.type ?? null,
     confidence: detected?.confidence ?? null,
     needs_review: reviewFlag,
@@ -700,8 +707,12 @@ export async function runImport(pool, body = {}, ownerUserId = null) {
       );
     }
 
-    // 题型识别统计：自动识别成功 / 需要人工确认。
-    const typeDetected = candidates.filter((c) => c.generation_meta.type_source === 'auto').length;
+    // 题型识别统计：题型已确定 / 需要人工确认。
+    // ★ m42080：`declared`（JSON 显式声明）也算「题型已确定」——
+    //   对用户而言两者结果一样（type 落库正确），只是来源不同。
+    const typeDetected = candidates.filter(
+      (c) => c.generation_meta.type_source === 'auto' || c.generation_meta.type_source === 'declared',
+    ).length;
     // ★ m36083 C2：`needs_review` 现在包含「AI 自报」与「规则层不确定」两种来源，
     //   两条都算进 typeNeedsReview；另外单独给 AI 自报的题数，供结果页展示
     //   「其中 N 道题 AI 标记为需人工校对」（任务 D1）。

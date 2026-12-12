@@ -116,6 +116,19 @@ class PracticeQuestion {
       type != 'essay' &&
       type != 'material';
 
+  /// 该题是不是「写文本作答」而不是「点选项」。
+  ///
+  /// ★ m42080：填空题（fill）/ 计算题（calculation）/ 简答题 都能写在文本里，
+  ///   却没选项。以前作答页只判 `options.isEmpty` 就弹「这是一道主观题」，
+  ///   结果填空题根本没有输入框、永远答不了。
+  ///   口径与服务端 isAutoGradable 及模考页 wantsFreeText 保持一致。
+  bool get wantsFreeText =>
+      type == 'fill' ||
+      type == 'calculation' ||
+      type == 'short_answer' ||
+      isSubjective ||
+      type == 'essay';
+
   static PracticeQuestion fromJson(Map<String, Object?> json) {
     final Object? rawOptions = json['options'];
     final List<PracticeOption> options = <PracticeOption>[];

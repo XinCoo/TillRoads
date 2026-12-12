@@ -4136,5 +4136,110 @@ Widget? overflowBadge;   // 「+N」
 1. **仍有一处「看不见但存在」的层**：第 4 层及更深 `opacity = 0` 且是空壳，展开时靠 `AnimatedOpacity` 淡入 —— 淡入过程中它会先以空壳形态出现再换成真卡片？不会：`expanded` 分支里 `child` 直接取 `_card(i)`，所以展开态是真卡片；但**从展开切回堆叠**时，深层会从真卡片切成空壳，切换瞬间若动画时长内可见会有一次「文字忽然消失」。当前时长 300ms、目标 opacity 为 0，实测不可见（本次未截图验证，留在用户走查清单里）。
 2. **左右滑循环仍只在堆叠态生效**（展开态不接横向手势，避免与竖向滚动打架，README 遗留㉕）—— 本轮未改。
 3. **未验证大 n**：n 很大时深层用空壳是为了省 `AnimationController` + `http.Client`，但 `n > 3` 时那些卡仍会在 `build` 里被 `_card(i)` 以外的分支跳过 —— 本轮只验证了 n = 1 / 2 / 3 / 4。
+## 61. m41982 归档（填空题导入后变选择题：三处断层 + 全链路修复）
 
-> 文档 v1.8 结束（m37208 + m38064 + m41653 归档）
+### 61.1 现象
+
+用户导入的 JSON 里每道题都是 `type: "fill"`、`options: []`、`answer` 是文本（如「张江模力社区」）。导入成功，但题库里显示「选择题」，进练习/模考后给出一堆选项按钮，没法以填空形式作答。
+
+用户的任务书要求先按七层逐层诊断、不改代码。逐层走下来，只有两层出问题（第 1 层解析、第 2 层白名单、第 5 层数据库列、第 6 层标签映射全部正常），但**实际是三个断层叠在一起**，只修一处用户仍然用不了。
+
+### 61.2 断层 A：声明型题型被当成不可信
+
+`json_import.mjs` 解析时产出两样东西：`declared`（用户/AI 明确写的 type）与 `detected`（规则层根据题面猜的）。旧代码把两件事揉在了一个字段里：
+
+```js
+// 修复前
+const detected_type = declared
+  ? { type: declared, confidence: 'high', needsReview: flaggedForReview, reason: 'json_declared' }
+  : detected;
+```
+
+而 `questions_import.mjs:335` 的采信条件是：
+
+```js
+// 修复前
+const useDetected = Boolean(detected) && detected.needsReview === false;
+```
+
+两行代码各自都合理，拼起来却产生了一个谁也没预料到的后果：**只要 AI 在 JSON 里标了「这题需人工校对」（`needs_review: true`，如「缺少科目信息」），即使用户明确写了 `type: "fill"`，采信条件也不成立，type 回落成 `ctx.default_type`（填空向导里默认 `choice`）**。
+
+关键在于 `needsReview` 这个字段名本身歧义：在 `detected` 里它指的是「**题型**识别得可不可靠」（规则层没把握时为 true），而在 `flagged_for_review` 里指的是「**题目内容**需人工校对」。两者同名不同义，又被写在同一个对象里。
+
+修法是把语义拆开：
+
+- `json_import.mjs`：`declared` 存在时 `needsReview` 恒为 `false`，`reason: 'json_declared'`；
+- `questions_import.mjs`：`const declaredType = detected && detected.reason === 'json_declared';`、`const useDetected = Boolean(detected) && (declaredType || detected.needsReview === false);`
+- `type_source` 从二值（`auto` / `default`）改为三值 `declared` / `auto` / `default`，让「用户声明的」与「规则猜的」在统计上可区分；
+- 顺手修一个连带 bug：`stats.type_detected` 原本数 `type_source === 'auto'`，新增 `declared` 后会被漏计，遂改成 `auto || declared`。
+
+前端不解析 `type_source` 的取值（只看 `type_detected` 数字），所以新增枚举值不影响现有 UI。
+
+### 61.3 断层 B：练习页没有自由文本输入
+
+即使 type 正确流入前端，练习页的作答区也只渲染选项。`_buildOptions` 在 `options` 为空时直接返回空列表 —— 填空题于是是一片空白，用户连输入框都看不到。
+
+三处改动：
+
+1. `practice_api.dart` 的 `PracticeQuestion` 新增 `wantsFreeText`：`fill` / `calculation` / `short_answer` / `subjective` / `essay`。这个口径不是新发明的，而是对齐服务端 `server/mock_report.mjs` 的 `isAutoGradable` 与模考页 `mock_api.dart` 已有的 `wantsFreeText` —— 三处必须一致，否则会出现「能输入但判不了分」。
+2. `_AnswerState` 补 `TextEditingController` + `textAnswer` getter，`answered` 判定包含文本非空，`userAnswerText` 对自由文本返回输入内容。
+3. `_buildOptions` 开头分流：`if (s.question.wantsFreeText) return <Widget>[_buildFreeTextInput(s)];` —— 放在 `options.isEmpty` 判断**之前**，否则空选项题仍会走到空列表。
+
+`dispose` 顺序也要改：先逐题 `s.dispose()`（释放 controller）再 `_api.close()`，否则 controller 泄漏。
+
+### 61.4 断层 C：判分把中文吃掉了
+
+旧 `_normalizeAnswer` 用 `[^A-Za-z]` 切分再排序拼接，目的是让多选 `CAB` 与 `ABC` 等价。但这个正则会把**所有非字母字符**切掉 —— 包括全部汉字。于是 `张江模力社区` 归一后是空串，`isCorrect` 因为 `actual.isEmpty` 直接返回 null，填空永远判「未判定」（不是判错，是根本没判）。
+
+修法不是给 `_normalizeAnswer` 打补丁（它服务于选项题，改它会弄坏多选判分），而是新增 `_normalizeFreeText`，**与服务端 `server/mock_report.mjs` 的 `normalizeAnswerText` 完全同口径**：
+
+- 全角折叠 → 去空白（含 U+3000）→ 去中英标点 → 大写 → 逐字比较。
+
+Dart 没有内置 NFKC，用 `replaceAllMapped(RegExp(r'[\uFF01-\uFF5E]'), ...)` 把全角 ASCII 减 `0xFEE0` 折回半角；全角空格与中文标点单独列在忽略集里。
+
+### 61.5 一个被自己写死然后又删掉的细节
+
+第一版 `_normalizeFreeText` 还带了一个「多空拆分」分支：按 `、；，/` 把答案拆开逐空比、顺序不敏感。写完回头看一眼才发现它永远不会生效 —— `_normalizeFreeText` 已经把这些分隔符全部删掉了，`_splitBlanks` 拿到的字符串里根本不含 `、`，恒返回长度 1。
+
+这不是“逻辑不完备”，而是“逻辑一行都不执行”。直接删掉 `_splitBlanks`，多空统一按整句比对，并把口径与限制写进 README 遗留㉗（若以后真需要逐空判，需先定“答案如何分段”这个数据层问题，而不是在归一函数里猜）。
+
+### 61.6 文件表
+
+| 文件 | 改动 |
+|---|---|
+| `server/import/json_import.mjs` | `detected_type` 的 `needsReview` 改为 `false`、`reason: 'json_declared'`，附 6 行注释记录历史 bug |
+| `server/routes/questions_import.mjs` | `toCreateInput` 新增 `declaredType`；`useDetected` 采信条件加 `declaredType \|\|`；`type_source` 三值化；`stats.type_detected` 口径同步；函数头注释重写 |
+| `tillroad_app/lib/api/practice_api.dart` | `PracticeQuestion` 新增 `wantsFreeText` |
+| `tillroad_app/lib/pages/practice_answering_page.dart` | `_AnswerState` 补 controller / `textAnswer` / `dispose`；`_buildOptions` 分流；新增 `_buildFreeTextInput`；新增 `_normalizeFreeText`，删 `_splitBlanks`；页面 `dispose` 顺序修正 |
+| `tillroad_app/lib/pages/mock_exam_page.dart` | 题型徽标改为 `questionTypeLabel(question.type)`（原来 `fill` 会直接显示英文 key） |
+| `README.md` | 里程碑补一条 m41982；遗留补㉖／㉗ |
+| `REVIEW-NOTES.md` | 本章 |
+
+schema、导入管线的其他部分（subject / node / needs_review 内容标记）、`.tillroad` 快照格式**零改动**（任务书硬约束）。
+
+### 61.7 验证
+
+| 项 | 结果 |
+|---|---|
+| 端到端（PGlite 真库 + `createApp`） | 喂用户原始 2 道样题 → `200 {"imported":{"new":2,"overwritten":0}}`；DB 两行均 `type=fill / type_source=declared / needs_review=true` |
+| `npm test` | **440 tests / 215 pass / 0 fail / 225 skipped**（225 跳过是本机无 PG 的集成测试，既有行为） |
+| `flutter analyze --no-fatal-infos` | **0 error / 0 warning** |
+| `flutter test` | **143/143 pass** |
+| 真机 / 截图 / `adb` | **未跑**（任务书要求） |
+
+端到端这一步是必需的：单跑 `flutter test` 只能证明 UI 不崩，证明不了“JSON → 数据库”这一半。而且必须先得用**全新的题干** —— 之前排查「导入 500」时用库里已存在的题做复现，全部命中查重、根本没执行 INSERT，得出了「无法复现」的错误结论。
+
+### 61.8 踩坑
+
+1. **`needsReview` 同名不同义**：这是本次 bug 的全部原因。以后在共享对象里加字段，先问一句“这个字段名在另一个上下文里是不是已经指别的东西”。
+2. **Dart 单引号 raw string 里同时含 `'` 和 `"` 会 unterminated**：写标点正则时踩了。改成 `r'''...'''` 三引号围住。
+3. **`_buildFreeTextInput` 插错位置引发 `referenced_before_declaration`**：看似是 Dart 方法顺序问题，实际是插入点落在了 `_buildOptions` 的 `return` 表达式中间，把表达式切断。挪到 `_buildOptions` 之后、`_buildSelfJudge` 之前就过了。
+4. **`flutter analyze` / `flutter test` 的退出码都不可靠**：本机 `flutter test` 末行明明 `All tests passed!` 退出码却是 1；`flutter analyze` 有 info 也返回 1。判据必须是输出内容（analyze 用 `^\s*(error|warning)\s` 过滤，test 看末行）。
+
+### 61.9 遗留
+
+1. **多选在模考页仍被当单选**：`mock_exam_page.dart` 的作答区对 `multi` 没有多选分支（练习页已支持）。这不是本次修复引入的，是一个独立缺口，已写入 README 遗留㉖，需单独立项。
+2. **多空填空按整句判**：见 61.5，已写入 README 遗留㉗。
+3. **本次未验证真实 JSON 文件上传路径**：端到端脚本走的是 `runImport` 函数（绕过 multipart 上传），JSON 解析与入库都真跑了，但“选文件 → 上传 → 解析”这一段未在真机走。
+
+> 文档 v1.9 结束（m41982 归档）

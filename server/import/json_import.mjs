@@ -312,8 +312,14 @@ export function parseQuestionJson(text) {
     // 题型：AI 给的能认就用，认不出或没给就交给规则层识别（needs_review 会如实记录）
     const declared = normalizeType(raw.type);
     const detected = detectQuestionType({ stem, options, answer });
+    // ★ m42080：declared 的 needsReview 必须恒为 false —— 这个字段的语义是
+    //   「**题型**识别得可不可靠」，而 JSON 里 type 是 AI 明确声明的，不是猜的。
+    //   历史 bug：这里曾写 `needsReview: flaggedForReview`，把 AI 的「内容需人工校对」
+    //   （如「缺少科目信息」）错当成「题型不可信」，于是 questions_import.mjs 的
+    //   toCreateInput 把 fill 降级成 default_type=choice，填空题全变成选择题。
+    //   AI 的校对标记仍走 flagged_for_review -> generation_meta.needs_review，不受影响。
     const detected_type = declared
-      ? { type: declared, confidence: 'high', needsReview: flaggedForReview, reason: 'json_declared' }
+      ? { type: declared, confidence: 'high', needsReview: false, reason: 'json_declared' }
       : detected;
 
     questions.push({

@@ -28,6 +28,7 @@ import 'package:flutter/cupertino.dart';
 
 import '../api/api_client.dart';
 import '../api/mock_api.dart';
+import '../api/question_api.dart' show questionTypeLabel;
 import '../theme/app_theme.dart';
 import 'mock_report_page.dart';
 
@@ -618,9 +619,11 @@ class _QuestionBody extends StatelessWidget {
         Row(
           children: <Widget>[
             _TinyBadge(
+              // ★ m42080：原来只特判 choice，其余（如 fill）直接吐英文 key。
+              //   改走 questionTypeLabel 统一标签，与题库/练习页一致。
               text: question.isSubjective
                   ? '主观题'
-                  : (question.type == 'choice' ? '单选题' : question.type),
+                  : questionTypeLabel(question.type),
             ),
             if (question.difficulty != null) ...<Widget>[
               const SizedBox(width: 6),

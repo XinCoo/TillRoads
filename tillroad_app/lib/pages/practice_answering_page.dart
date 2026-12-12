@@ -49,18 +49,35 @@ class _AnswerState {
 
   /// 用户选中的选项 key 集合（多选会 >1）。
   final Set<String> selected = <String>{};
-
   /// 自评结果：null = 还没评 / 不需要评。
   bool? selfJudged;
+
+  /// 文本作答（填空 / 计算 / 简答等无选项题）。
+  /// ★ m42080：以前只有 selected + selfJudged，填空题无处可写，永远判不了。
+  final TextEditingController textController = TextEditingController();
 
   /// 看过这道题花了多久（毫秒），提交时一并上报。
   int elapsedMs = 0;
 
-  bool get answered => selected.isNotEmpty || selfJudged != null;
+  /// 用户写的文本答案（已 trim）。
+  String get textAnswer => textController.text.trim();
+
+  bool get answered =>
+      selected.isNotEmpty || selfJudged != null || textAnswer.isNotEmpty;
 
   /// 客户端判分：自己的题用 answer 比对；公共题用自评。
   bool? get isCorrect {
     if (question.hasAnswer && question.answer != null) {
+      if (question.wantsFreeText) {
+        // ★ m42080：文本题（含填空）拿用户输出与标准答案归一后比。
+        //   口径与 server/mock_report.mjs 的 normalizeAnswerText 一致：
+        //   去空白 + 去标点 + NFKC 折半角 + 大写，然后逐字比。
+        //   不做“按空拆开逐空比”——标准答案里的“、”已被归一掉，拆不出来。
+        final String expected = _normalizeFreeText(question.answer!);
+        final String actual = _normalizeFreeText(textAnswer);
+        if (actual.isEmpty || expected.isEmpty) return null;
+        return expected == actual;
+      }
       final String expected = _normalizeAnswer(question.answer!);
       final String actual = _normalizeAnswer(selected.join(''));
       if (actual.isEmpty) return null; // 没作答 → 未判定
@@ -70,6 +87,23 @@ class _AnswerState {
     return selfJudged;
   }
 
+  /// 文本题归一：与 server/mock_report.mjs 的 normalizeAnswerText 同口径 ——
+  /// NFKC 折半角 → 去空白与标点 → 大写。保留中文与数字。
+  ///
+  /// ★ 老实现 `_normalizeAnswer` 用 `[^A-Za-z]` 切分，中文全被吃掉，
+  ///   填空答案“张江模力社区”归一成空串，于是永远判「未判定」。
+  static String _normalizeFreeText(String raw) {
+    // Dart 没有内置 NFKC；填空场景下的全角字母/数字由下面两步覆盖：
+    //   ① 全角 ASCII（FF01-FF5E）映射回半角；全角空格（3000）当普通空白。
+    final String folded = raw.replaceAllMapped(
+      RegExp(r'[\uFF01-\uFF5E]'),
+      (Match m) => String.fromCharCode(m.group(0)!.codeUnitAt(0) - 0xFEE0),
+    );
+    return folded
+        .replaceAll(RegExp(r'[\s\u3000]'), '')
+        .replaceAll(RegExp(r'''[，。！？；：（）【】《》、,.!?;:\(\)\[\]<>"'`]'''), '')
+        .toUpperCase();
+  }
   /// 把答案归一成可比的形式：去空白、转大写、多选按字母排序。
   static String _normalizeAnswer(String raw) {
     final List<String> parts = raw
@@ -83,10 +117,14 @@ class _AnswerState {
 
   /// 用户答案的展示文本（多选时按选项 key 顺序拼）。
   String get userAnswerText {
+    if (question.wantsFreeText) return textAnswer;
     if (selected.isEmpty) return '';
     final List<String> keys = selected.toList()..sort();
     return keys.join('');
   }
+
+  /// 释放资源。
+  void dispose() => textController.dispose();
 }
 
 class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
@@ -104,6 +142,10 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
 
   @override
   void dispose() {
+    // ★ m42080：每题的文本控制器要跟着页面一起释放。
+    for (final _AnswerState s in _states) {
+      s.dispose();
+    }
     _api.close();
     super.dispose();
   }
@@ -152,7 +194,10 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
     final List<int> pendingSelf = <int>[];
     for (int i = 0; i < _states.length; i += 1) {
       final _AnswerState s = _states[i];
-      if (!s.question.hasAnswer && s.selected.isNotEmpty && s.selfJudged == null) {
+      // ★ m42080：文本作答题的作答在 textAnswer 里，不在 selected 里。
+      if (!s.question.hasAnswer &&
+          (s.selected.isNotEmpty || s.textAnswer.isNotEmpty) &&
+          s.selfJudged == null) {
         pendingSelf.add(i);
       }
     }
@@ -358,6 +403,11 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
   }
 
   List<Widget> _buildOptions(_AnswerState s) {
+    // ★ m42080：文本作答题（填空题等）优先——它们通常没有选项，
+    //   以前这里只看 options.isEmpty 就弹「这是一道主观题」，填空题永远没输入框。
+    if (s.question.wantsFreeText) {
+      return <Widget>[_buildFreeTextInput(s)];
+    }
     if (s.question.options.isEmpty) {
       return <Widget>[
         Container(
@@ -367,7 +417,7 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
             borderRadius: BorderRadius.circular(AppRadii.card),
           ),
           child: const Text(
-            '这是一道主观题，没有选项。写下你的答案后自行判断对错。',
+            '这道题没有选项，也没有标准答案。先自行作答，再判断对错。',
             style: TextStyle(
               fontFamily: kFontFamily,
               fontSize: 14,
@@ -442,6 +492,67 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
     }).toList(growable: false);
   }
 
+  /// 文本作答输入框（填空 / 计算 / 简答）。
+  ///
+  /// ★ m42080：这是本次修复的核心 —— 填空题原本没有输入框，无法作答。
+  Widget _buildFreeTextInput(_AnswerState s) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(AppRadii.card),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Text(
+            '请填写答案',
+            style: TextStyle(
+              fontFamily: kFontFamily,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: AppColors.label,
+            ),
+          ),
+          const SizedBox(height: 8),
+          CupertinoTextField(
+            controller: s.textController,
+            placeholder: '在此输入你的答案',
+            maxLines: 4,
+            minLines: 1,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            style: const TextStyle(
+              fontFamily: kFontFamily,
+              fontSize: 15,
+              height: 1.45,
+              color: AppColors.label,
+            ),
+            placeholderStyle: const TextStyle(
+              fontFamily: kFontFamily,
+              fontSize: 15,
+              color: AppColors.tertiaryLabel,
+            ),
+            decoration: BoxDecoration(
+              color: AppColors.groupedBackground,
+              borderRadius: BorderRadius.circular(AppRadii.chip),
+              border: Border.all(color: AppColors.separator, width: 0.5),
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '按完整答案填写。全角/半角、空格与标点不影响判分。',
+            style: TextStyle(
+              fontFamily: kFontFamily,
+              fontSize: 12,
+              height: 1.4,
+              color: AppColors.tertiaryLabel,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
   Widget _buildSelfJudge(_AnswerState s) {
     return Container(
       padding: const EdgeInsets.all(14),
