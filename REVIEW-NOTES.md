@@ -4256,3 +4256,11 @@ schema、导入管线的其他部分（subject / node / needs_review 内容标�
 - 验证：`npm test` 447 tests / 222 pass / 0 fail / 225 skipped；`flutter test` 242/242；`flutter analyze` 过滤后 error/warning = 0（105 infos 既有）。
 - 边界：题库管理页（建题 / 编辑）仍云端；历史私有题依赖 0008 回填；`questions.json` 36 题 answer 全空属源数据问题。迁移编号 0007→0008（0007 已被 import_batch 占用）。
 > 文档 v2.0 结束（m42513 归档）
+
+## §63 本地优先【第一轮】P0 修复与对抗审查（m46648 / m46670）
+
+- 审查发现 P0：`server/repositories/questions.mjs` 的 `WRITABLE_COLUMNS` 把 `is_official` 追加在末尾，`create()` 的 VALUES 却把 `ownerUserId === null` 插在 `owner_user_id` 之后、`batch_id` 之前。`insertRow` 按位置绑定，列数校验通过但 17–20 位全部串位，真实 PG 上建题/导入一律 22P02/23502。修复：把 `is_official` 列移到 `owner_user_id` 之后（与 VALUES 同序），commit 6c9d1e9。
+- 新增回归 `server/repositories/questions.create.test.mjs`（PGlite 内存 PG 真跑 INSERT）：逐列断言 `answer` / `is_official` / `batch_id` / `import_filename` / `imported_at` 落库正确，并断言列顺序 `['owner_user_id','is_official','batch_id','import_filename','imported_at']`。此测试会抓住任何未来「加列到末尾、值插中间」的改动。
+- 全量复验：`npm test` 448 tests / 223 pass / 0 fail / 225 skipped（含新回归）。
+- P1（待产品决策）：`GET /questions` 列表按设计刻意不返回 `answer` / `analysis`（只有详情/建题回显），`first_fill.dart` 分页拉官方题后本地 `answer` 全为 null → 离线官方题只能自评、无法自动判分。若要离线判分，需列表带答案或对官方题逐题补拉详情；当前按「列表轻量化」既定设计保留。
+- P2（既定权衡，已知悉）：`upsertCloudQuestion` 对 synced 的本地私有题若与官方题同 hash，会被官方题覆盖并翻成官方标记（dirty 行受保护）。后端允许私有副本与公共题同 hash，属产品权衡；多行同 hash 覆盖哪行不确定（getByHashRaw 无 ORDER BY，limit 1）。
