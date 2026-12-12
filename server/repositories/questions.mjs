@@ -53,15 +53,16 @@ export const WRITABLE_COLUMNS = Object.freeze([
   // 归属用户（m17431）：NULL = 公共题（seed / 系统题），非 NULL = 用户私有题。
   // 查重与组卷抽题都按这一列分域，见 findHashConflict 的注释。
   'owner_user_id',
+  // ★ m40118：官方题标记。与 owner_user_id 配套出现，但**不进 UPDATE_COLUMNS**：
+  //   归属变动只能由服务端建题时按 owner 推导，不允许客户端 PATCH 翻标记。
+  //   列顺序必须与 create() 的 VALUES 严格一一对应（insertRow 按位置绑定）。
+  'is_official',
   // 导入批次（m31124）：batch_id / import_filename / imported_at。
   // 由导入管线写入，手动建题与历史数据为 NULL。
   // ★ 这三列**不进 UPDATE_COLUMNS**（见下方），只能由导入流程在 INSERT 时带上。
   'batch_id',
   'import_filename',
   'imported_at',
-  // ★ m40118：官方题标记。与 owner_user_id 配套出现，但**不进 UPDATE_COLUMNS**：
-  //   归属变动只能由服务端建题时按 owner 推导，不允许客户端 PATCH 翻标记。
-  'is_official',
 ]);
 
 /**
