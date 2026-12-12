@@ -35,6 +35,9 @@ export const MIGRATION_FILES = Object.freeze([
   'migrations/0005_question_hidden.sql',
   'migrations/0006_exam_custom_defect_questions.sql',
   'migrations/0007_import_batch.sql',
+  // ★ m40118：questions.is_official + idx_q_official（题库 scope）。
+  //   集成测试要连真库，缺这一条会让 scope=official / mine / all 的查询报 42703。
+  'migrations/0008_question_official.sql',
 ]);
 
 const MIGRATION_SQL = MIGRATION_FILES.map((f) => ({

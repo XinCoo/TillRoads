@@ -498,7 +498,11 @@ export function createFakeRepos() {
     rows() {
       return questionPool.map((r) => ({ ...r }));
     },
-    // ★ m17431：与真实仓储 listVisible 同口径（公共题 + 自己的题）。
+    // ★ m17431 / ★ m40118：与真实仓储 listVisible 同口径。
+    //   ownerMode 未传 → 老口径（公共题 + 自己的题）；'official' / 'owned' / 'all'
+    //   → 题库 scope 三态。**必须与 server/repositories/questions.mjs 的 where
+    //   拼接逐条对齐**：这套 fake 就是 question_scope.test.mjs 的判定依据，
+    //   两边口径一旦漂移，测试会在假绿/假红的边界上来回跳。
     async listVisible(
       _client,
       {
@@ -511,9 +515,15 @@ export function createFakeRepos() {
         types,
         mastered,
         masteryState,
+        ownerMode,
+        isOfficial,
       } = {},
     ) {
       const typeList = Array.isArray(types) ? types : [];
+      // 官方判定：真实仓储读 `is_official` 列（NOT NULL DEFAULT false）。
+      // fake 里的 seed 可能不带这个键（如 index.test.mjs 的模考题、老用例），
+      // 按 schema 默认值兜底成 false —— 与「列默认 false」等价。
+      const isOff = (q) => q.is_official === true;
       const rows = questionPool.filter((q) => {
         if (q.deleted_at) return false;
         if (subjectId && q.subject_id !== subjectId) return false;
@@ -521,8 +531,24 @@ export function createFakeRepos() {
         if (batchId && q.batch_id !== batchId) return false;
         // ★ m31635：题型多选（与真实仓储 `type = ANY(...)` 同口径）。
         if (typeList.length > 0 && !typeList.includes(q.type)) return false;
-        if (ownerUserId && q.owner_user_id != null && q.owner_user_id !== ownerUserId) {
-          return false;
+        // ★ m40118：scope 三态（与真实仓储的 where 片段一一对应）。
+        if (ownerMode === 'official') {
+          if (!isOff(q)) return false;
+        } else if (ownerMode === 'owned') {
+          // 没有 userId 就没有「我的题」：真实仓储写恒假条件，这里一条都不给。
+          if (!ownerUserId) return false;
+          if (q.owner_user_id !== ownerUserId || isOff(q)) return false;
+        } else if (ownerMode === 'all') {
+          // 官方题 + 我的私有题；没 userId 时只剩官方题。
+          const mine = Boolean(ownerUserId) && q.owner_user_id === ownerUserId;
+          if (!isOff(q) && !mine) return false;
+        } else {
+          // 老参数：直接按 is_official 过滤。
+          if (typeof isOfficial === 'boolean' && isOff(q) !== isOfficial) return false;
+          // m17431 老口径：公共题（owner 为空）+ 自己的题。
+          if (ownerUserId && q.owner_user_id != null && q.owner_user_id !== ownerUserId) {
+            return false;
+          }
         }
         // m25316 / ★ m31635：掌握状态过滤（与真实仓储同口径）。
         //   masteryState 优先（多一个 unmarked：一行标记都没有才算）。

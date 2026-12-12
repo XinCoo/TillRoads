@@ -1,29 +1,32 @@
-// 组卷配置页（FE-05 任务 B）。
+// 组卷配置页（FE-05 任务 B；本地优先改造 D2：本地组卷）。
 //
-// 职责：收集「考试目标 / 模式 / 范围 / 题量 / 限时」，调 POST /mock-exams 组卷，
-// 成功后用 **replace** 进答题页 —— 这样用户在答题页按返回不会退回配置页
+// 职责：收集「考试目标 / 模式 / 范围 / 题量 / 限时」，调 `createLocalMockExam`
+// 在本机题库抽题建卷，成功后用 **replace** 进答题页 —— 这样用户在答题页按返回不会退回配置页
 // （否则会误触「再组一次卷」，而上一张卷已经落库）。
 //
 // ── 与任务书的偏差（已记入答复）─────────────────────────────────────────────
 //
 // 任务书 B2 说 module 模式的考点选择「文本输入 或 从 subjects 下拉，二选一」。
-// 这里选**下拉**：先拉 `GET /exam-profiles/:id/subjects`，再按所选科目拉
-// `GET /subjects/:id/knowledge-nodes`。原因：后端 `knowledge_node_id` 是 uuid，
-// 让用户手输 uuid 不可用，而手输「考点中文名」又需要后端按名称反查（没有该端点）。
+// 这里选**下拉**：先读本地 `exam_profiles`，再按所选档案读本地 `subjects`，最后
+// 读该科目下的 `knowledge_nodes`。原因有两条：让用户手输 id 不现实；更关键的
+// 是**组卷用的就是下拉里选出来的这个 id** —— 云端列表里的 id 在本地 `questions`
+// 表里查不到，拿它去抽题只会抽到 0 道。
 //
-// ── 后端契约（curl 实测）───────────────────────────────────────────────────
-//   * 缺范围字段时后端分别返回 MISSING_KNOWLEDGE_NODE_ID / MISSING_SUBJECT_ID，
-//     所以本地先拦一层，避免一次无意义的往返。
-//   * 题库不足 → 400 `INSUFFICIENT_QUESTIONS`，body 带 `{available, requested}`。
-//     任务书要求**内联**提示，不弹 alert，故错误挂在「题量」字段下方。
+// ── 本地组卷契约（lib/local/local_mock.dart）──────────────────────────────
+//   * module 必须给 `knowledgeNodeId`、full 必须给 `subjectId`，否则抛
+//     `LocalMockExamException`，所以本页仍先拦一层，给用户看得懂的提示。
+//   * 题库不足 → `InsufficientQuestionsException`（带 available / requested）。
+//     任务书要求**内联**提示、不弹 alert，故错误挂在「题量」字段下方；文案
+//     直接用异常自带的，与云端时期 `INSUFFICIENT_QUESTIONS` 那句一字不差。
 //   * `duration_limit_ms` 可空（null = 不限时），但本页总是给一个值：
 //     限时模考才有意义，V3 验证也按「时间压力下做对」口径。
+//   * 本地库不可用 → `LocalDbUnavailableException`，**绝不回退云端组卷**
+//     （理由见 `_localUnavailableMessage`）。
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart';
-import '../api/defect_api.dart';
 import '../api/mock_api.dart';
 import '../config/api_config.dart';
+import '../local/local.dart';
 import '../pages/mock_exam_page.dart';
 import '../theme/app_theme.dart';
 import '../widgets/form_field.dart';
@@ -45,8 +48,6 @@ class MockCreatePage extends StatefulWidget {
 }
 
 class _MockCreatePageState extends State<MockCreatePage> {
-  final DefectApi _defectApi = DefectApi();
-  final MockExamApi _mockApi = MockExamApi();
   final TextEditingController _minutes = TextEditingController(text: '30');
 
   List<Map<String, Object?>> _profiles = const <Map<String, Object?>>[];
@@ -76,15 +77,15 @@ class _MockCreatePageState extends State<MockCreatePage> {
   @override
   void dispose() {
     _minutes.dispose();
-    _defectApi.close();
-    _mockApi.close();
     super.dispose();
   }
 
   Future<void> _loadProfiles() async {
     try {
+      // 档案也读本地：组卷写的是本地 `mock_exam_local`，档案 id 必须与本地
+      // `subjects` / `questions` 同源，否则「本地有目标、本地没这个目标的题」。
       final List<Map<String, Object?>> profiles =
-          await _defectApi.fetchExamProfiles(kDemoUserId);
+          await loadExamProfiles(kDemoUserId);
       if (!mounted) return;
       setState(() {
         _profiles = profiles;
@@ -93,13 +94,14 @@ class _MockCreatePageState extends State<MockCreatePage> {
         _bannerError = null;
       });
       if (_profileId != null) await _loadSubjects(_profileId!);
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loadingProfiles = false;
-        _bannerError = e.isNetworkError
-            ? '${e.message}\n请确认后端在运行，然后重试。'
-            : e.message;
+        // `loadExamProfiles` 不检查 `kLocalDbReady`，库不可用时抛的是 sqflite 的错，
+        // 所以按开关分流：不可用给统一提示，可用才把原始错误摊给用户。
+        _bannerError =
+            kLocalDbReady ? '考试目标加载失败：$e' : _localUnavailableMessage;
       });
     }
   }
@@ -114,7 +116,7 @@ class _MockCreatePageState extends State<MockCreatePage> {
     });
     try {
       final List<Map<String, Object?>> subjects =
-          await _defectApi.fetchSubjects(profileId);
+          await loadPracticeSubjects(profileId);
       if (!mounted) return;
       setState(() {
         _subjects = subjects;
@@ -125,11 +127,11 @@ class _MockCreatePageState extends State<MockCreatePage> {
       if (_mode == 'module' && _subjectId != null) {
         await _loadNodes(_subjectId!);
       }
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loadingSubjects = false;
-        _bannerError = e.message;
+        _bannerError = kLocalDbReady ? '科目加载失败：$e' : _localUnavailableMessage;
       });
     }
   }
@@ -141,19 +143,18 @@ class _MockCreatePageState extends State<MockCreatePage> {
       _nodeId = null;
     });
     try {
-      final List<Map<String, Object?>> nodes =
-          await _defectApi.fetchKnowledgeNodes(subjectId);
+      final List<Map<String, Object?>> nodes = await loadKnowledgeNodes(subjectId);
       if (!mounted) return;
       setState(() {
         _nodes = nodes;
         _nodeId = nodes.isEmpty ? null : '${nodes.first['id']}';
         _loadingNodes = false;
       });
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loadingNodes = false;
-        _bannerError = e.message;
+        _bannerError = kLocalDbReady ? '考点加载失败：$e' : _localUnavailableMessage;
       });
     }
   }
@@ -206,73 +207,87 @@ class _MockCreatePageState extends State<MockCreatePage> {
     });
 
     try {
-      final MockExamCreated created = await _mockApi.createMockExam(
+      final LocalMockExam exam = await createLocalMockExam(
         examProfileId: _profileId!,
         mode: _mode,
         subjectId: _mode == 'full' ? _subjectId : null,
         knowledgeNodeId: _mode == 'module' ? _nodeId : null,
         questionCount: _questionCount,
         durationLimitMs: minutes * 60 * 1000,
+        userId: kDemoUserId,
       );
       if (!mounted) return;
-      if (created.questions.isEmpty) {
+      // 建卷只返回卷元数据（题目已落成本地快照），答题页要的是带题干/选项的
+      // `MockQuestion` 列表，所以再读一次快照。
+      final List<MockQuestion> questions =
+          (await listLocalMockQuestions(exam.localId))
+              .map((LocalMockQuestion q) => q.toMockQuestion())
+              .toList(growable: false);
+      if (!mounted) return;
+      if (questions.isEmpty) {
         setState(() {
           _busy = false;
           _bannerError = '组卷成功但未返回题目，请重试';
         });
         return;
       }
-      // replace：答题页返回时直接回模考列表，不再回到配置页
+      // replace：答题页返回时直接回模考列表，不再回到配置页。
+      // 本地卷的 id 是 `localId`（服务端 id 要等 D4 推送成功后才回填）。
       Navigator.of(context).pushReplacement<void, void>(
         appRoute<void>(
           context,
-          MockExamPage(exam: created.exam, questions: created.questions),
+          MockExamPage(exam: exam.toMockExam(), questions: questions),
         ),
       );
-    } on ApiException catch (e) {
+    } on InsufficientQuestionsException catch (e) {
+      // 题库不足：内联挂在题量字段下（任务书 B3 明确不弹 alert）。
+      // 文案由异常自带，与云端时期 `INSUFFICIENT_QUESTIONS` 那句同义 ——
+      // 页面不必为「云端/本地」两种不足各写一套分支。
       if (!mounted) return;
       setState(() {
         _busy = false;
-        // 题库不足：内联挂在题量字段下（任务书 B3 明确不弹 alert）
-        if (_isInsufficient(e)) {
-          _countError = _insufficientMessage(e);
-        } else {
-          _bannerError = e.isNetworkError
-              ? '${e.message}\n请确认后端在运行，然后重试。'
-              : e.message;
-        }
+        _countError = e.message(rangeLabel: _mode == 'full' ? '该科目' : '该考点');
+      });
+    } on LocalDbUnavailableException {
+      // 显式提示，且**不**退回云端组卷：云端组出来的卷写不进本地
+      // `mock_exam_local`，答题页按 localId 读题只会读到空卷。
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _bannerError = _localUnavailableMessage;
+      });
+    } on LocalMockExamException catch (e) {
+      // 参数不合法（缺范围、未知模式）：异常里的 message 已经是给人看的一句话。
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _bannerError = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _bannerError = kLocalDbReady ? '组卷失败：$e' : _localUnavailableMessage;
       });
     }
   }
 
-  bool _isInsufficient(ApiException e) {
-    final Object? body = e.body;
-    return e.statusCode == 400 &&
-        body is Map &&
-        '${body['error']}' == 'INSUFFICIENT_QUESTIONS';
-  }
-
-  /// 把后端 `{error, available, requested}` 拼成任务书要求的那句话。
-  String _insufficientMessage(ApiException e) {
-    final Object? body = e.body;
-    int? available;
-    int? requested;
-    if (body is Map) {
-      final Object? a = body['available'];
-      final Object? r = body['requested'];
-      available = a is num ? a.toInt() : int.tryParse('$a');
-      requested = r is num ? r.toInt() : int.tryParse('$r');
-    }
-    final String range = _mode == 'full' ? '该科目' : '该考点';
-    if (available == null) {
-      return '题库中$range题目不足，请减少题量或换范围';
-    }
-    if (available <= 0) {
-      return '题库中$range还没有题目，请换范围或先导入题目';
-    }
-    final String tail =
-        requested == null ? '' : '（本次要 $requested 题）';
-    return '题库中$range仅剩 $available 题，请减少题量或换范围$tail';
+  /// 本地库不可用时的统一提示。
+  ///
+  /// 为什么要带 [kLocalDbUnavailableReason]：「本地库不可用」这几个字没有排查
+  /// 价值 —— 磁盘满 / 文件损坏 / 迁移异常都会落到这里，具体原因才是开发者
+  /// 要的第一手信息。
+  ///
+  /// 为什么必须强调「不会退回云端组卷」：这是用户最容易误解的地方。退回云端
+  /// 会显示「组卷成功」，但答题页读的是本地卷，用户依然进不去 —— 于是反复
+  /// 组卷、反复「成功」，比直接报错糟糕得多。
+  String get _localUnavailableMessage {
+    final String? reason = kLocalDbUnavailableReason;
+    return '本地题库不可用，暂时无法组卷。请重启 App 再试；'
+        '如果一直失败，请把下面的原因告诉开发者：\n'
+        '${reason ?? '本地数据库初始化失败'}\n'
+        '（模考卷与作答都存在本机 SQLite 里。本地库不可用时不会自动退回云端组卷 —— '
+        '那样会显示「组卷成功」，但你进答题页读不到任何题目。）';
   }
 
   @override
@@ -339,8 +354,8 @@ class _MockCreatePageState extends State<MockCreatePage> {
         ),
         const SizedBox(height: 12),
         const Text(
-          '组卷会在题库中随机抽题，同一范围每次抽到的题不同。'
-          '开始后计时立即生效，退出页面会丢失本次作答（MVP 不支持中断恢复）。',
+          '组卷会在本机题库中随机抽题，同一范围每次抽到的题不同。'
+          '开始后计时立即生效；作答会暂存在本机，但本轮还不支持中途续答。',
           style: TextStyle(
             fontFamily: kFontFamily,
             fontSize: 12,

@@ -96,8 +96,8 @@ async function makeQuestion(
   const r = await c.query(
     `INSERT INTO questions
        (source, subject_id, knowledge_node_id, type, stem, options, answer, analysis,
-        content_hash, owner_user_id, is_subjective)
-     VALUES ('import', $1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10)
+        content_hash, owner_user_id, is_subjective, is_official)
+     VALUES ('import', $1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $9 IS NULL)
      RETURNING id`,
     [
       subjectId,

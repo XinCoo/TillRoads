@@ -80,8 +80,9 @@ async function makeQuestion(
 ) {
   const r = await c.query(
     `INSERT INTO questions
-       (source, subject_id, type, stem, options, answer, content_hash, owner_user_id, batch_id)
-     VALUES ('import', $1, $2, $3, $4::jsonb, 'A', $5, $6, $7)
+       (source, subject_id, type, stem, options, answer, content_hash, owner_user_id,
+        is_official, batch_id)
+     VALUES ('import', $1, $2, $3, $4::jsonb, 'A', $5, $6, $6 IS NULL, $7)
      RETURNING id`,
     [
       subjectId,
@@ -259,8 +260,8 @@ function idsOf(result) {
   return result.data.items.map((it) => it.id).sort();
 }
 
-test('m31635：无筛选参数时返回全部可见题（A 的 6 道 + 公共题，不含 B 的题）', skipOpt, async () => {
-  const r = await req('GET', '/questions?limit=200', undefined, TOKEN_A);
+test('m31635：仅 scope=all、无其它筛选参数时返回全部可见题（A 的 6 道 + 公共题，不含 B 的题）', skipOpt, async () => {
+  const r = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_A);
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.items.length, 6, `应 6 道（5 道自有 + 1 道公共），实际 ${r.data.items.length}`);
   assert.ok(
@@ -277,7 +278,7 @@ test('m31635：无筛选参数时返回全部可见题（A 的 6 道 + 公共题
 
 test('m31635：type 单选 / 多选（逗号分隔）过滤', skipOpt, async () => {
   // choice → q1、q2、q4（公共）、q5 = 4 道
-  const choice = await req('GET', '/questions?type=choice&limit=200', undefined, TOKEN_A);
+  const choice = await req('GET', '/questions?scope=all&type=choice&limit=200', undefined, TOKEN_A);
   assert.equal(choice.status, 200, JSON.stringify(choice.data));
   assert.deepEqual(idsOf(choice), [
     seed.q.a1choiceMastered,
@@ -290,33 +291,33 @@ test('m31635：type 单选 / 多选（逗号分隔）过滤', skipOpt, async () 
   }
 
   // 多选用逗号分隔：choice,multi → 上面 4 道 + multi = 5 道
-  const multi = await req('GET', '/questions?type=choice,multi&limit=200', undefined, TOKEN_A);
+  const multi = await req('GET', '/questions?scope=all&type=choice,multi&limit=200', undefined, TOKEN_A);
   assert.equal(multi.status, 200, JSON.stringify(multi.data));
   assert.equal(multi.data.items.length, 5, `choice,multi 应 5 道，实际 ${multi.data.items.length}`);
 
   // 单个非 choice 题型：fill → 1 道
-  const fill = await req('GET', '/questions?type=fill&limit=200', undefined, TOKEN_A);
+  const fill = await req('GET', '/questions?scope=all&type=fill&limit=200', undefined, TOKEN_A);
   assert.equal(fill.status, 200, JSON.stringify(fill.data));
   assert.deepEqual(idsOf(fill), [seed.q.a2fillMastered]);
 
   // 空白 / 非法题型静默忽略（不报 400，退化成不筛）
-  const blank = await req('GET', '/questions?type=%20%20&limit=200', undefined, TOKEN_A);
+  const blank = await req('GET', '/questions?scope=all&type=%20%20&limit=200', undefined, TOKEN_A);
   assert.equal(blank.status, 200, JSON.stringify(blank.data));
   assert.equal(blank.data.items.length, 6, '空白 type 应视同没传');
 
-  const bogus = await req('GET', '/questions?type=nonsense&limit=200', undefined, TOKEN_A);
+  const bogus = await req('GET', '/questions?scope=all&type=nonsense&limit=200', undefined, TOKEN_A);
   assert.equal(bogus.status, 200, JSON.stringify(bogus.data));
   assert.equal(bogus.data.items.length, 6, '非法 type 应静默忽略，不把整页打成错误页');
 });
 
 test('m31635：mastery 三态过滤（mastered / unmastered / unmarked）', skipOpt, async () => {
   // mastered → q1、q6
-  const mastered = await req('GET', '/questions?mastery=mastered&limit=200', undefined, TOKEN_A);
+  const mastered = await req('GET', '/questions?scope=all&mastery=mastered&limit=200', undefined, TOKEN_A);
   assert.equal(mastered.status, 200, JSON.stringify(mastered.data));
   assert.deepEqual(idsOf(mastered), [seed.q.a1choiceMastered, seed.q.a2fillMastered].sort());
 
   // unmastered → 只有 q2（标过未掌握）；**未标记不算**
-  const unmastered = await req('GET', '/questions?mastery=unmastered&limit=200', undefined, TOKEN_A);
+  const unmastered = await req('GET', '/questions?scope=all&mastery=unmastered&limit=200', undefined, TOKEN_A);
   assert.equal(unmastered.status, 200, JSON.stringify(unmastered.data));
   assert.deepEqual(idsOf(unmastered), [seed.q.a1choiceUnmastered]);
   assert.ok(
@@ -325,7 +326,7 @@ test('m31635：mastery 三态过滤（mastered / unmastered / unmarked）', skip
   );
 
   // unmarked → q3、q4（公共）、q5 = 3 道；**已掌握的题不能出现**（NOT EXISTS 整个取反）
-  const unmarked = await req('GET', '/questions?mastery=unmarked&limit=200', undefined, TOKEN_A);
+  const unmarked = await req('GET', '/questions?scope=all&mastery=unmarked&limit=200', undefined, TOKEN_A);
   assert.equal(unmarked.status, 200, JSON.stringify(unmarked.data));
   assert.deepEqual(idsOf(unmarked), [
     seed.q.a1multiUnmarked,
@@ -338,7 +339,7 @@ test('m31635：mastery 三态过滤（mastered / unmastered / unmarked）', skip
   );
 
   // 非法值静默忽略
-  const bogus = await req('GET', '/questions?mastery=whatever&limit=200', undefined, TOKEN_A);
+  const bogus = await req('GET', '/questions?scope=all&mastery=whatever&limit=200', undefined, TOKEN_A);
   assert.equal(bogus.status, 200, JSON.stringify(bogus.data));
   assert.equal(bogus.data.items.length, 6, '非法 mastery 应视同没传');
 });
@@ -347,7 +348,7 @@ test('m31635：type + mastery 组合（AND 叠加）', skipOpt, async () => {
   // choice + mastered → q1
   const r1 = await req(
     'GET',
-    '/questions?type=choice&mastery=mastered&limit=200',
+    '/questions?scope=all&type=choice&mastery=mastered&limit=200',
     undefined,
     TOKEN_A,
   );
@@ -357,7 +358,7 @@ test('m31635：type + mastery 组合（AND 叠加）', skipOpt, async () => {
   // choice,multi + unmarked → q3（multi 未标记）、q4（公共未标记）、q5（choice 未标记） = 3 道
   const r2 = await req(
     'GET',
-    '/questions?type=choice,multi&mastery=unmarked&limit=200',
+    '/questions?scope=all&type=choice,multi&mastery=unmarked&limit=200',
     undefined,
     TOKEN_A,
   );
@@ -369,7 +370,7 @@ test('m31635：type + mastery 组合（AND 叠加）', skipOpt, async () => {
   ].sort());
 
   // fill + mastered → q6
-  const r3 = await req('GET', '/questions?type=fill&mastery=mastered&limit=200', undefined, TOKEN_A);
+  const r3 = await req('GET', '/questions?scope=all&type=fill&mastery=mastered&limit=200', undefined, TOKEN_A);
   assert.equal(r3.status, 200, JSON.stringify(r3.data));
   assert.deepEqual(idsOf(r3), [seed.q.a2fillMastered]);
 });
@@ -378,7 +379,7 @@ test('m31635：科目 + 题型 + 掌握状态三维叠加', skipOpt, async () =>
   // 科目一 + choice + mastered → q1
   const r1 = await req(
     'GET',
-    `/questions?subject_id=${seed.subjectA1}&type=choice&mastery=mastered&limit=200`,
+    `/questions?scope=all&subject_id=${seed.subjectA1}&type=choice&mastery=mastered&limit=200`,
     undefined,
     TOKEN_A,
   );
@@ -388,7 +389,7 @@ test('m31635：科目 + 题型 + 掌握状态三维叠加', skipOpt, async () =>
   // 科目二 + choice + unmarked → q5
   const r2 = await req(
     'GET',
-    `/questions?subject_id=${seed.subjectA2}&type=choice&mastery=unmarked&limit=200`,
+    `/questions?scope=all&subject_id=${seed.subjectA2}&type=choice&mastery=unmarked&limit=200`,
     undefined,
     TOKEN_A,
   );
@@ -398,7 +399,7 @@ test('m31635：科目 + 题型 + 掌握状态三维叠加', skipOpt, async () =>
   // 科目一 + choice + unmarked → 只有公共题 q4
   const r3 = await req(
     'GET',
-    `/questions?subject_id=${seed.subjectA1}&type=choice&mastery=unmarked&limit=200`,
+    `/questions?scope=all&subject_id=${seed.subjectA1}&type=choice&mastery=unmarked&limit=200`,
     undefined,
     TOKEN_A,
   );
@@ -410,7 +411,7 @@ test('m31635：四维全参数（科目 + 题型 + 掌握状态 + 批次）', sk
   // 批次里只有 q2（未掌握）。全参数命中 → q2
   const hit = await req(
     'GET',
-    `/questions?subject_id=${seed.subjectA1}&type=choice&mastery=unmastered&batch_id=${seed.batchId}&limit=200`,
+    `/questions?scope=all&subject_id=${seed.subjectA1}&type=choice&mastery=unmastered&batch_id=${seed.batchId}&limit=200`,
     undefined,
     TOKEN_A,
   );
@@ -420,7 +421,7 @@ test('m31635：四维全参数（科目 + 题型 + 掌握状态 + 批次）', sk
   // 同样的组合但把掌握状态换成 mastered → 0 条（批次里的题是未掌握）
   const miss = await req(
     'GET',
-    `/questions?subject_id=${seed.subjectA1}&type=choice&mastery=mastered&batch_id=${seed.batchId}&limit=200`,
+    `/questions?scope=all&subject_id=${seed.subjectA1}&type=choice&mastery=mastered&batch_id=${seed.batchId}&limit=200`,
     undefined,
     TOKEN_A,
   );
@@ -428,19 +429,19 @@ test('m31635：四维全参数（科目 + 题型 + 掌握状态 + 批次）', sk
   assert.equal(miss.data.items.length, 0, '四维叠加后不应命中');
 
   // 只按批次 → 1 道（不受其它维度影响）
-  const onlyBatch = await req('GET', `/questions?batch_id=${seed.batchId}&limit=200`, undefined, TOKEN_A);
+  const onlyBatch = await req('GET', `/questions?scope=all&batch_id=${seed.batchId}&limit=200`, undefined, TOKEN_A);
   assert.equal(onlyBatch.status, 200, JSON.stringify(onlyBatch.data));
   assert.deepEqual(idsOf(onlyBatch), [seed.q.a1choiceUnmastered]);
 });
 
 test('m31635：旧参数 mastered=true 仍然生效（向后兼容）', skipOpt, async () => {
-  const r = await req('GET', '/questions?mastered=true&limit=200', undefined, TOKEN_A);
+  const r = await req('GET', '/questions?scope=all&mastered=true&limit=200', undefined, TOKEN_A);
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.deepEqual(idsOf(r), [seed.q.a1choiceMastered, seed.q.a2fillMastered].sort());
 });
 
 test('m31635：新参数不破坏 owner 隔离（B 的筛选口径只看 B 自己的题）', skipOpt, async () => {
-  const bAll = await req('GET', '/questions?limit=200', undefined, TOKEN_B);
+  const bAll = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_B);
   assert.equal(bAll.status, 200, JSON.stringify(bAll.data));
   // 注意：公共题（owner_user_id IS NULL）对所有人可见，所以 B 看到「自己的题 + 公共题」两道，
   // 这是既有可见性口径（与真实仓储 listVisible 一致），不是 bug。
@@ -456,12 +457,12 @@ test('m31635：新参数不破坏 owner 隔离（B 的筛选口径只看 B 自�
     'B 不能看到 A 的私有题',
   );
 
-  const bMastered = await req('GET', '/questions?mastery=mastered&limit=200', undefined, TOKEN_B);
+  const bMastered = await req('GET', '/questions?scope=all&mastery=mastered&limit=200', undefined, TOKEN_B);
   assert.equal(bMastered.status, 200, JSON.stringify(bMastered.data));
   assert.deepEqual(idsOf(bMastered), [seed.q.bChoiceMastered]);
 
   // A 的题对 B 不可见 —— 即使题型/掌握状态完全相同
-  const aAsB = await req('GET', '/questions?type=choice&mastery=mastered&limit=200', undefined, TOKEN_B);
+  const aAsB = await req('GET', '/questions?scope=all&type=choice&mastery=mastered&limit=200', undefined, TOKEN_B);
   assert.equal(aAsB.status, 200, JSON.stringify(aAsB.data));
   assert.deepEqual(idsOf(aAsB), [seed.q.bChoiceMastered]);
 });

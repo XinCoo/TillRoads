@@ -29,7 +29,7 @@
 //   · 枚举一律 TEXT，取值与 schema.sql 的 enum 逐字一致。
 
 /// 本地库 schema 版本。改表结构必须 +1 并在 [LocalSchema.onUpgrade] 里加迁移。
-const int kLocalSchemaVersion = 2;
+const int kLocalSchemaVersion = 4;
 
 /// 建表语句：顺序即执行顺序（无外键约束，故顺序只影响可读性）。
 ///
@@ -38,7 +38,7 @@ const int kLocalSchemaVersion = 2;
 ///   （例如离线建的单会先有 defect_tickets 行、服务端回填 server_id 后才补齐子表）。
 ///   硬外键会让「先落父后落子」的中间态直接写失败，而 SQLite 又无法在不重建表的前提下
 ///   临时关掉约束。一致性改由 DAO 层与 R3 的对账保证（设计 §3.5 / §3.6 的 6 条不变量）。
-const List<String> kLocalSchemaStatements = <String>[
+const List<String> _kBaseSchemaStatements = <String>[
   // ── T11 local_meta ────────────────────────────────────────────────────────
   // 通用 key/value：token_fingerprint / schema_version / sync.<resource>.<field>
   // 为什么用 TEXT 存所有值：只有少数几个键需要被解析，统一 TEXT 省掉类型分支；
@@ -278,7 +278,138 @@ CREATE TABLE pending_operations (
   'CREATE INDEX IF NOT EXISTS idx_po_entity ON pending_operations(entity_type, entity_local_id, op_id)',
 ];
 
-/// `CREATE TABLE` 的表名清单：供测试断言「10 张表都在」，也供 [LocalDb] 的自检日志用。
+/// v3 新增：T7 `questions`（本地题库，任务书 A1/A2）。
+///
+/// 为什么本地要有 questions 而它**不**在 `LocalDaos.all` 里：
+///   它是「本地题库的主数据」，不是云端某张表的投影缓存——`clearLocalCache`
+///   不能把它一起抹掉（否则用户离线导入的题会随一次「清缓存」消失）。
+///   详见 `dao/table_daos.dart` 的 `LocalDaos.questions` 注释。
+///
+/// 字段对齐 `server/db/schema.sql` 的 questions，差异只有三处：
+///   · 去掉 jsonb 强类型：options / tags / generation_meta 存 JSON **TEXT**；
+///   · 新增 `is_official`：官方题（云端公共题库推下来的）与私有题共表，
+///     练习抽题要按它区分「我的题 / 官方题」（见 local_practice.dart）；
+///   · 保留 `deleted_at`：题目可被软删，但历史卷子/报告仍引用它的 local_id。
+const List<String> kLocalQuestionsSchemaStatements = <String>[
+  '''
+CREATE TABLE IF NOT EXISTS questions (
+  local_id          TEXT PRIMARY KEY,
+  server_id         TEXT,
+  sync_state        INTEGER NOT NULL DEFAULT 0,
+  user_id           TEXT NOT NULL,
+  subject_id        TEXT,
+  knowledge_node_id TEXT,
+  batch_id          TEXT,
+  import_filename   TEXT,
+  type              TEXT NOT NULL,
+  stem              TEXT NOT NULL,
+  options           TEXT,
+  answer            TEXT,
+  analysis          TEXT,
+  formula_text      TEXT,
+  difficulty        TEXT,
+  tags              TEXT,
+  is_subjective     INTEGER NOT NULL DEFAULT 0,
+  is_official       INTEGER NOT NULL DEFAULT 0,
+  content_hash      TEXT NOT NULL,
+  generation_meta   TEXT,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  deleted_at        TEXT,
+  version           INTEGER NOT NULL DEFAULT 1
+)''',
+  // 题库页按「用户 + 新建在前」翻页（对齐云端 ORDER BY created_at DESC, id DESC）。
+  'CREATE INDEX IF NOT EXISTS idx_local_q_user ON questions(user_id, created_at DESC)',
+  // 导入查重：同一用户下 content_hash 相同即「内容完全相同」（local_import.dart）。
+  'CREATE INDEX IF NOT EXISTS idx_local_q_hash ON questions(content_hash, user_id)',
+  'CREATE INDEX IF NOT EXISTS idx_local_q_subject ON questions(subject_id)',
+  'CREATE INDEX IF NOT EXISTS idx_local_q_node ON questions(knowledge_node_id)',
+  'CREATE INDEX IF NOT EXISTS idx_local_q_batch ON questions(batch_id)',
+  // 部分索引：官方题只是全库的一小部分，抽题时不该扫全表。
+  'CREATE INDEX IF NOT EXISTS idx_local_q_official ON questions(is_official) WHERE is_official = 1',
+];
+
+/// v4 新增：本地模考三表（任务书 D1）。
+///
+/// 为什么模考要「本地建卷」而不是等云端：
+///   模考的价值是「离线也能模考」。组卷只依赖本地题库（`questions`），
+///   交卷判分也只需本地答案，所以整条链路不联网也能走完；云端只负责
+///   「推送卷子与报告」（D4）。
+///
+/// 三张表的分工：
+///   · `mock_exam_local`     —— 卷子的元数据（主键 local_id，server_id 可空）；
+///   · `mock_exam_questions` —— 卷内每题的**题面快照**（含 options/answer），
+///     因为题目在组卷后可能被编辑或软删，已交卷的报告必须永远复现当时的题面；
+///   · `mock_reports`        —— 交卷时算出的报告 JSON（与 `server/mock_report.mjs`
+///     的口径逐字对齐，见 local_mock.dart）。
+///
+/// 与 T8 `mock_exams` 的区别：那张表是「云端的卷子投影」（主键 server_id），
+/// 本地建的卷在推送成功前根本没有 server_id，所以必须另起一张 local 表。
+const List<String> kLocalMockSchemaStatements = <String>[
+  '''
+CREATE TABLE IF NOT EXISTS mock_exam_local (
+  local_id           TEXT PRIMARY KEY,
+  server_id          TEXT,
+  sync_state         INTEGER NOT NULL DEFAULT 0,
+  exam_profile_id    TEXT,
+  mode               TEXT NOT NULL,
+  subject_id         TEXT,
+  knowledge_node_id  TEXT,
+  duration_limit_ms  INTEGER,
+  status             TEXT NOT NULL,
+  started_at         TEXT,
+  submitted_at       TEXT,
+  created_at         TEXT,
+  updated_at         TEXT,
+  version            INTEGER NOT NULL DEFAULT 1
+)''',
+  // 题面快照。`user_answer` / `is_correct` / `duration_ms` / `self_judged`
+  // 必须可空：未答题时它们没有值，`is_correct` 还要能表达「待判分」三态。
+  '''
+CREATE TABLE IF NOT EXISTS mock_exam_questions (
+  local_id            TEXT PRIMARY KEY,
+  mock_exam_local_id  TEXT NOT NULL,
+  seq                 INTEGER NOT NULL,
+  question_local_id   TEXT,
+  question_server_id  TEXT,
+  stem                TEXT NOT NULL,
+  type                TEXT NOT NULL,
+  options             TEXT,
+  answer              TEXT,
+  analysis            TEXT,
+  is_subjective       INTEGER NOT NULL DEFAULT 0,
+  user_answer         TEXT,
+  is_correct          INTEGER,
+  duration_ms         INTEGER,
+  self_judged         INTEGER
+)''',
+  // 一份卷一份报告：主键就是卷 id，重复生成用 INSERT OR REPLACE 覆盖。
+  '''
+CREATE TABLE IF NOT EXISTS mock_reports (
+  mock_exam_local_id TEXT PRIMARY KEY,
+  report             TEXT NOT NULL,
+  created_at         TEXT,
+  updated_at         TEXT
+)''',
+  // 模考列表：按考点档案 + 新的在前（对齐 listLocalMockExamsAsApi 的 ORDER BY）。
+  'CREATE INDEX IF NOT EXISTS idx_local_me_profile ON mock_exam_local(exam_profile_id, created_at DESC)',
+  // 答题页按卷取题、并按 seq 还原题序。
+  'CREATE INDEX IF NOT EXISTS idx_local_meq_exam ON mock_exam_questions(mock_exam_local_id, seq)',
+  // 按题反查「这道题被哪些卷用过」（报告页/缺陷关联与将来的推题都要）。
+  'CREATE INDEX IF NOT EXISTS idx_local_meq_q ON mock_exam_questions(question_local_id)',
+];
+
+/// 全量建库脚本：`onCreate` 一次跑完（v1/v2 基线 + v3 questions + v4 模考）。
+///
+/// 为什么保留 `kLocalSchemaStatements` 这个名字：`local_db.dart` 的 onCreate
+/// 与若干测试都按它取「全量」，改名会牵动调用点；把新表按版本追加在后面，
+/// 「全量」的语义才成立（新装用户一次建出 14 张表）。
+const List<String> kLocalSchemaStatements = <String>[
+  ..._kBaseSchemaStatements,
+  ...kLocalQuestionsSchemaStatements,
+  ...kLocalMockSchemaStatements,
+];
+/// `CREATE TABLE` 的表名清单：供测试断言「14 张表都在」，也供 [LocalDb] 的自检日志用。
 const List<String> kLocalTableNames = <String>[
   'local_meta',
   'exam_profiles',
@@ -290,6 +421,12 @@ const List<String> kLocalTableNames = <String>[
   'mock_exams',
   'review_cycles',
   'pending_operations',
+  // v3
+  'questions',
+  // v4
+  'mock_exam_local',
+  'mock_exam_questions',
+  'mock_reports',
 ];
 
 /// 索引名清单：供测试断言索引数量与命名。
@@ -316,4 +453,15 @@ const List<String> kLocalIndexNames = <String>[
   'idx_rc_period',
   'idx_po_status_next',
   'idx_po_entity',
+  // v3 questions
+  'idx_local_q_user',
+  'idx_local_q_hash',
+  'idx_local_q_subject',
+  'idx_local_q_node',
+  'idx_local_q_batch',
+  'idx_local_q_official',
+  // v4 本地模考
+  'idx_local_me_profile',
+  'idx_local_meq_exam',
+  'idx_local_meq_q',
 ];

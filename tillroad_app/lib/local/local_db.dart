@@ -98,6 +98,27 @@ class LocalDb {
               );
             }
           }
+          // v2 → v3：新增 T7 `questions`（本地题库，任务书 A1）。
+          //
+          // 全部语句都是 `CREATE TABLE/INDEX IF NOT EXISTS`，天然幂等；
+          // 但**只建表不加列**——v3 是一次「纯增量」，不动老表，
+          // 所以不需要像 v2 那样先 PRAGMA 探查。老用户升级后题库为空，
+          // 由首次导入/云端拉取填充。
+          if (from < 3) {
+            for (final String statement in kLocalQuestionsSchemaStatements) {
+              await db.execute(statement);
+            }
+          }
+
+          // v3 → v4：新增本地模考三表（任务书 D1）。
+          // 同样是纯增量，不复用也不改写 T8 `mock_exams`（那是云端卷的投影，
+          // 主键是 server_id；本地卷没有 server_id，见 local_schema.dart）。
+          if (from < 4) {
+            for (final String statement in kLocalMockSchemaStatements) {
+              await db.execute(statement);
+            }
+          }
+
           assert(from < to, 'onUpgrade 只在版本上升时触发');
         },
       ),

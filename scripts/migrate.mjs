@@ -41,9 +41,14 @@ const UP_MIGRATIONS = [
   'migrations/0005_question_hidden.sql',
   'migrations/0006_exam_custom_defect_questions.sql',
   'migrations/0007_import_batch.sql',
+  // ★ m40118：题库「官方题 / 私有题」标记（questions.is_official + idx_q_official）。
+  'migrations/0008_question_official.sql',
 ];
 // 回滚顺序与建表相反（先回 0003 再回 0002），否则外键依赖会挡住。
 const DOWN_MIGRATIONS = [
+  // ★ m40118：0008 的 down 必须排在最前（逆序执行）：它只加了一列一索引，
+  //   回滚时也要先撤最晚的那个迁移，否则「新列还在但旧版本代码在跑」的窗口会更长。
+  'migrations/0008_question_official_down.sql',
   'migrations/0007_import_batch_down.sql',
   'migrations/0006_exam_custom_defect_questions_down.sql',
   'migrations/0004_question_mastery_down.sql',

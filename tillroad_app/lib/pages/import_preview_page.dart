@@ -1,4 +1,5 @@
-// 题库导入「预检」页（m23700 题库导入预检 + 批量决策）。
+// 题库导入「预检」页（m23700 题库导入预检 + 批量决策；
+// 本地优先改造：m42513 任务 C）。
 //
 // ── 这一页解决什么问题 ───────────────────────────────────────────────────
 // 原来点「开始导入」就是把文件直接怼给后端，用户看不到这次到底会发生什么：
@@ -6,13 +7,26 @@
 // 解析不出来。等看到结果页时，库已经被改（或没改）了，没有反悔的机会。
 //
 // 现在拆成两步：
-//   1. 本页调 `POST /questions/import/preview`（**不写库**）拿预检结果；
+//   1. 本页调 `previewImportLocally`（**不写库**）拿预检结果；
 //   2. 用户看清「新题 N / 重复 M / 解析失败 K」并决定重复题怎么处理
 //      （全部跳过 / 全部覆盖），点确认后 pop 回决策字符串；
-//      真正的导入由 `QuestionImportPage._upload(duplicateAction)` 执行。
+//      真正的导入由 `QuestionImportPage._importLocally(duplicateAction)` 执行。
+//
+// ── 为什么预检也要改成在本地跑 ───────────────────────────────────────────
+// 题目现在存在本机 SQLite 里，判重要跟**本地**题库里的 content_hash 比，
+// 而不是跟云端库比。调云端预检会做两件错事：拿云端库判重（结论和本地导入
+// 对不上），以及多一次网络往返（大文件还要 base64 再传一遍）。
+// `previewImportLocally` 与 `importQuestionsLocally` 共用同一个 `_parseBytes`
+// 和同一套 hash 口径，所以「预览说新增 3 道，正式导入就新增 3 道」是结构上
+// 保证的，不是靠两套逻辑事后对齐。
+//
+// ── 为什么本页只吃字节、不读文件 ─────────────────────────────────────────
+// `bytes` 由调用方（导入页）读一次后传进来，预检与导入共用同一份字节。
+// 页面自己不碰文件系统，既好测，也不会出现「预检读到的文件和导入读到的
+// 文件不是同一份」这种事。
 //
 // ── 为什么 pop 出去才导入 ────────────────────────────────────────────────
-// 导入的三态进度（编码 → 服务端处理 → 完成）与结果页已经做在
+// 导入的四段进度（解析 → 查重 → 写入 → 完成）与结果页已经做在
 // `question_import_page.dart` 里了。本页只管「看清单 + 做决定」，
 // 不重复造一套进度 UI，也不搬结果页 —— 改动面最小，且两页职责清楚。
 //
@@ -22,31 +36,35 @@
 // 的展开列表都在这页里自己写。
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart' show ApiClient, ApiException;
-import '../api/question_api.dart';
+import '../local/local.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart' show SectionHeader;
 
 /// 导入预检页。
 ///
 /// 参数就是「这次打算导入什么」的完整快照 —— 页面自己不读文件、不看全局状态，
-/// 只把这份快照发给预检端点，所以好测（可注入 [api]）。
+/// 只把这份快照交给 `previewImportLocally`。
+///
+/// 为什么不再有可注入的 `api`：本地预检是「纯解析 + 本地库查询」，不涉及网络，
+/// 要隔离的是 `LocalDb.instance`（由 `kLocalDbReady` 控制），不是 HTTP client。
 class ImportPreviewPage extends StatefulWidget {
   const ImportPreviewPage({
     super.key,
     required this.filename,
-    required this.contentBase64,
-    this.mime,
+    required this.bytes,
     this.subjectId,
     this.knowledgeNodeId,
-    this.subjectMode = 'uniform',
+    this.subjectMode = kImportSubjectModeFromFile,
     this.fileBytes = 0,
-    this.api,
   });
 
   final String filename;
-  final String contentBase64;
-  final String? mime;
+
+  /// 文件原始字节（**未**解压）。`.tillroad` 的解压由 `previewImportLocally`
+  /// 内部的 `_parseBytes` 负责 —— 页面不要再 gunzip 一遍，否则预检与导入
+  /// 看到的就不是同一份内容了。
+  final List<int> bytes;
+
   final String? subjectId;
   final String? knowledgeNodeId;
   final String subjectMode;
@@ -54,46 +72,27 @@ class ImportPreviewPage extends StatefulWidget {
   /// 文件大小（字节），只用于页头展示。
   final int fileBytes;
 
-  /// 可注入的 API（测试用）；为 null 时本页自建并在 dispose 关闭。
-  final QuestionApi? api;
-
   @override
   State<ImportPreviewPage> createState() => _ImportPreviewPageState();
 }
 
 class _ImportPreviewPageState extends State<ImportPreviewPage> {
-  /// 预检要等后端把整份文件解析一遍（切题 + 逐条算指纹 + 查重），
-  /// 大文件比导入本身只慢一点，所以同样给 60s —— 与导入页保持同一口径，
-  /// 不要用全局 15s（会误报「超时」）。
-  QuestionApi? _ownedApi;
-
-  QuestionApi get _api =>
-      widget.api ??
-      (_ownedApi ??= QuestionApi(
-        client: ApiClient(timeout: const Duration(seconds: 60)),
-      ));
-
   bool _loading = true;
   String? _error;
-  ImportPreviewResult? _result;
+  ImportLocalPreview? _result;
 
   /// 重复题的展开状态。
   bool _expanded = false;
 
-  /// 用户选的重复处理决策：`skip`（默认）/ `overwrite`。
-  String _duplicateAction = 'skip';
+  /// 用户选的重复处理决策：[kImportDuplicateSkip]（默认）/
+  /// [kImportDuplicateOverwrite]。直接用导入模块的常量而不是裸字符串，
+  /// 让「页面传出去的决策」与「导入模块认的值」在编译期就对得上。
+  String _duplicateAction = kImportDuplicateSkip;
 
   @override
   void initState() {
     super.initState();
     _preview();
-  }
-
-  @override
-  void dispose() {
-    // 只关自己建的 client；注入进来的由调用方负责。
-    _ownedApi?.close();
-    super.dispose();
   }
 
   Future<void> _preview() async {
@@ -102,28 +101,28 @@ class _ImportPreviewPageState extends State<ImportPreviewPage> {
       _error = null;
     });
     try {
-      final ImportPreviewResult result = await _api.previewImport(
+      final ImportLocalPreview result = await previewImportLocally(
         filename: widget.filename,
-        contentBase64: widget.contentBase64,
-        mime: widget.mime,
+        bytes: widget.bytes,
         subjectId: widget.subjectId,
         knowledgeNodeId: widget.knowledgeNodeId,
         subjectMode: widget.subjectMode,
       );
       if (!mounted) return;
       setState(() {
-        _result = result;
         _loading = false;
-        // 预检结果变了，展开状态与决策都回到默认，避免用户对着上一份清单做的
-        // 选择被默默保留到这一次（尤其是重试之后）。
-        _expanded = false;
-        _duplicateAction = 'skip';
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = _friendlyError(e);
-        _loading = false;
+        // 本地预检把「文件本身读不出来」也收敛到 `error` 里（而不是抛异常）。
+        // 这时没有有意义的技术堆栈，直接走错误态，别渲染一张全 0 的清单 ——
+        // 全 0 会被读成「这份文件里没有题」，与「文件打不开」是两回事。
+        if (result.error != null) {
+          _error = _previewErrorMessage(result.error!);
+        } else {
+          _result = result;
+          // 预检结果变了，展开状态与决策都回到默认，避免用户对着上一份清单
+          // 做的选择被默默保留到这一次（尤其是重试之后）。
+          _expanded = false;
+          _duplicateAction = kImportDuplicateSkip;
+        }
       });
     } catch (e) {
       if (!mounted) return;
@@ -134,41 +133,47 @@ class _ImportPreviewPageState extends State<ImportPreviewPage> {
     }
   }
 
-  /// 把后端错误码翻成人话（与导入页 `_friendlyError` 同口径的子集）。
+  /// 把本地预检的 `error` 翻成人话。
   ///
-  /// 预检失败的原因比导入少：它不写库，所以不会有「部分写入」这种歧义，
-  /// 可以放心让用户直接重试。
-  String _friendlyError(ApiException e) {
-    final int code = e.statusCode ?? 0;
-    final String body = e.body is Map ? '${(e.body! as Map)['error'] ?? ''}' : '';
-    if (code == 413) {
-      return '文件太大（后端限制 10MB），请拆分成多份再导入。';
+  /// 与本地导入用的是同一批失败原因（解压 / 编码 / JSON 语法 / 空文件 /
+  /// 库不可用），只是预检**不写库**，所以不存在「部分写入」这种歧义，
+  /// 可以让用户直接点重试。
+  ///
+  /// 判断顺序：`JSON 顶层既不是数组…` 里也含「JSON」，先判具体形状。
+  String _previewErrorMessage(String raw) {
+    if (raw.contains('解压失败')) {
+      return '这个 .tillroad 文件解压失败，可能已损坏。\n'
+          '请重新导出一次，或直接用 JSON 文件导入。';
     }
-    if (code == 415) {
-      return '不支持的文件格式：${widget.filename}';
+    if (raw.contains('既不是数组') || raw.contains('没有可导入的题目')) {
+      return '没从文件里切出任何题目。\n'
+          '请确认文件里有题目数组，且每道题都带题干（stem / question 字段）。';
     }
-    if (code == 422) {
-      if (body.contains('PDF')) {
-        return '这份 PDF 是扫描件（没有文字层），请改成文字版或用 txt/md 上传。';
-      }
-      return '这个文件里有后端不支持的内容（扫描版 PDF / 图片 / 复杂 xlsx），请换成 md/txt/csv。';
+    if (raw.contains('UTF-8')) {
+      return '文件不是合法的 UTF-8 文本，请另存为 UTF-8 后再试。';
     }
-    if (code == 400) {
-      if (body.contains('EMPTY_CONTENT')) {
-        return '没从文件里切出任何题目，请检查是否包含题号与题干。';
-      }
-      return '预检失败，请检查题号格式（例如「1.」「第1题」「1、」）。';
+    if (raw.contains('本地数据库不可用')) {
+      final String? reason = kLocalDbUnavailableReason;
+      return '本地题库不可用，无法预检。请重启 App 再试。\n'
+          '原因：${reason ?? '本地数据库初始化失败'}';
     }
-    return e.message;
+    if (raw.contains('JSON')) {
+      return '$raw\n如果是题库提示词生成的 JSON，'
+          '请确认它没有被聊天窗口截断（粘贴完整后再存文件）。';
+    }
+    return '预检失败：$raw';
   }
 
   void _confirm() {
-    final ImportPreviewResult? result = _result;
+    final ImportLocalPreview? result = _result;
     if (result == null) return;
-    // 没有重复题时决策无所谓（后端收到 skip 也是同样的行为），
-    // 统一回 `skip`，调用方不必为此分支。
+    // 没有重复题时决策无所谓（导入模块收到 skip 也是同样的行为），
+    // 统一回 [kImportDuplicateSkip]，调用方不必为此分支。
     final String decision =
-        result.hasDuplicates && _duplicateAction == 'overwrite' ? 'overwrite' : 'skip';
+        result.duplicateCount > 0 &&
+                _duplicateAction == kImportDuplicateOverwrite
+            ? kImportDuplicateOverwrite
+            : kImportDuplicateSkip;
     Navigator.of(context).pop<String>(decision);
   }
 
@@ -287,10 +292,13 @@ class _ImportPreviewPageState extends State<ImportPreviewPage> {
       ];
     }
 
-    return _buildPreview(_result ?? const ImportPreviewResult());
+    return _buildPreview(_result ?? const ImportLocalPreview());
   }
 
-  List<Widget> _buildPreview(ImportPreviewResult result) {
+  List<Widget> _buildPreview(ImportLocalPreview result) {
+    final bool hasDuplicates = result.duplicateCount > 0;
+    final bool hasSubjects = result.subjectCounts.isNotEmpty;
+    final bool hasUnmatched = result.unmatchedSubjects.isNotEmpty;
     return <Widget>[
       SliverPadding(
         padding: const EdgeInsets.fromLTRB(
@@ -307,34 +315,72 @@ class _ImportPreviewPageState extends State<ImportPreviewPage> {
             ),
             const SizedBox(height: AppSpacing.cardGap),
             _SummaryCard(result: result),
-            // ── 没有重复题：不需要「怎么处理重复」这一组 ───────────────────
-            if (result.hasDuplicates) ...<Widget>[
+            // ── 科目匹配：文件里的科目名在本地题库里有没有同名科目 ──────────
+            // 本地化之后新增的一段。匹配不到不会失败（题会归到兜底的
+            // 「未分类」），但用户需要先知道，否则导完会在题库里到处找题。
+            if (hasSubjects || hasUnmatched) ...<Widget>[
+              const SizedBox(height: 16),
+              const SectionHeader(text: '科目匹配'),
+              _CardBox(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    for (final ImportLocalSubjectCount s in result.subjectCounts)
+                      _SubjectRow(
+                        name: s.name.isEmpty
+                            ? kImportFallbackSubjectName
+                            : s.name,
+                        count: s.count,
+                        unmatched: result.unmatchedSubjects.contains(s.name),
+                      ),
+                    if (hasUnmatched) ...<Widget>[
+                      const SizedBox(height: 8),
+                      _NoticeCard(
+                        icon: CupertinoIcons.info_circle,
+                        color: AppColors.dueSoon,
+                        text: '这些科目名在本地题库里没有同名科目：'
+                            '${result.unmatchedSubjects.join('、')}。'
+                            '对应的题会归入兜底的「$kImportFallbackSubjectName」，'
+                            '导入后可在题库管理页批量移动。',
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+            // ── 有重复题才需要「怎么处理重复」这一组 ───────────────────────
+            if (hasDuplicates) ...<Widget>[
               const SizedBox(height: 16),
               const SectionHeader(text: '重复处理'),
               _CardBox(
                 child: Column(
                   children: <Widget>[
                     _ChoiceRow(
-                      selected: _duplicateAction == 'skip',
+                      selected: _duplicateAction == kImportDuplicateSkip,
                       title: '全部跳过',
                       subtitle: '库里已有的题保持原样，只导入新题。',
-                      onTap: () => setState(() => _duplicateAction = 'skip'),
+                      onTap: () => setState(
+                        () => _duplicateAction = kImportDuplicateSkip,
+                      ),
                     ),
-                    // 纯 Cupertino 工程没有 Material 的 Divider，用 0.5px 的 ColoredBox 画分隔线。
+                    // 纯 Cupertino 工程没有 Material 的 Divider，
+                    // 用 0.5px 的 ColoredBox 画分隔线。
                     Container(
                       height: 0.5,
                       color: AppColors.separator,
                     ),
                     _ChoiceRow(
-                      selected: _duplicateAction == 'overwrite',
+                      selected: _duplicateAction == kImportDuplicateOverwrite,
                       title: '全部覆盖',
                       subtitle: '用文件里的内容更新库里同题（题干、选项、答案都会被替换）。',
-                      onTap: () => setState(() => _duplicateAction = 'overwrite'),
+                      onTap: () => setState(
+                        () => _duplicateAction = kImportDuplicateOverwrite,
+                      ),
                     ),
                   ],
                 ),
               ),
-              if (_duplicateAction == 'overwrite') ...<Widget>[
+              if (_duplicateAction == kImportDuplicateOverwrite) ...<Widget>[
                 const SizedBox(height: 8),
                 const _NoticeCard(
                   icon: CupertinoIcons.arrow_counterclockwise,
@@ -350,13 +396,13 @@ class _ImportPreviewPageState extends State<ImportPreviewPage> {
                 onToggle: () => setState(() => _expanded = !_expanded),
               ),
             ],
-            if (!result.hasDuplicates) ...<Widget>[
+            if (!hasDuplicates) ...<Widget>[
               const SizedBox(height: 16),
               _CardBox(
                 child: Text(
                   result.isEmptyFile
                       ? '这份文件里没有解析出可用的题目。'
-                      : '这份文件里的题目库里都没有，会全部作为新题导入。',
+                      : '这份文件里的题目本地题库里都没有，会全部作为新题导入。',
                   style: const TextStyle(
                     fontFamily: kFontFamily,
                     fontSize: 14,
@@ -379,19 +425,20 @@ class _ImportPreviewPageState extends State<ImportPreviewPage> {
     ];
   }
 
-  Widget _buildActions(ImportPreviewResult result) {
+  Widget _buildActions(ImportLocalPreview result) {
     final String label;
-    if (!result.hasDuplicates) {
+    if (result.duplicateCount == 0) {
       label = '确认导入 ${result.newCount} 道新题';
     } else {
       final String action =
-          _duplicateAction == 'overwrite' ? '覆盖' : '跳过';
+          _duplicateAction == kImportDuplicateOverwrite ? '覆盖' : '跳过';
       label = '确认导入 ${result.newCount} 道新题 + $action ${result.duplicateCount} 道重复';
     }
-    // 一道题都不会进库时（新题 0、重复全部跳过）不给个「确认导入」的按钮 ——
+    // 一道题都不会进库时（新题 0、重复全部跳过）不给「确认导入」按钮 ——
     // 点了也是空转，容易让人以为导入了什么。这时只留「取消」。
     final bool willChangeAnything = result.newCount > 0 ||
-        (result.hasDuplicates && _duplicateAction == 'overwrite');
+        (result.duplicateCount > 0 &&
+            _duplicateAction == kImportDuplicateOverwrite);
 
     return Column(
       children: <Widget>[
@@ -482,15 +529,19 @@ class _FileHeader extends StatelessWidget {
 
 /// 「新题 N 道 · 重复 M 道」的汇总卡。
 ///
-/// 两个数字用等宽数字（tabular figures）：切换数值时不会左右抖动 ——
+/// 数字用等宽数字（tabular figures）：切换数值时不会左右抖动 ——
 /// 这页的数字是用户判断「要不要继续」的依据，得一眼看清。
+///
+/// 本地化后多显示「总题数」与「解析失败数」：云端时代这两个数只出现在结果页，
+/// 用户在预检这一步根本不知道自己这个文件里一共多少道、有多少道救不回来。
 class _SummaryCard extends StatelessWidget {
   const _SummaryCard({required this.result});
 
-  final ImportPreviewResult result;
+  final ImportLocalPreview result;
 
   @override
   Widget build(BuildContext context) {
+    final bool hasParseErrors = result.parseErrors.isNotEmpty;
     return _CardBox(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -524,13 +575,76 @@ class _SummaryCard extends StatelessWidget {
           Text(
             result.isEmptyFile
                 ? '没能从这份文件里解析出任何题目。'
-                : (result.hasDuplicates
-                    ? '重复的题会和库里已有的题对比，由你决定跳过还是覆盖。'
-                    : '库里没有这些题，导入后会全部作为新题入库。'),
+                : (result.duplicateCount > 0
+                    ? '重复的题会和本地题库里已有的题对比，由你决定跳过还是覆盖。'
+                    : '本地题库里没有这些题，导入后会全部作为新题入库。'),
             style: const TextStyle(
               fontFamily: kFontFamily,
               fontSize: 13,
               height: 1.5,
+              color: AppColors.secondaryLabel,
+            ),
+          ),
+          const SizedBox(height: 6),
+          // 总题数与解析失败数放在同一行：它们回答「这份文件到底有多少道、
+          // 有多少道进不来」，而上面两个大字回答「这次会怎么处理」。
+          Text(
+            hasParseErrors
+                ? '文件里共 ${result.total} 道题，'
+                    '其中 ${result.parseErrors.length} 道没能解析'
+                : '文件里共 ${result.total} 道题',
+            style: const TextStyle(
+              fontFamily: kFontFamily,
+              fontSize: 12,
+              height: 1.5,
+              color: AppColors.tertiaryLabel,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 一个科目名在本次导入里落到了哪里（科目名 + 题数）。
+///
+/// `unmatched == true` 用暖色标出来：这个科目名本地没有，题会落到兜底的
+/// 「未分类」—— 这是用户在点「确认导入」前唯一能拦住它的机会。
+class _SubjectRow extends StatelessWidget {
+  const _SubjectRow({
+    required this.name,
+    required this.count,
+    required this.unmatched,
+  });
+
+  final String name;
+  final int count;
+  final bool unmatched;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              unmatched ? '$name（本地没有，将归入未分类）' : name,
+              style: TextStyle(
+                fontFamily: kFontFamily,
+                fontSize: 14,
+                height: 1.4,
+                color: unmatched ? AppColors.dueSoon : AppColors.label,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '$count 道',
+            style: const TextStyle(
+              fontFamily: kFontFamily,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
               color: AppColors.secondaryLabel,
             ),
           ),
@@ -650,7 +764,7 @@ class _DuplicatesSection extends StatelessWidget {
     required this.onToggle,
   });
 
-  final List<ImportPreviewDuplicate> duplicates;
+  final List<ImportLocalDuplicate> duplicates;
   final int duplicateCount;
   final bool expanded;
   final VoidCallback onToggle;
@@ -709,8 +823,9 @@ class _DuplicatesSection extends StatelessWidget {
                     const SizedBox(height: 8),
                   _DuplicateItem(duplicate: duplicates[i], index: i + 1),
                 ],
-                // 明细条数少于总数时说明后端截断了（只回了一部分明细），
-                // 如实告诉用户，别让人以为「就这几条」。
+                // 明细条数少于总数说明模块只回了一部分明细
+                // （上限见 `kImportMaxDuplicateDetails`），如实告诉用户，
+                // 别让人以为「就这几条」。
                 if (duplicates.length < duplicateCount) ...<Widget>[
                   const SizedBox(height: 8),
                   Text(
@@ -731,16 +846,21 @@ class _DuplicatesSection extends StatelessWidget {
   }
 }
 
-/// 一条重复题：文件里的题干 + 与库里的差异。
+/// 一条重复题：文件里的题干 + 命中原因。
+///
+/// 云端时代这里还能显示「与库里那道题的差异」（`diffLabel`）。本地判重的
+/// 口径是 content_hash **完全相同**才算重复，天生没有「差在哪」可言，于是
+/// 换成区分「文件内重复」与「题库已有」—— 前者换一份去重后的文件就能导进去，
+/// 后者本来就在库里，两者的处理方式完全不同。
 class _DuplicateItem extends StatelessWidget {
   const _DuplicateItem({required this.duplicate, required this.index});
 
-  final ImportPreviewDuplicate duplicate;
+  final ImportLocalDuplicate duplicate;
   final int index;
 
   @override
   Widget build(BuildContext context) {
-    final ImportPreviewDuplicate d = duplicate;
+    final ImportLocalDuplicate d = duplicate;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -758,8 +878,8 @@ class _DuplicateItem extends StatelessWidget {
             ),
             Expanded(
               child: Text(
-                // 题干是次要信息（用户主要看差异），所以用次要色。
-                d.shortIncomingStem.isEmpty ? '（无题干）' : d.shortIncomingStem,
+                // 题干是次要信息（用户主要看命中原因），所以用次要色。
+                d.shortStem.isEmpty ? '（无题干）' : d.shortStem,
                 style: const TextStyle(
                   fontFamily: kFontFamily,
                   fontSize: 13,
@@ -774,8 +894,9 @@ class _DuplicateItem extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.only(left: 18),
           child: Text(
-            // diff 是「差在哪」的关键信息，用暖色小字突出；内容一致时说「内容相同」。
-            d.diffLabel,
+            // 「题库已有」才是真正的覆盖对象；「文件内重复」不是，
+            // 见下面的说明行。
+            d.reason,
             style: const TextStyle(
               fontFamily: kFontFamily,
               fontSize: 12,
@@ -784,14 +905,14 @@ class _DuplicateItem extends StatelessWidget {
             ),
           ),
         ),
-        // 文件内互相重复、库里还没有时，后端给不出 existing —— 要说明，
-        // 否则用户会以为「覆盖」能覆盖到一个库里并不存在的题。
-        if (!d.hasExisting) ...<Widget>[
+        // 文件内互相重复、库里还没有时，没有「库里的那条」可覆盖 —— 必须说明，
+        // 否则用户会以为「全部覆盖」能覆盖到一个库里并不存在的题。
+        if (d.inFile) ...<Widget>[
           const SizedBox(height: 2),
           const Padding(
             padding: EdgeInsets.only(left: 18),
             child: Text(
-              '与文件里前面的题重复（库里还没有这道题）',
+              '与文件里前面的题重复（库里还没有这道题，选「覆盖」也不会改变什么）',
               style: TextStyle(
                 fontFamily: kFontFamily,
                 fontSize: 12,
@@ -818,18 +939,20 @@ class _ParseErrorCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          const Row(
+          Row(
             children: <Widget>[
-              Icon(
+              const Icon(
                 CupertinoIcons.exclamationmark_triangle_fill,
                 size: 18,
                 color: AppColors.dueSoon,
               ),
-              SizedBox(width: 8),
+              const SizedBox(width: 8),
               Expanded(
+                // 条数写实数：原来这里是个写死的占位串，用户看到
+                // 「有 条目没能解析」既不知道数量，也不知道是不是全丢。
                 child: Text(
-                  '有 ${'条目'}没能解析（这些条目不会导入）',
-                  style: TextStyle(
+                  '有 ${messages.length} 个条目没能解析（这些条目不会导入）',
+                  style: const TextStyle(
                     fontFamily: kFontFamily,
                     fontSize: 15,
                     color: AppColors.label,

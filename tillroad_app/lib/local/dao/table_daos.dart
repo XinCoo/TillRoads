@@ -16,6 +16,7 @@ import 'package:sqflite/sqflite.dart';
 import 'dao_base.dart';
 import 'local_meta_dao.dart';
 import 'pending_operations_dao.dart';
+import 'question_dao.dart';
 import 'sync_table_dao.dart';
 
 /// T1 `exam_profiles`。
@@ -298,7 +299,7 @@ class LocalDaos {
   static const MockExamsDao mockExams = MockExamsDao();
   static const ReviewCyclesDao reviewCycles = ReviewCyclesDao();
 
-  /// 全部 8 张同步表的 DAO（不含 local_meta 与 pending_operations，
+  /// 全部 8 张同步表的 DAO（不含 local_meta / pending_operations / questions，
   /// 它们不是「云端表的投影」，方法签名也不同）。
   static const List<SyncTableDao> all = <SyncTableDao>[
     examProfiles,
@@ -310,6 +311,15 @@ class LocalDaos {
     mockExams,
     reviewCycles,
   ];
+
+  /// T7 `questions`（本地题库，v3）。
+  ///
+  /// **刻意不放进 [all]**：`all` 的语义是「云端表的本地投影」——
+  /// [clearLocalCache] 与账号切换会遍历它整批清空。题目是用户自己导入的
+  /// 主数据（`local_import.dart` 只在本地生成，离线也能创建），
+  /// 跟着「清缓存」一起消失是不可接受的。清题必须走显式入口
+  /// （[QuestionDao.archive] 软删，或按 user_id 定向删）。
+  static const QuestionDao questions = QuestionDao();
 
   /// T10 写队列（不实现推送，推送在 R4）。
   static const PendingOperationsDao pending = PendingOperationsDao();

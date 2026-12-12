@@ -6,7 +6,7 @@
 // 覆盖任务书要求的四件事：
 //   1. **自己题的 upsert 成功**（且重复标记幂等，不产生第二行）；
 //   2. **公共题 403**（不能标记别人的题 —— 公共题是别人上传的，标记会污染他人内容）；
-//   3. **mastered 过滤正确**（GET /questions?mastered=true 只回已掌握，false 只回未掌握，
+//   3. **mastered 过滤正确**（GET /questions?scope=all&mastered=true 只回已掌握，false 只回未掌握，
 //      且「未标记」的题两个值都不匹配）；
 //   4. **多用户隔离**（B 的标记不影响 A 的过滤结果）。
 //
@@ -77,8 +77,9 @@ async function makeUser(c, nickname) {
 async function makeQuestion(c, { subjectId, ownerUserId, stem, answer = 'A' }) {
   const r = await c.query(
     `INSERT INTO questions
-       (source, subject_id, type, stem, options, answer, content_hash, owner_user_id)
-     VALUES ('import', $1, 'choice', $2, $3::jsonb, $4, $5, $6)
+       (source, subject_id, type, stem, options, answer, content_hash, owner_user_id,
+        is_official)
+     VALUES ('import', $1, 'choice', $2, $3::jsonb, $4, $5, $6, $6 IS NULL)
      RETURNING id`,
     [
       subjectId,
@@ -237,18 +238,18 @@ test('m25316：标记别人的私有题 -> 403；未鉴权 -> 401；mastered 非
   assert.equal(bad.data.error, 'INVALID_MASTERY');
 });
 
-test('m25316：GET /questions?mastered=true|false 过滤正确（未标记的题两边都不出现）', skipOpt, async () => {
+test('m25316：GET /questions?scope=all&mastered=true|false 过滤正确（未标记的题两边都不出现）', skipOpt, async () => {
   // A1 已掌握；A2 未掌握；A3 未标记。
   await req('PATCH', `/questions/${seed.ownA[1]}/mastery`, { mastered: false }, TOKEN_A);
 
-  const yes = await req('GET', '/questions?mastered=true&limit=200', undefined, TOKEN_A);
+  const yes = await req('GET', '/questions?scope=all&mastered=true&limit=200', undefined, TOKEN_A);
   assert.equal(yes.status, 200);
   const yesIds = yes.data.items.map((it) => it.id);
   assert.ok(yesIds.includes(seed.ownA[0]), '已掌握的题应出现在 mastered=true 结果里');
   assert.ok(!yesIds.includes(seed.ownA[1]), '未掌握的题不该出现在 mastered=true 结果里');
   assert.ok(!yesIds.includes(seed.ownA[2]), '未标记的题不该出现在 mastered=true 结果里');
 
-  const no = await req('GET', '/questions?mastered=false&limit=200', undefined, TOKEN_A);
+  const no = await req('GET', '/questions?scope=all&mastered=false&limit=200', undefined, TOKEN_A);
   assert.equal(no.status, 200);
   const noIds = no.data.items.map((it) => it.id);
   assert.ok(noIds.includes(seed.ownA[1]), '未掌握的题应出现在 mastered=false 结果里');
@@ -257,7 +258,7 @@ test('m25316：GET /questions?mastered=true|false 过滤正确（未标记的题
 });
 
 test('m25316：题库列表每项带 mastered 三态（true / false / null）', skipOpt, async () => {
-  const list = await req('GET', '/questions?limit=200', undefined, TOKEN_A);
+  const list = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_A);
   assert.equal(list.status, 200);
   const byId = new Map(list.data.items.map((it) => [it.id, it]));
   assert.equal(byId.get(seed.ownA[0]).mastered, true);
@@ -271,12 +272,12 @@ test('m25316：多用户隔离 —— B 的标记不影响 A 的过滤结果', s
   assert.equal(rb.status, 200);
 
   // A 视角：mastered=true 里不该出现 B 的题。
-  const aYes = await req('GET', '/questions?mastered=true&limit=200', undefined, TOKEN_A);
+  const aYes = await req('GET', '/questions?scope=all&mastered=true&limit=200', undefined, TOKEN_A);
   const aIds = aYes.data.items.map((it) => it.id);
   assert.ok(!aIds.includes(seed.ownB[0]), 'B 标记的题不该出现在 A 的已掌握列表里');
 
   // B 视角：B 自己的题在已掌握列表里。
-  const bYes = await req('GET', '/questions?mastered=true&limit=200', undefined, TOKEN_B);
+  const bYes = await req('GET', '/questions?scope=all&mastered=true&limit=200', undefined, TOKEN_B);
   const bIds = bYes.data.items.map((it) => it.id);
   assert.ok(bIds.includes(seed.ownB[0]), 'B 应能看到自己标记的题');
 });

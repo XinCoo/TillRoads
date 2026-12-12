@@ -242,6 +242,11 @@ CREATE TABLE IF NOT EXISTS questions (
   content_hash      text NOT NULL,  -- 归一化指纹(见 normalize_question_text)
   asset_refs       jsonb,          -- [{asset_id:uuid, role:text}]
   is_subjective     boolean NOT NULL DEFAULT false,
+  -- ★ m40118：官方题标记（migrations/0008 加的同名列，基线在这里也带上，
+  --   让全新库与「基线 + 迁移」两条路径得到同一份 schema）。
+  --   语义：true = 全站可见的官方题库；false = 用户私有题（归属见 owner_user_id，
+  --   该列由 migrations/0002 追加，基线里没有）。默认 false 与 0008 的列默认值一致。
+  is_official       boolean NOT NULL DEFAULT false,
   created_at        timestamptz NOT NULL DEFAULT now(),
   updated_at        timestamptz NOT NULL DEFAULT now(),
   version           int NOT NULL DEFAULT 1,
@@ -250,6 +255,11 @@ CREATE TABLE IF NOT EXISTS questions (
 CREATE INDEX IF NOT EXISTS idx_q_hash ON questions(content_hash);
 CREATE INDEX IF NOT EXISTS idx_q_kn   ON questions(knowledge_node_id);
 CREATE INDEX IF NOT EXISTS idx_q_sub  ON questions(subject_id);
+-- ★ m40118：官方题列表的部分索引（与 migrations/0008_question_official.sql 一致）。
+--   题库页默认列表 = `WHERE is_official AND deleted_at IS NULL ORDER BY created_at DESC`，
+--   这条索引正好覆盖；私有题走 idx_q_owner（由 migrations/0002 建），互不干扰。
+CREATE INDEX IF NOT EXISTS idx_q_official ON questions(created_at DESC)
+  WHERE is_official = true AND deleted_at IS NULL;
 
 -- ---- assets (外置资产, 仅存引用) ----
 -- storage_key 规范: tillroad://{scope}/{owner_type}/{owner_id}/{asset_type}/{uuid}.{ext}

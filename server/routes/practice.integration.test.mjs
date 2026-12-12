@@ -79,8 +79,9 @@ async function makeUser(c, nickname) {
 async function makeQuestion(c, { subjectId, ownerUserId, stem, answer }) {
   const r = await c.query(
     `INSERT INTO questions
-       (source, subject_id, type, stem, options, answer, content_hash, owner_user_id)
-     VALUES ('import', $1, 'choice', $2, $3::jsonb, $4, $5, $6)
+       (source, subject_id, type, stem, options, answer, content_hash, owner_user_id,
+        is_official)
+     VALUES ('import', $1, 'choice', $2, $3::jsonb, $4, $5, $6, $6 IS NULL)
      RETURNING id`,
     [
       subjectId,

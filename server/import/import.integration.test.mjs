@@ -991,8 +991,8 @@ test('m31124 批次：导两次得到两个批次，删第一批不影响第二�
     ['created_at', 'filename', 'id', 'question_count'],
   );
 
-  // ── GET /questions?batch_id=...：只返回该批的题 ─────────────
-  const filtered = await req('GET', `/questions?batch_id=${first.data.batch_id}&limit=50`);
+  // ── GET /questions?scope=all&batch_id=...：只返回该批的题 ─────────────
+  const filtered = await req('GET', `/questions?scope=all&batch_id=${first.data.batch_id}&limit=50`);
   assert.equal(filtered.status, 200, JSON.stringify(filtered.data));
   assert.equal(filtered.data.items.length, 3);
   for (const item of filtered.data.items) {
@@ -1000,7 +1000,7 @@ test('m31124 批次：导两次得到两个批次，删第一批不影响第二�
   }
 
   // 「全部批次」不带 filter 时，两批题都在。
-  const all = await req('GET', '/questions?limit=100');
+  const all = await req('GET', '/questions?scope=all&limit=100');
   assert.equal(all.status, 200);
   const batchStems = all.data.items.filter((q) => String(q.stem).startsWith('第一批') || String(q.stem).startsWith('第二批'));
   assert.equal(batchStems.length, 5);

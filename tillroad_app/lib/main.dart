@@ -11,7 +11,12 @@ import 'config/app_info.dart';
 import 'config/local_config.dart';
 import 'local/first_fill.dart' show ensureInitialData;
 import 'local/local_db.dart' show LocalDb;
-import 'local/local.dart' show checkLocalStatusConsistency, kLocalDataRevision, PushScheduler;
+import 'local/local.dart'
+    show
+        checkLocalStatusConsistency,
+        kLocalDataRevision,
+        migratePrivateQuestions,
+        PushScheduler;
 import 'logging/app_logger.dart';
 import 'logging/nav_observer.dart';
 import 'pages/api_token_page.dart';
@@ -61,6 +66,10 @@ Future<void> main() async {
     unawaited(
       ensureInitialData()
           .then((_) async {
+        // 任务 F：升级用户把旧版本留在云端的私有题拉进本地（只拉一次；本地
+        // 已有私有题时内部会跳过）。必须放在首填之后 —— 首填会写入官方题，
+        // 而迁移靠「本地没有私有题」判断要不要跑，顺序反了就永远不会执行。
+        await migratePrivateQuestions();
         PushScheduler.pushOnStartup();
         await checkLocalStatusConsistency();
       })

@@ -81,8 +81,9 @@ async function makeUser(c, nickname) {
 async function makeQuestion(c, { subjectId, ownerUserId, stem, answer = 'A' }) {
   const r = await c.query(
     `INSERT INTO questions
-       (source, subject_id, type, stem, options, answer, content_hash, owner_user_id)
-     VALUES ('import', $1, 'choice', $2, $3::jsonb, $4, $5, $6)
+       (source, subject_id, type, stem, options, answer, content_hash, owner_user_id,
+        is_official)
+     VALUES ('import', $1, 'choice', $2, $3::jsonb, $4, $5, $6, $6 IS NULL)
      RETURNING id`,
     [
       subjectId,
@@ -213,7 +214,7 @@ test('m26090：软删自己的题 -> 列表不再出现、已删除列表能看�
   assert.equal(del.data.deleted, true);
   assert.equal(del.data.id, id);
 
-  const listed = await req('GET', '/questions?limit=200', undefined, TOKEN_A);
+  const listed = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_A);
   assert.equal(listed.status, 200);
   assert.ok(!listed.data.items.some((q) => q.id === id), '软删的题不应出现在题库列表');
 
@@ -231,7 +232,7 @@ test('m26090：软删自己的题 -> 列表不再出现、已删除列表能看�
   assert.equal(restored.status, 200, JSON.stringify(restored.data));
   assert.equal(restored.data.deleted, false);
 
-  const listedAgain = await req('GET', '/questions?limit=200', undefined, TOKEN_A);
+  const listedAgain = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_A);
   assert.ok(
     listedAgain.data.items.some((q) => q.id === id),
     '恢复后题应重新出现在题库列表',
@@ -259,7 +260,7 @@ test('m26090：批量软删 + 批量恢复；公共题被静默跳过并计入 s
   assert.equal(del.data.deleted, 2, '公共题不该被删');
   assert.equal(del.data.skipped, 1);
 
-  const listed = await req('GET', '/questions?limit=200', undefined, TOKEN_A);
+  const listed = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_A);
   assert.ok(!listed.data.items.some((q) => q.id === ids[0]));
   assert.ok(!listed.data.items.some((q) => q.id === ids[1]));
   assert.ok(listed.data.items.some((q) => q.id === seed.publicId), '公共题应仍在列表里');
@@ -269,7 +270,7 @@ test('m26090：批量软删 + 批量恢复；公共题被静默跳过并计入 s
   assert.equal(restore.data.restored, 2);
   assert.equal(restore.data.skipped, 0);
 
-  const listedAgain = await req('GET', '/questions?limit=200', undefined, TOKEN_A);
+  const listedAgain = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_A);
   assert.ok(listedAgain.data.items.some((q) => q.id === ids[0]));
   assert.ok(listedAgain.data.items.some((q) => q.id === ids[1]));
 
@@ -283,7 +284,7 @@ test('m26090：隐藏公共题 -> 题库列表与练习抽题都排除它；取�
   assert.equal(hide.status, 200, JSON.stringify(hide.data));
   assert.equal(hide.data.hidden, true);
 
-  const listed = await req('GET', '/questions?limit=200', undefined, TOKEN_A);
+  const listed = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_A);
   assert.ok(
     !listed.data.items.some((q) => q.id === seed.publicId),
     '被隐藏的题不应出现在 A 的题库列表',
@@ -297,7 +298,7 @@ test('m26090：隐藏公共题 -> 题库列表与练习抽题都排除它；取�
   );
 
   // ★ 多用户隔离：B 看不到 A 的隐藏记录，公共题对 B 照常可见。
-  const listedB = await req('GET', '/questions?limit=200', undefined, TOKEN_B);
+  const listedB = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_B);
   assert.ok(
     listedB.data.items.some((q) => q.id === seed.publicId),
     'A 的隐藏不应该影响 B 看到公共题',
@@ -306,7 +307,7 @@ test('m26090：隐藏公共题 -> 题库列表与练习抽题都排除它；取�
   const unhide = await req('PATCH', `/questions/${seed.publicId}/hide`, { hidden: false }, TOKEN_A);
   assert.equal(unhide.status, 200, JSON.stringify(unhide.data));
 
-  const listedAgain = await req('GET', '/questions?limit=200', undefined, TOKEN_A);
+  const listedAgain = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_A);
   assert.ok(
     listedAgain.data.items.some((q) => q.id === seed.publicId),
     '取消隐藏后题应重新出现',
@@ -330,7 +331,7 @@ test('m37208：批量隐藏 → 一次写多条；不可见的题计入 skipped�
   assert.equal(hide.data.skipped, 1, 'B 的私有题对 A 不可见，应计入 skipped');
   assert.equal(hide.data.hidden, true);
 
-  const listed = await req('GET', '/questions?limit=200', undefined, TOKEN_A);
+  const listed = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_A);
   assert.ok(!listed.data.items.some((q) => q.id === ids[0]), 'A 自己的题应被排除');
   assert.ok(!listed.data.items.some((q) => q.id === seed.publicId), '公共题应被排除');
 
@@ -348,7 +349,7 @@ test('m37208：批量隐藏 → 一次写多条；不可见的题计入 skipped�
   assert.equal(again.data.skipped, 0);
 
   // 多用户隔离：A 的隐藏不影响 B 看到公共题。
-  const listedB = await req('GET', '/questions?limit=200', undefined, TOKEN_B);
+  const listedB = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_B);
   assert.ok(listedB.data.items.some((q) => q.id === seed.publicId));
 
   // 批量取消隐藏：`DELETE ... RETURNING` 行数就是 updated。
@@ -363,7 +364,7 @@ test('m37208：批量隐藏 → 一次写多条；不可见的题计入 skipped�
   );
   assert.equal(rowsAfter.rowCount, 0, '取消隐藏后不应剩任何记录');
 
-  const listedAgain = await req('GET', '/questions?limit=200', undefined, TOKEN_A);
+  const listedAgain = await req('GET', '/questions?scope=all&limit=200', undefined, TOKEN_A);
   assert.ok(listedAgain.data.items.some((q) => q.id === seed.publicId));
 
   // 入参校验。

@@ -8,7 +8,7 @@
 //
 // 关键设计（与 docs/local-first-design.md §3.1 一致）：
 //   · **父→子**顺序拉取：exam_profiles → subjects → knowledge_nodes →
-//     defect_tickets → actions → verifications → mock_exams → review_cycles。
+//     defect_tickets → actions → verifications → mock_exams → review_cycles → questions。
 //     先父后子是为了让「考点标题」在写入脏单时已经就位（否则前端会先显示
 //     「考点 <uuid8>」占位再跳变）。
 //   · 分页终止**只能**靠 `items.length < limit`：`defect-tickets` 响应没有
@@ -32,10 +32,12 @@ import '../config/api_config.dart';
 import '../logging/app_logger.dart';
 import 'dao/dao_base.dart';
 import 'dao/local_meta_dao.dart';
+import 'dao/question_dao.dart';
 import 'dao/sync_table_dao.dart';
 import 'dao/table_daos.dart';
 import 'local_db.dart';
 import 'local_schema.dart';
+import 'question_hash.dart';
 import 'sha256.dart';
 import '../mock/defects_mock.dart' show DefectTicket, DefectAction, VerifyResult;
 
@@ -221,6 +223,23 @@ abstract final class LocalCache {
   static Future<int> writeReviewCycles(List<Map<String, Object?>> rows) =>
       _rewrite(LocalDaos.reviewCycles, rows.map(reviewCycleRow).toList());
 
+  /// T7 `questions`（主键 local_id）：用 DAO 的幂等 upsert 逐题写入。
+  ///
+  /// 与其余表不同，这里**不能**用 [_rewrite] 的「删一致行 + 批量插入」——
+  /// 用户本地未同步的题（sync_state != synced）必须原样保留，
+  /// 云端官方题与私有题的冲突也要按归属区分对待。
+  static Future<int> writeQuestions(List<Map<String, Object?>> rows) async {
+    final Database db = await LocalDb.instance.database;
+    final QuestionDao dao = const QuestionDao();
+    int written = 0;
+    for (final Map<String, Object?> json in rows) {
+      final LocalQuestion? question = questionFromCloud(json);
+      if (question == null) continue;
+      written += await dao.upsertCloudQuestion(db, question);
+    }
+    return written;
+  }
+
   /// 单表单事务「删一致行 + 批量插入」。
   static Future<int> _rewrite(SyncTableDao dao, List<Map<String, Object?>> rows) async {
     if (rows.isEmpty) {
@@ -399,7 +418,7 @@ abstract final class LocalCache {
 ///
 /// 返回 true = 本次真的拉取并写入了数据；false = 跳过（已在填充中 / 无 token /
 /// 指纹一致无需填充）或失败（见日志与 `local_meta.sync.first_fill.*`）。
-Future<bool> ensureInitialData() async {
+Future<bool> ensureInitialData({ApiClient? client}) async {
   final String token = (kApiToken ?? '').trim();
   if (token.isEmpty) {
     AppLogger.instance.warn('FILL', '没有 token，跳过首次填充');
@@ -428,7 +447,7 @@ Future<bool> ensureInitialData() async {
   }
   _running = true;
 
-  final ApiClient client = ApiClient();
+  final ApiClient client = client ?? ApiClient();
   final Stopwatch watch = Stopwatch()..start();
   try {
     AppLogger.instance.info('FILL', '首次填充开始（指纹 $fingerprint）');
@@ -481,6 +500,15 @@ Future<bool> ensureInitialData() async {
         await _pullAll(client, '/review-cycles', baseQuery: <String, String>{'user_id': kDemoUserId});
     final int nCycles = await LocalCache.writeReviewCycles(cycles);
 
+    // ⑨ 题库（官方题 + 用户本人的云端的私有题）。
+    // scope=all 让服务端同时返回官方题与 authUserId 自己上传的题；
+    // 分页规则与其它表一致。失败由最外层 catch 统一标记 fill 未完成。
+    final List<Map<String, Object?>> questions = await _pullAll(
+      client,
+      '/questions',
+      baseQuery: <String, String>{'scope': 'all'},
+    );
+    final int nQuestions = await LocalCache.writeQuestions(questions);
     // 水位与指纹
     await LocalDaos.meta.setAll(db, <String, String>{
       MetaKey.tokenFingerprint: fingerprint,
@@ -496,16 +524,16 @@ Future<bool> ensureInitialData() async {
       _countKey('verifications'): '$nVerifications',
       _countKey('mock_exams'): '$nMocks',
       _countKey('review_cycles'): '$nCycles',
+      _countKey('questions'): '$nQuestions',
     });
 
     kLocalDataRevision.value++;
     AppLogger.instance.info(
       'FILL',
       '首次填充完成：档案 $nProfiles / 科目 $nSubjects / 考点 $nNodes / 缺陷单 $nTickets / '
-          '动作 $nActions / 验证 $nVerifications / 模考 $nMocks / 复盘 $nCycles，'
+          '动作 $nActions / 验证 $nVerifications / 模考 $nMocks / 复盘 $nCycles / 题目 $nQuestions，'
           '耗时 ${watch.elapsedMilliseconds}ms',
     );
-    return true;
   } catch (e, stack) {
     await LocalDaos.meta.setAll(db, <String, String>{
       _kCompletedKey: '0',

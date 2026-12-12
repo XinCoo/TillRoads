@@ -75,6 +75,76 @@ export 'local_queries.dart'
         localHasAnyData;
 export 'sha256.dart' show Sha256;
 
+// ── v3/v4：本地题库 / 导入 / 练习 / 模考（任务书 A1–D1） ─────────────────────
+// 页面层只 import 这一个 barrel，因此这些符号必须在这里出口，
+// 否则页面会退化成 `import '.../local/local_import.dart'` 这种实现细节路径。
+
+export 'dao/question_dao.dart'
+    show LocalQuestion, LocalQuestionOption, LocalQuestionSource, QuestionDao;
+export 'question_hash.dart'
+    show
+        kFullwidthPunctMap,
+        normalizePunctForHash,
+        normalizeQuestionText,
+        questionContentHash,
+        stableOptionsForHash;
+export 'local_import.dart'
+    show
+        ImportLocalDuplicate,
+        ImportLocalPhase,
+        ImportLocalPreview,
+        ImportLocalProgress,
+        ImportLocalResult,
+        ImportLocalSubjectCount,
+        ImportLocalSubjectMatch,
+        importQuestionsLocally,
+        kImportDuplicateOverwrite,
+        kImportDuplicateSkip,
+        kImportFallbackProfileLabel,
+        kImportFallbackSubjectName,
+        kImportMaxDuplicateDetails,
+        kImportProgressStride,
+        kImportSubjectModeFromFile,
+        kImportSubjectModeUniform,
+        localImportSubjectMatch,
+        previewImportLocally;
+export 'local_practice.dart'
+    show
+        LocalPracticePick,
+        LocalPracticeQuestion,
+        LocalPracticeSubmit,
+        loadPracticeSubjects,
+        localHasAnyQuestion,
+        localPracticeNow,
+        localQuestionCount,
+        pickPracticeQuestions,
+        submitPracticeLocally;
+export 'local_mock.dart'
+    show
+        InsufficientQuestionsException,
+        LocalDbUnavailableException,
+        LocalMockExam,
+        LocalMockExamException,
+        LocalMockQuestion,
+        LocalMockStatus,
+        buildLocalMockReport,
+        createLocalMockExam,
+        getLocalMockExam,
+        kMockUngrouped,
+        listLocalMockExams,
+        listLocalMockExamsAsApi,
+        listLocalMockQuestions,
+        loadLocalMockReport,
+        mockTypeLabel,
+        readLocalMockReportJson,
+        saveLocalMockAnswer,
+        submitLocalMockExam;
+export 'private_question_migration.dart'
+    show
+        PrivateQuestionMigrationResult,
+        kPrivateMigrateMaxDetails,
+        kPrivateQuestionMigratedKey,
+        migratePrivateQuestions;
 export 'local_state_machine.dart'
     show
         LocalActionState,

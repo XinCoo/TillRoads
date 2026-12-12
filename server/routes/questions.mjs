@@ -2,7 +2,7 @@
 // 题路 TillRoad · m17431：题库列表读取端点（纯读）
 //
 // 端点：
-//   GET    /questions?subject_id=&knowledge_node_id=&q=&mastered=&limit=&offset=   题库列表
+//   GET    /questions?scope=&subject_id=&knowledge_node_id=&q=&mastered=&limit=&offset=   题库列表
 //   GET    /questions/:id                单题详情（编辑页回填用）
 //   POST   /questions                    手动建题（m23700 FE-02）
 //   PATCH  /questions/:id                编辑（base_version 必填，m23700）
@@ -18,9 +18,16 @@
 // 导入自己的题目后也无处查看。本端点补上读取侧。
 //
 // ★ m17431 的可见性口径：
-//   可见集合 = 公共题（owner_user_id IS NULL）+ 当前 token 用户自己的题。
 //   别人的私有题一律不可见。归属只认 token 映射出来的 userId（ctx.authUserId），
 //   不信任请求体 / query 里的 user_id。
+//
+// ★ m40118 的 scope 口径（题库页顶部的「官方题 / 我的题 / 全部」切换）：
+//   scope=official（默认） → 只有官方题（is_official = true），对所有人一致；
+//   scope=mine             → 只有我的私有题（owner 是我 且 is_official = false）；
+//   scope=all              → 官方题 + 我的私有题，别人的私有题一条不出。
+//   **非法 scope 一律回落成 official，绝不返回 400** —— 与 `type` / `mastery`
+//   的脏值处理保持一致：一个脏查询参数不该把整页打成错误页，而「打宽成全部」
+//   更糟（会把用户没要的私有题混进来）。回落 official 是这里唯一安全的默认。
 //
 // 列表不含 answer / analysis：题库列表只是「看看有哪些题」，
 // 答案与解析在真正做这题时才需要（避免在列表页泄露答案）。
@@ -63,6 +70,13 @@ async function listQuestions(ctx) {
   //   其余（含旧参数 mastered 的 true/false）一律不传 —— 旧参数由下方的
   //   mastered 布尔值单独兼容，路由层不做两者互转。
   const mastery = parseMasteryFilter(ctx.searchParams.get('mastery'));
+  // ★ m40118：题库 scope。默认 official（只列官方题），非法值也回落 official。
+  const scope = parseScopeFilter(ctx.searchParams.get('scope'));
+  // 把 scope 翻成仓储层的两个入参：
+  //   official → 不要 owner 参数（官方题与用户无关），where 只有 `is_official = true`；
+  //   mine     → ownerMode='owned'，仓储层拼 `owner_user_id = $n AND is_official = false`；
+  //   all      → ownerMode='all'，仓储层拼 `(is_official = true OR owner_user_id = $n)`。
+  const ownerMode = scope === 'official' ? 'official' : scope === 'mine' ? 'owned' : 'all';
 
   // limit/offset 复用 pagination（字符串→数字），非法值由仓储层 pageParams 兜底。
   const page = pagination(ctx.searchParams);
@@ -79,6 +93,7 @@ async function listQuestions(ctx) {
     masteryState: mastery,
     types,
     batchId,
+    ownerMode,
   });
 
   // m25316：题库列表带掌握度。批量查一次本批题的掌握度 Map（题库页要挂徽标）。
@@ -102,6 +117,10 @@ async function listQuestions(ctx) {
     difficulty: r.difficulty ?? null,
     tags: r.tags ?? null,
     is_subjective: r.is_subjective ?? false,
+    // ★ m40118：官方题标记。题库页靠它决定是否给这道题打「官方」徽标，
+    //   scope=mine / all 时同一列表里两种来源的题混在一起，只能逐题看这个字段。
+    //   老数据（迁移回填前的行、fake 里没写该键的 seed）一律按 false 兜底。
+    is_official: r.is_official === true,
     content_hash: r.content_hash,
     // 归属：null = 公共题。前端可以用它给「我导入的题」加个小标记。
     owner_user_id: r.owner_user_id ?? null,
@@ -153,6 +172,26 @@ function parseMasteryFilter(raw) {
   const value = raw.trim();
   if (value === 'mastered' || value === 'unmastered' || value === 'unmarked') return value;
   return undefined;
+}
+
+/**
+ * ★ m40118：解析题库 scope `scope=official|mine|all`。
+ *
+ * **不返回 undefined**：非法值 / 没传 / 纯空白一律回落 `'official'`。
+ * 这是与 [parseMasteryFilter] 有意的差别 —— 掌握度筛选「不筛」是中性行为，
+ * 而 scope 不存在中性态（少了它就得在「全库」和「官方」之间选），
+ * 而「全库」会把用户没要的私有题混进来（越权观感 + 列表噪音）。
+ * 所以这里 fail-closed 到 official，且**绝不抛 400**：
+ * 脏参数退化成「看到官方题库」而不是「看到错误页」，也是这个端点最安全的默认。
+ *
+ * @param {string|null} raw
+ * @returns {'official'|'mine'|'all'}
+ */
+function parseScopeFilter(raw) {
+  if (!raw || typeof raw !== 'string') return 'official';
+  const value = raw.trim();
+  if (value === 'mine' || value === 'all') return value;
+  return 'official';
 }
 
 /**
@@ -388,6 +427,9 @@ function questionPayload(r) {
     difficulty: r.difficulty ?? null,
     tags: r.tags ?? null,
     is_subjective: r.is_subjective ?? false,
+    // ★ m40118：官方题标记。建题/详情响应也回显，前端编辑页据此禁用
+    //   「官方题」的归属/删除操作（官方题不属于任何个人用户）。
+    is_official: r.is_official === true,
     content_hash: r.content_hash,
     owner_user_id: r.owner_user_id ?? null,
     created_at: r.created_at,

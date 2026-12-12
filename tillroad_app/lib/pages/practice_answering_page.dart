@@ -11,10 +11,21 @@
 //    true（对）/ false（错）/ null（未判定）。
 //    跳过未作答的题、以及还没自评的公共题，都记 null，
 //    服务端把它们计入 total 但不计 correct/wrong（unjudged）。
+//
+// ── 本地轮次（任务 D1）────────────────────────────────────────────────────
+// 题目已改为从本机 SQLite 抽，所以「要不要上传云端会话」变成一个需要判断的事：
+//   · 整轮每道题都有云端 uuid（`serverId`）→ 照旧 `POST /practice-sessions`，
+//     云端是账本，历史页能回看；
+//   · 只要有一道「只在本机」的题 → **整轮不上传**。云端
+//     `practice_answers.question_id` 是外键，缺一道就整次会话都提交不了；
+//     而部分上传会落一条题数对不上的半截记录，比不建更糟。此时用
+//     `submitPracticeLocally` 在本地汇总，直接把结果交给结果页。
 import 'package:flutter/cupertino.dart';
 
 import '../api/api_client.dart';
 import '../api/practice_api.dart';
+import '../local/local.dart'
+    show LocalPracticeSubmit, submitPracticeLocally;
 import '../theme/app_theme.dart';
 import '../widgets/form_field.dart';
 import 'practice_result_page.dart';
@@ -28,6 +39,7 @@ class PracticeAnsweringPage extends StatefulWidget {
     this.knowledgeNodeId,
     this.examProfileId,
     this.subjectName,
+    this.localOnlyQuestionIds = const <String>{},
   });
 
   final List<PracticeQuestion> questions;
@@ -36,6 +48,14 @@ class PracticeAnsweringPage extends StatefulWidget {
   final String? knowledgeNodeId;
   final String? examProfileId;
   final String? subjectName;
+
+  /// 「只在本机、云端没有」的题 id（来自 `pickPracticeQuestions` 的
+  /// `isLocalOnly`）。
+  ///
+  /// 为什么由配置页传进来而不是在这里自己查：这个信息在抽题那一刻是确定的，
+  /// 重建一遍要再查库、而且抽题是随机的，重查未必对得上同一批题。
+  /// 空集合 = 整轮都是云端题（也是「从云端抽题」那条老路径的默认值）。
+  final Set<String> localOnlyQuestionIds;
 
   @override
   State<PracticeAnsweringPage> createState() => _PracticeAnsweringPageState();
@@ -130,6 +150,12 @@ class _AnswerState {
 class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
   final PracticeApi _api = PracticeApi();
   late final List<_AnswerState> _states;
+
+  /// 本轮是否「整轮可上传」。
+  ///
+  /// 判据只看抽题时给的名单，不猜 id 形状：本地题的 id 是 `serverId ?? localId`，
+  /// 云端题的 id 恰好是 uuid —— 靠字符串猜「像不像 uuid」在地题库换 id 规则后会静默失效。
+  bool get _canUploadToCloud => widget.localOnlyQuestionIds.isEmpty;
   int _index = 0;
   bool _submitting = false;
   String? _bannerError;
@@ -224,7 +250,23 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
       );
     }).toList(growable: false);
 
+    final List<PracticeLocalAnswer> localStates = _states
+        .map(
+          (_AnswerState s) => PracticeLocalAnswer(
+            questionId: s.question.id,
+            userAnswer: s.userAnswerText,
+            correctAnswer: s.question.answer,
+            isCorrect: s.isCorrect,
+            hasAnswer: s.question.hasAnswer,
+          ),
+        )
+        .toList(growable: false);
+
     try {
+      if (!_canUploadToCloud) {
+        await _submitLocallyOnly(localStates);
+        return;
+      }
       final PracticeSubmitResult result = await _api.submitSession(
         answers: answers,
         subjectId: widget.subjectId,
@@ -238,23 +280,14 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
           PracticeResultPage(
             sessionId: result.sessionId,
             questions: widget.questions,
-            states: _states
-                .map(
-                  (_AnswerState s) => PracticeLocalAnswer(
-                    questionId: s.question.id,
-                    userAnswer: s.userAnswerText,
-                    correctAnswer: s.question.answer,
-                    isCorrect: s.isCorrect,
-                    hasAnswer: s.question.hasAnswer,
-                  ),
-                )
-                .toList(growable: false),
+            states: localStates,
             submitResult: result,
             source: widget.source,
             subjectId: widget.subjectId,
             knowledgeNodeId: widget.knowledgeNodeId,
             examProfileId: widget.examProfileId,
             subjectName: widget.subjectName,
+            localOnlyQuestionIds: widget.localOnlyQuestionIds,
           ),
         ),
       );
@@ -267,6 +300,53 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
             : e.message;
       });
     }
+  }
+
+  /// 本地轮次：不上传云端，只在本地汇总后直接进结果页。
+  ///
+  /// 为什么不在这里「尽力上传能上传的那部分」：一次会话要么整体存在、
+  /// 要么整体不存在。半个会话会让历史页显示一条题数对不上的记录，
+  /// 用户回头复盘时看到的是错的账 —— 比不上传更糟。
+  ///
+  /// 为什么不在跳转前弹「本轮练习已保存在本地」：那要在写操作中间插一个
+  /// 需要用户点「知道了」的弹窗，纯粹挡路。这句话交给结果页顶部的说明条
+  /// 说 —— 用户到那儿本来就要看成绩，顺带就看到归属了。
+  Future<void> _submitLocallyOnly(List<PracticeLocalAnswer> localStates) async {
+    final LocalPracticeSubmit local;
+    try {
+      local = await submitPracticeLocally(answers: localStates);
+    } catch (e) {
+      // 本地汇总本身不联网、也不抛 ApiException，但它是 Future（以后改成落库
+      // 就会真的失败）。单独兜住，别让用户卡在「提交中」的转圈上。
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _bannerError = '练习结果没能生成：$e';
+      });
+      return;
+    }
+    if (!mounted) return;
+    await Navigator.of(context).pushReplacement<void, void>(
+      appRoute<void>(
+        context,
+        PracticeResultPage(
+          // 本地轮次没有云端会话 id：交给 `LocalPracticeSubmit` 生成
+          // `local-<uuid>`，历史页据此能看出「这条不是云端记录」。
+          sessionId: local.toSubmitResult().sessionId,
+          questions: widget.questions,
+          states: localStates,
+          // 只给 localSubmit、不给 submitResult：结果页据此知道「这条成绩
+          // 是本地算的」，提示文案与可用的写操作都不一样。
+          localSubmit: local,
+          source: widget.source,
+          subjectId: widget.subjectId,
+          knowledgeNodeId: widget.knowledgeNodeId,
+          examProfileId: widget.examProfileId,
+          subjectName: widget.subjectName,
+          localOnlyQuestionIds: widget.localOnlyQuestionIds,
+        ),
+      ),
+    );
   }
 
   Future<bool?> _confirmPendingSelf(int count) {
@@ -324,6 +404,7 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
                 children: <Widget>[
                   if (_bannerError != null)
                     FormErrorBanner(message: _bannerError!),
+                  if (!_canUploadToCloud) _buildLocalOnlyHint(),
                   _buildStem(q),
                   const SizedBox(height: 16),
                   ..._buildOptions(s),
@@ -379,6 +460,29 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// 本地轮次在作答页顶部先说一句，免得用户提交后才发现「没存到云端」。
+  Widget _buildLocalOnlyHint() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppColors.accent.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(AppRadii.card),
+        ),
+        child: const Text(
+          '本轮有只在本机的题，提交后成绩只在本地计算，不会上传云端。',
+          style: TextStyle(
+            fontFamily: kFontFamily,
+            fontSize: 12,
+            height: 1.4,
+            color: AppColors.secondaryLabel,
+          ),
+        ),
       ),
     );
   }

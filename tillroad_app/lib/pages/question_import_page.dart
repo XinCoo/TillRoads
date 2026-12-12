@@ -1,13 +1,21 @@
-// 题目导入页（m17431）。
+// 题目导入页（m17431；本地优先改造：m42513 任务 C）。
 //
 // ── 流程 ────────────────────────────────────────────────────────────────
-// 选文件 → 选科目（必填，决定题归到哪一科）→ 选考点（可选）→ 上传 → 看结果
+// 选文件 → 选科目（from_file 模式下可选，只当兜底）→ 选考点（可选）→ 预检 →
+// 本地解析并写库 → 看结果
 //
-// ── 为什么用 base64 + JSON 而不是 multipart ─────────────────────────────
-// 后端 BE-02 的导入端点 `POST /questions/import` 收的就是
-// `{filename, mime, content_base64, subject_id, knowledge_node_id}`。
-// 前端不引入 dio/multipart 那套，就按后端已有的形状来。
-// 代价是大文件 base64 会膨胀 ~33%，且编码要几秒 —— 所以有进度提示。
+// ── 为什么不再 base64 上传 ──────────────────────────────────────────────
+// 改造前：前端把文件读成 base64 → `POST /questions/import`。题只进了云端库，
+// 本地 `questions` 表还是空的；而题库页读的是本地库，于是「导入成功但题库页
+// 看不到题」。这是本地优先改造要把这条链路换掉的原因。
+// 现在：文件原始字节直接交给 `importQuestionsLocally`（lib/local/local_import.dart），
+// 解压 / 解码 / 切题归一化 / content_hash 判重 / 单事务写入全在本机完成。
+// 顺带省掉两笔开销：base64 会让体积膨胀约三成，以及那几百毫秒到几秒的编码时间。
+//
+// ── .tillroad 的解压放在哪 ──────────────────────────────────────────────
+// 在 `local_import.dart` 的 `_parseBytes` 里（`dart:io` 的 `gzip.decode`）。
+// 页面**不要**自己再 gunzip 一遍：两处解压会让「预检说新增 3 道、导入却说
+// 解析失败」这种不一致成为可能，而预检与导入必须看同一份字节。
 //
 // ── file_picker 13 的 API 形状（与 8.x 不同，别照老写法抄）──────────────
 //   · 入口是静态方法 `FilePicker.pickFiles(...)`，**没有** `.platform`；
@@ -15,40 +23,30 @@
 //   · `PlatformFile` 没有 `size` 字段，用 `await file.length()` 拿字节数；
 //   · 读内容用 `await file.readAsBytes()`（不需要 dart:io 的 File）。
 //
-// ── 前端先做的校验（与后端一致，但更早）────────────────────────────────
-// 后端限制：单文件 ≤10MB。前端选完文件就先拦一次，
-// 省得用户等上传完才看到 413。
-//
-// ── 错误码 → 人话 ───────────────────────────────────────────────────────
-// 后端导入会返回这些错误码，页面上要给出「下一步怎么办」，而不是干巴巴
-// 抛一个 code：413 文件太大（拆分）、422 扫描版 PDF / 图片（换文字版）、
-// 415 不支持的格式（列出支持的）、400 切不出题（检查题号格式）。
+// ── 前端先做的校验（比解析器更早）──────────────────────────────────────
+// 单文件上限 10MB：本地导入不联网，但 10MB JSON 解成对象树后占的内存远不止
+// 10MB，先在选文件时就拦住，用户不用等到解析到一半才 OOM。
 //
 // ── 判重不是错误 ────────────────────────────────────────────────────────
-// `duplicates` 表示「这道题你之前导过」，后端不重复入库。这是正常结果，
-// 要展示出来（题干让人核对），不能当成失败。
-
+// `duplicates` 表示「这道题你之前导过」（同一 content_hash）。本地导入不会
+// 重复入库，这是正常结果，要展示出来让用户核对，不能当成失败。
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart' show ApiClient, ApiException;
-import '../api/defect_api.dart';
-import '../api/question_api.dart';
 import '../config/api_config.dart';
+import '../local/local.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart' show SectionHeader;
 import 'import_preview_page.dart';
-/// 后端限制：单文件最大 10MB。
+
+/// 单文件体积上限（与云端时期同口径，用户不用改习惯）。
+///
+/// 本地导入不联网，但解析要把整份 JSON 变成对象树：10MB 的文件在内存里
+/// 轻松占几十 MB。保留这条上限，是为了让「导入页拦下来」早于「解析时 OOM」。
 const int kMaxImportBytes = 10 * 1024 * 1024;
 
-/// 导入用的请求超时（秒）。
-///
-/// 50 题在 Neon 冷启动下实测要 20s+，所以导入单独放宽到 60s，
-/// 不动全局 `kApiTimeout`（其他端点仍要快速失败）。
-const int _importTimeoutSeconds = 60;
-
-/// 「大文件」阈值：超过这个体积就提前提醒用户拆分，
-/// 免得等上传完才看到 413。
+/// 「大文件」阈值：超过这个体积就提前提醒用户拆分。
+/// 本地导入不联网，提醒的理由从「等上传」变成「解析要整份读进内存」。
 const int kLargeImportBytes = 2 * 1024 * 1024;
 
 /// 支持的文件类型（产品入口白名单）。
@@ -78,14 +76,14 @@ const String kSupportedFormatHint = '当前仅支持 JSON 和 .tillroad 格式';
 const String kSubjectModeFromFile = 'from_file';
 const String kSubjectModeUniform = 'uniform';
 
-/// 导入的三个阶段。
-///
-/// 后端 `POST /questions/import` 是**一次性同步接口**：没有 job id，
-/// 也没有进度查询端点（本轮不建 import_jobs 表），
-/// 所以进度只能在客户端分成三段呈现：
-/// [encoding] 本地读文件 + base64 编码 → [processing] 服务端解析/切题/入库 → [done]。
-enum ImportStage { encoding, processing, done }
-
+// 导入进度分四段：解析 → 查重 → 写入 → 完成。
+//
+// 后端时代这里是个两段枚举（本地编码 / 服务端处理）：`POST /questions/import`
+// 是一次性同步接口，没有 job id 也没有进度查询端点，百分比根本拿不到。
+// 现在解析、判重、写入都在本机做，`importQuestionsLocally` 的 `onProgress`
+// 会按 `ImportLocalPhase` 回调，页面直接吃这个回调画进度条。
+// 文案与计数留在 `ImportLocalProgress.label` 里（跟阶段定义一起演进），
+// 页面不另维护一套措辞，免得改一处漏一处。
 class QuestionImportPage extends StatefulWidget {
   const QuestionImportPage({super.key});
 
@@ -94,16 +92,9 @@ class QuestionImportPage extends StatefulWidget {
 }
 
 class _QuestionImportPageState extends State<QuestionImportPage> {
-  /// m18680 A6：导入是低频、批量、吃后端 CPU 的操作，
-  /// 50 题在 Neon 冷启动下实测要 20s+，全局 15s 超时会误报「失败」——
-  /// 用户看到超时就会重试，第二次因为已入库反而显示「判重 N」，
-  /// 这正是「判重 50 但云端没有」那类误解的根源。
-  /// 这里单独给导入页一个 60s 超时的 client，不动全局 `kApiTimeout`
-  /// （其他端点的快速失败语义保持不变）。
-  final QuestionApi _api = QuestionApi(
-    client: ApiClient(timeout: const Duration(seconds: 60)),
-  );
-  final DefectApi _defectApi = DefectApi();
+  // 本地优先：这一页不再持有任何 API client。档案 / 科目 / 考点都读本地库，
+  // 导入直接写本地库。原来那个 60s 超时的 client 是给 `POST /questions/import`
+  // 用的（Neon 冷启动实测 20s+），本地导入没有网络这一段，超时概念一并去掉。
 
   /// 已选文件。
   PlatformFile? _file;
@@ -133,15 +124,16 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
 
   bool _loadingOptions = true;
   bool _uploading = false;
-  ImportResult? _result;
+  /// 本地导入结果（`null` = 还在表单态）。类型从云端 `ImportResult` 换成
+  /// `ImportLocalResult`：字段口径跟着本地实现走（added / duplicated /
+  /// overwritten / failed / subjectMatches / createdNodePaths）。
+  ImportLocalResult? _result;
   String? _error;
 
-  /// 导入的三个阶段（m23700 拍板「客户端进度 + 预检提示」）。
+  /// 当前进度帧（`null` = 已开始但还没收到第一帧：读文件字节的那一小段）。
   ///
-  /// 后端是一次性同步接口，没有进度查询端点（也不建 import_jobs 表），
-  /// 所以客户端只能把「本地编码」和「服务端处理」分成两段显示：
-  /// 读文件 + base64 编码是本地耗时，请求发出后是服务端耗时。
-  ImportStage? _stage;
+  /// 只保留最新一帧就够：进度条回答的是「此刻在哪一步」，不是历史。
+  ImportLocalProgress? _progress;
 
   @override
   void initState() {
@@ -150,9 +142,13 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
   }
 
   Future<void> _loadOptions() async {
+    // 档案读本地库，而不去打 `GET /exam-profiles`：导入写的是本地 `subjects`，
+    // 界面必须选本地科目 —— 否则「统一指定」选出来的云端科目 id 在本地表里
+    // 根本不存在，题目会挂到一个查不到的 id 上。
     try {
-      final List<Map<String, Object?>> profiles = await _defectApi
-          .fetchExamProfiles(kDemoUserId);
+      final List<Map<String, Object?>> profiles = await loadExamProfiles(
+        kDemoUserId,
+      );
       if (!mounted) return;
       setState(() {
         _profiles = profiles;
@@ -161,10 +157,30 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = '考试档案加载失败：$e';
+        // 本地库不可用时读档案本身就会抛：把原因如实说清楚。此时
+        // `kLocalDbReady == false` 还会让「开始导入」按钮禁用（见 `_buildForm`）。
+        _error = kLocalDbReady ? '考试档案加载失败：$e' : _localUnavailableMessage;
         _loadingOptions = false;
       });
     }
+  }
+
+  /// 本地库不可用时的统一提示。
+  ///
+  /// 为什么要带 [kLocalDbUnavailableReason]：「本地库不可用」这几个字没有
+  /// 排查价值 —— 磁盘满 / 文件损坏 / 迁移异常都会落到这里，具体原因才是
+  /// 开发者要的第一手信息。
+  ///
+  /// 为什么强调「不会退回云端」：这是用户最容易误解的地方。退回云端会显示
+  /// 「导入成功」，但题库页读的是本地库，用户依然一道新题都看不到，
+  /// 于是反复重导、反复「成功」，比直接报错糟糕得多。
+  String get _localUnavailableMessage {
+    final String? reason = kLocalDbUnavailableReason;
+    return '本地题库不可用，暂时无法导入题目。请重启 App 再试；'
+        '如果一直失败，请把下面的原因告诉开发者：\n'
+        '${reason ?? '本地数据库初始化失败'}\n'
+        '（题目存在本机 SQLite 里。本地库不可用时不会自动退回云端导入 —— '
+        '那样会显示「导入成功」，但题库页读的是本地库，你依然看不到题。）';
   }
 
   /// 选择要导入的文件。
@@ -197,7 +213,9 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
       // file_picker 13 没有 size 字段，要用 length() 读字节数。
       final int? size = await file.length();
 
-      // 前端先校验大小，别让用户白等一次上传。
+      // 先校验大小，别让用户等到解析到一半才 OOM：本地导入不联网，
+      // 但 10MB JSON 解成对象树后占的内存远不止 10MB（这条上限与云端时期
+      // 同口径，用户不用改习惯）。
       if (size != null && size > kMaxImportBytes) {
         setState(() {
           _error =
@@ -241,8 +259,11 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
       _knowledgeNodes = const <Map<String, Object?>>[];
     });
     try {
-      final List<Map<String, Object?>> nodes = await _defectApi
-          .fetchKnowledgeNodes(subjectId);
+      // 考点读本地表，理由同档案：云端考点 id 在本地 `knowledge_nodes` 里
+      // 不存在，「统一指定 + 指定考点」会把题挂到一个查不到的 id 上。
+      final List<Map<String, Object?>> nodes = await loadKnowledgeNodes(
+        subjectId,
+      );
       if (!mounted) return;
       setState(() => _knowledgeNodes = nodes);
     } catch (_) {
@@ -269,17 +290,14 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
     }
   }
 
-  /// 预检 → 用户决策 → 真正导入（m23700 题库导入预检）。
+  /// 读文件字节 → 预检 → 用户决策 → 真正导入。
   ///
-  /// 改造点：选好文件后**不再直接上传**，先 push `ImportPreviewPage`
-  /// 让用户看清「会新进几道、撞上几道重复、哪些条目解析不出来」，
-  /// 再由用户决定重复题是「全部跳过」还是「全部覆盖」。
+  /// 为什么先把字节读进内存再往下传：预检与导入必须看**同一份字节**
+  /// （预检说「新增 3 道」，导入就该新增 3 道）。读两遍文件在 Android 上还会
+  /// 依赖 URI 的临时权限是否仍然有效，没必要冒这个险。
   ///
-  /// 预检页 pop 回来的是决策字符串（`skip` / `overwrite`），
-  /// **null 表示用户取消**（什么都不做）。
-  ///
-  /// 真正的导入仍走 [_upload]，所以原有的三态进度（encoding → processing
-  /// → done）与 `_buildResult` 结果页一条都没动 —— 改动面最小。
+  /// 预检页 pop 回来的是决策字符串（[kImportDuplicateSkip] /
+  /// [kImportDuplicateOverwrite]），**null 表示用户取消**（什么都不做）。
   Future<void> _openPreview() async {
     final PlatformFile? file = _file;
     if (file == null) {
@@ -287,79 +305,83 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
       return;
     }
     final String? subjectId = _subjectId;
-    // uniform 模式必须有科目（否则后端没有归属可写）；from_file 模式
-    // 允许不选（文件里没写科目名时后端会记到未分类）。
+    // uniform 模式必须有科目（否则本地没有归属可写）；from_file 模式
+    // 允许不选（文件里没写科目名时归到兜底的「未分类」）。
     if (!_isFromFile && (subjectId == null || subjectId.isEmpty)) {
       setState(() => _error = '请选择题目所属的科目。');
       return;
     }
+    // 本地库不可用就别往下走：预检与导入都只能靠本地库，没有云端兜底。
+    if (!kLocalDbReady) {
+      setState(() => _error = _localUnavailableMessage);
+      return;
+    }
 
-    // 预检本身也要把文件内容发上去，所以先编码一次；编好的 base64 原样
-    // 传给后面的真正导入，避免同一份文件编码两遍（10MB 的文件要好几秒）。
     setState(() {
       _uploading = true;
       _error = null;
       _result = null;
-      _stage = ImportStage.encoding;
+      _progress = null;
     });
-    String base64;
+    List<int> bytes;
     try {
-      base64 = await _readBase64(file);
+      bytes = await file.readAsBytes();
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _error = '文件内容读取失败：$e';
         _uploading = false;
-        _stage = null;
       });
       return;
     }
     if (!mounted) return;
-    // 编码阶段结束：接下来是预检页自己的加载态，本页进度条先收起。
-    setState(() {
-      _uploading = false;
-      _stage = null;
-    });
+    // 字节已读完：接下来是预检页自己的加载态，本页进度条先收起，
+    // 免得两个加载态同时转圈，用户分不清哪个还没结束。
+    setState(() => _uploading = false);
 
     final String? decision = await Navigator.of(context).push<String>(
       appRoute<String>(
         context,
         ImportPreviewPage(
           filename: file.name,
-          contentBase64: base64,
-          mime: _mimeOf(file.name),
+          bytes: bytes,
+          fileBytes: _fileBytes,
           subjectId: subjectId,
           // from_file 模式下考点由文件里的 node 决定，不再传界面选的考点。
           knowledgeNodeId: _isFromFile ? null : _knowledgeNodeId,
           subjectMode: _subjectMode,
-          fileBytes: _fileBytes,
         ),
       ),
     );
     if (!mounted || decision == null) return;
-    // 决策带回来了（skip / overwrite）—— 交给原有的导入流程干活。
-    await _upload(duplicateAction: decision, contentBase64: base64);
+    // 决策带回来了 —— 直接写本地库（字节已在手，不再读第二遍文件）。
+    await _importLocally(duplicateAction: decision, bytes: bytes);
   }
 
-  Future<void> _upload({
-    /// 判重决策（预检页带回）：`skip` 跳过重复题（旧行为默认），
-    /// `overwrite` 用文件里的内容覆盖库里同题。
-    String duplicateAction = 'skip',
-    /// 已经编码好的文件内容。预检阶段编过一次就复用，
-    /// 为 null 时（老路径）现读现编。
-    String? contentBase64,
+  /// 真正导入：本地解析 + 本地判重 + 单事务写入本地 SQLite。**不联网**。
+  ///
+  /// [duplicateAction] 是预检页带回来的决策，映射到
+  /// [kImportDuplicateSkip] / [kImportDuplicateOverwrite]。这里刻意再比对一次
+  /// 而不是直接透传：页面只认这两个值，传进来别的东西一律按「跳过」处理
+  /// （跳过永远不会破坏库里已有数据，是安全的默认）。
+  Future<void> _importLocally({
+    String duplicateAction = kImportDuplicateSkip,
+    List<int>? bytes,
   }) async {
     final PlatformFile? file = _file;
     if (file == null) {
       setState(() => _error = '请先选择要导入的文件。');
       return;
     }
-    // from_file 模式下「文件里没写科目名」需要有兜底科目，但没选也能导
-    // （全部题都不带科目名时，后端会把它们记到未分类，用户可事后批量移动）。
-    // uniform 模式仍然强制选科目（否则后端没有归属可写）。
     final String? subjectId = _subjectId;
     if (!_isFromFile && (subjectId == null || subjectId.isEmpty)) {
       setState(() => _error = '请选择题目所属的科目。');
+      return;
+    }
+    // 双保险：模块内部也会拦（返回 error），但页面先拦一次，
+    // 用户不必等一次无效的进度闪烁才看到提示。
+    if (!kLocalDbReady) {
+      setState(() => _error = _localUnavailableMessage);
       return;
     }
 
@@ -367,127 +389,88 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
       _uploading = true;
       _error = null;
       _result = null;
-      _stage = ImportStage.encoding;
+      _progress = null;
     });
 
     try {
-      final String base64 = contentBase64 ?? await _readBase64(file);
+      final List<int> data = bytes ?? await file.readAsBytes();
       if (!mounted) return;
-      // 字节已读完、请求即将发出：后面都是服务端的时间。
-      setState(() => _stage = ImportStage.processing);
-      final ImportResult result = await _api.importQuestions(
+      final ImportLocalResult result = await importQuestionsLocally(
         filename: file.name,
-        contentBase64: base64,
-        mime: _mimeOf(file.name),
-        subjectMode: _subjectMode,
+        bytes: data,
         subjectId: subjectId,
         // from_file 模式下考点由文件里的 node 决定，不再传界面选的考点。
         knowledgeNodeId: _isFromFile ? null : _knowledgeNodeId,
-        // 预检页里选的决策：skip / overwrite。
-        duplicateAction: duplicateAction,
+        subjectMode: _subjectMode == kSubjectModeUniform
+            ? kImportSubjectModeUniform
+            : kImportSubjectModeFromFile,
+        duplicateAction: duplicateAction == kImportDuplicateOverwrite
+            ? kImportDuplicateOverwrite
+            : kImportDuplicateSkip,
+        // 四段进度（解析 / 查重 / 写入 / 完成）全靠这个回调驱动。
+        // `setState` 前先查 mounted：导入可能跨页面返回（用户中途按返回键），
+        // 这时回调仍会来，但 State 已经卸载了。
+        onProgress: (ImportLocalProgress p) {
+          if (!mounted) return;
+          setState(() => _progress = p);
+        },
       );
       if (!mounted) return;
       setState(() {
-        _result = result;
         _uploading = false;
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = _friendlyError(e);
-        _uploading = false;
-        _stage = null;
+        _progress = null;
+        if (result.error != null) {
+          // 模块把「解压失败 / JSON 语法错 / 库不可用 / 写入异常」全收敛到
+          // `error`。这时**不能**进结果页：结果页会拿全 0 的计数假装成功。
+          _error = _importErrorMessage(result.error!);
+        } else {
+          _result = result;
+        }
       });
     } catch (e) {
+      // `importQuestionsLocally` 声称永不抛异常；真抛了说明是意料之外的
+      // 情况（内存不足之类），同样不能吞掉。
       if (!mounted) return;
       setState(() {
         _error = '导入失败：$e';
         _uploading = false;
-        _stage = null;
+        _progress = null;
       });
     }
   }
 
-  /// 把后端错误码翻成「下一步怎么办」。
-  String _friendlyError(ApiException e) {
-    final int code = e.statusCode ?? 0;
-    final String body = e.body is Map
-        ? (e.body as Map).values.map((Object? v) => '$v').join(' ')
-        : '${e.body ?? ''}';
-    if (code == 413) {
-      return '文件太大（后端限制 10MB），请拆分成多份再导入。';
+  /// 把本地导入的 `error` 翻成「下一步怎么办」。
+  ///
+  /// 本地导入没有 HTTP 状态码，失败原因收敛成几类：解压 / 编码 / JSON 语法 /
+  /// 空文件 / 库不可用 / 写入异常。文案沿用后端时代最有用的那几条（用户已经
+  /// 熟悉「.tillroad 解压失败 → 重新导出」这种指引），不必重新学一套。
+  ///
+  /// 判断顺序有讲究：`JSON 顶层既不是数组…` 里也含「JSON」，所以先判具体
+  /// 形状，再落到泛化的 JSON 分支。
+  String _importErrorMessage(String raw) {
+    if (raw.contains('解压失败')) {
+      return '这个 .tillroad 文件解压失败，可能已损坏。'
+          '请重新导出一次，或直接用 JSON 文件导入。';
     }
-    if (code == 422) {
-      // ★ m36083：.tillroad 解压失败是独立错误码，必须单独提示，
-      //   否则用户拿着一个损坏的包反复重试。
-      if (body.contains('INVALID_GZIP')) {
-        return '这个 .tillroad 文件解压失败，可能已损坏。请重新导出一次，或直接用 JSON 文件导入。';
-      }
-      if (body.contains('PDF')) {
-        return '这份 PDF 是扫描件（没有文字层），请改成文字版或用 txt/md 上传。';
-      }
-      if (body.contains('IMAGE')) {
-        return '暂不支持图片导入，请把题目整理成文字后再导入。';
-      }
-      // ★ m36083：入口只剩 JSON / .tillroad，旧文案（md/txt/csv）已不适用。
-      return '文件内容解析失败。如果是 JSON，请确认它是题库提示词直接输出的格式；'
-          '如果是 .tillroad，请重新导出后再试。';
+    if (raw.contains('既不是数组') || raw.contains('没有可导入的题目')) {
+      return '没从文件里切出任何题目。请确认文件里有题目数组，'
+          '且每道题都带题干（stem / question 字段）。';
     }
-    if (code == 415) {
-      return '不支持的文件格式。$kSupportedFormatHint。';
+    if (raw.contains('UTF-8')) {
+      return '文件不是合法的 UTF-8 文本，请另存为 UTF-8 后再试。';
     }
-    if (code == 400) {
-      // ★ m38215：归属 id 在服务端不存在 / 不是合法 uuid。
-      //   在修之前，这类失败会一路闹成 500（外键 23503 被 httpError 归成 internal），
-      //   用户只看到一句「后端返回 500」，根本不知道是科目选错了。
-      if (body.contains('SUBJECT_NOT_FOUND') || body.contains('INVALID_SUBJECT_ID')) {
-        return '当前选中的科目在服务端已经不存在了（可能被删除，或来自另一台设备的本地库）。'
-            '请重新选一个科目；也可以不选科目直接导入，事后再批量移动。';
-      }
-      if (body.contains('KNOWLEDGE_NODE_NOT_FOUND') ||
-          body.contains('INVALID_KNOWLEDGE_NODE_ID')) {
-        return '当前选中的考点在服务端已经不存在了。请重新选一个考点，'
-            '或改成「按文件自动匹配」。';
-      }
-      if (body.contains('EMPTY_CONTENT')) {
-        return '没从文件里切出任何题目，请检查是否包含题号与题干。';
-      }
-      if (body.contains('BASE64') || body.contains('CONTENT')) {
-        return '文件内容读取失败，请重新选择文件。';
-      }
-      return '导入失败，请检查题号格式（例如「1.」「第1题」「1、」）。';
+    if (raw.contains('本地数据库不可用')) {
+      return _localUnavailableMessage;
     }
-    // 超时是最容易让用户误判的一种失败：服务端可能已经把题写进去了，
-    // 只是响应没在 60s 内回来。此时再让用户「重试」只会得到一堆「判重」。
-    if (code == 0 && e.message.contains('超时')) {
-      return '这次导入超时了（${_importTimeoutSeconds}s 没等到服务端回应）。\n'
-          '但服务端可能已经写入了部分或全部题目，请先到题库页确认，'
-          '确认后再决定要不要重传。';
+    if (raw.contains('写入本地失败')) {
+      return '$raw\n本地库可能空间不足或文件损坏，'
+          '请重启 App 后再试；反复失败请把这句话告诉开发者。';
     }
-    // ★ m38215：500 不再只能吐一句「后端返回 500」。
-    //   后端刻意不泄露内部信息（内部错误码 / SQLSTATE 只进日志），所以这里只能
-    //   告诉用户「下一步做什么」，而不是猜原因。
-    if (code >= 500) {
-      return '服务端处理这份文件时出错了（HTTP $code）。'
-          '这不一定是文件本身的问题 —— 如果反复失败，请把文件名与题目数量告诉开发者。';
+    if (raw.contains('JSON')) {
+      return '$raw\n如果是题库提示词生成的 JSON，'
+          '请确认它没有被聊天窗口截断（粘贴完整后再存文件）。';
     }
-    return e.message;
-  }
-
-  Future<String> _readBase64(PlatformFile file) async {
-    final List<int> bytes = await file.readAsBytes();
-    return encodeBase64(bytes);
-  }
-
-  String _mimeOf(String filename) {
-    final String lower = filename.toLowerCase();
-    // ★ m36083：入口只剩两种格式。`.json` 必须显式声明 `application/json`
-    //   —— 虽然后端有扩展名兜底，但带上正确 MIME 可以少走一段兜底分支；
-    //   `.tillroad` 用自定义 MIME，老系统不认时后端依旧靠扩展名识别。
-    if (lower.endsWith('.json')) return 'application/json';
-    if (lower.endsWith('.tillroad')) return 'application/x-tillroad';
-    // 走到这里说明扩展名已被 _isSupportedFilename 拦下（正常不会发生）。
-    return 'application/octet-stream';
+    return '导入失败：$raw';
   }
 
   @override
@@ -573,15 +556,16 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
                   color: AppColors.secondaryLabel,
                 ),
               ),
-              // 大文件预检（m23700 拍板「客户端进度 + 预检提示」）：
-              // 超过 2MB 就先提醒「建议拆分 + 会更慢」，不用等上传完才看到 413。
+              // 大文件提醒（m23700「客户端进度 + 预检提示」的延续）。
+              // 本地导入不联网，但解析要把整份 JSON 读进内存，所以「大文件」
+              // 依旧是内存风险而不是带宽风险 —— 提示语跟着改，别再说上传。
               if (_fileBytes > kLargeImportBytes) ...<Widget>[
                 const SizedBox(height: 8),
                 _ImportNotice(
                   icon: CupertinoIcons.exclamationmark_triangle,
                   color: AppColors.dueSoon,
                   text: '这个文件 ${_sizeLabel(_fileBytes)}，属于大文件。'
-                      '导入会明显变慢（base64 上传体积约多三成），'
+                      '解析与写入都在本机做，内存占用跟文件大小成正比，'
                       '建议先按题号拆成几份再导。',
                 ),
               ],
@@ -715,7 +699,8 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
                 const SectionHeader(text: '3. 选择考点'),
                 Text(
                   '考点由文件里每道题的 node 字段自动匹配；'
-                  '文件里的考点在库里不存在时，后端会自动创建（结果页会列出新建的考点）。',
+                  '文件里的考点在本地题库里不存在时，会自动逐层创建'
+                  '（结果页会列出新建的考点路径）。',
                   style: const TextStyle(
                     fontFamily: kFontFamily,
                     fontSize: 13,
@@ -727,6 +712,16 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
             ),
           ),
         ],
+        // 本地库不可用时在按钮上方就给出原因：用户点不到按钮的时候，
+        // 最想知道的是「为什么」以及「现在能做什么」，别让他去翻设置页。
+        if (!kLocalDbReady) ...<Widget>[
+          const SizedBox(height: 12),
+          _ImportNotice(
+            icon: CupertinoIcons.exclamationmark_circle,
+            color: AppColors.overdue,
+            text: _localUnavailableMessage,
+          ),
+        ],
         if (_error != null) ...<Widget>[
           const SizedBox(height: 12),
           _ErrorBanner(message: _error!),
@@ -734,8 +729,12 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
         const SizedBox(height: 20),
         CupertinoButton.filled(
           // from_file 模式下不要求选科目（只要有文件就能提交）；
-          // uniform 模式仍需要科目。
-          onPressed: (_uploading || file == null || (!_isFromFile && subjectId == null))
+          // uniform 模式仍需要科目。本地库不可用时直接禁用：点了也只会弹一句
+          // 「本地题库不可用」，不如一开始就禁用并写清原因（见上面的提示卡）。
+          onPressed: (_uploading ||
+                  file == null ||
+                  !kLocalDbReady ||
+                  (!_isFromFile && subjectId == null))
               ? null
               : _openPreview,
           child: _uploading
@@ -751,52 +750,23 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
         ),
         if (_uploading) ...<Widget>[
           const SizedBox(height: 12),
-          _ImportProgress(stage: _stage),
+          _ImportProgress(progress: _progress),
         ],
       ],
     );
   }
 
-  Widget _buildResult(ImportResult result) {
+  Widget _buildResult(ImportLocalResult result) {
     // 真正动过库才算「成功」（新增或覆盖）。
     final bool anySuccess = result.isSuccess;
-    // 但「全部被跳过」不是失败：库里本来就有这些题，用户看得懂，
-    // 不能显示成红的「失败」，要明确告诉他「没有新题入库（全部已存在）」。
-    final bool allSkipped = result.importedNew == 0 &&
-        result.importedOverwritten == 0 &&
-        result.duplicatesSkipped > 0;
-    // ★ A2②：题型识别统计。这三个值旧后端可能不返回 ——
-    // ★ A2②：题型识别统计。这三个值旧后端可能不返回 ——
-    // 缺失就整块不显示（显示 0 会让人误以为「一道都没识别出来」）。
-    final int? detected = _statInt(result, 'type_detected');
-    final int? review = _statInt(result, 'type_needs_review');
-    final int? sanitized = _statInt(result, 'sanitized');
-    final bool hasTypeStats = detected != null || review != null || sanitized != null;
-    // ★ m36083 C3：验证 JSON 里的 formula_text / difficulty / tags 没被吞掉。
-    //   这三个数为 0 不代表出错（大多数题本来就没公式、不改难度），
-    //   所以仅当两项以上非 0 时才显示，当作一个「字段都进来了」的信任信号。
-    final int? formulaCount = _statInt(result, 'formula_text_count');
-    final int? difficultyCount = _statInt(result, 'difficulty_count');
-    final int? tagsCount = _statInt(result, 'tags_count');
-    final int richFieldCount = <int?>[formulaCount, difficultyCount, tagsCount]
-        .whereType<int>()
-        .where((int n) => n > 0)
-        .length;
-    final bool hasRichFieldStats = richFieldCount >= 2;
-    // ★ m36083 D1/D2：AI 在 JSON 里自报 `needs_review: true` 的题。
-    //   与上面的 `type_needs_review` 是两个口径：后者还含「规则层识别不出题型」
-    //   的题；这里只数 AI 主动标记的题，并列出题干前30字供用户逐条回看。
-    final int? aiReview = _statInt(result, 'needs_review_count');
-    final List<String> aiReviewStems = _statStrings(result, 'needs_review_stems');
-    // 全 0 就不显示（避免给用户看一个「匹配 0 题」的空区块）。
-    final ImportSubjectMatch subjectMatch = result.subjectMatched;
-    final ImportNodeCreated nodeCreated = result.nodeCreated;
-    final bool hasSubjectMatch =
-        subjectMatch.matchedCount > 0 || subjectMatch.unmatchedCount > 0;
-    final bool hasNodeCreated = nodeCreated.createdCount > 0 || nodeCreated.createdPaths.isNotEmpty;
-    // ★ m34301：跨设备恢复结果。普通 AI JSON / 文本导入时 remapResult.isEmpty 为 true，
-    //   整块不渲染 —— 否则每次导入都会多出一行「恢复了 0 个科目」的噪声。
-    final ImportRemapResult remap = result.remapResult;
+    // 但「全部被跳过」不是失败：库里本来就有这些题，用户看得懂。
+    // 两者必须分开说 —— 全都显示成绿的「导入完成」会让人以为换了新版本，
+    // 全都显示成红的「失败」又会让人以为文件有问题。
+    final bool allSkipped = result.allSkipped;
+    final bool hasSubjectStats = result.subjectMatches.isNotEmpty;
+    final bool hasUnmatched = result.unmatchedSubjects.isNotEmpty;
+    final bool hasNodeCreated =
+        result.nodesCreated > 0 || result.createdNodePaths.isNotEmpty;
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
       children: <Widget>[
@@ -820,198 +790,79 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
             color: AppColors.label,
           ),
         ),
+        const SizedBox(height: 6),
+        // 「新增 N / 重复 M」单独成行放在标题下：这是用户最先要的两个数，
+        // 埋进计数卡里（还要和「已覆盖」「解析失败」抢注意力）就白瞎了。
+        Text(
+          '新增 ${result.added} 道 / 重复 ${result.duplicated} 道',
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontFamily: kFontFamily,
+            fontSize: 14,
+            color: AppColors.secondaryLabel,
+          ),
+        ),
         const SizedBox(height: 16),
         _CardBox(
           child: Column(
             children: <Widget>[
-              _ResultRow(label: '新增题目', value: '${result.importedNew}'),
+              _ResultRow(label: '新增题目', value: '${result.added}'),
               // 「已覆盖」即使为 0 也显示：保持行位稳定，用户不会因为
-              // 某次少一行而以为界面变了。
-              _ResultRow(
-                label: '已覆盖',
-                value: '${result.importedOverwritten}',
+              // 某次结果页少一行而以为界面变了。
+              _ResultRow(label: '已覆盖', value: '${result.overwritten}'),
+              _ResultRow(label: '已存在（跳过）', value: '${result.duplicated}'),
+              _ResultRow(label: '解析失败', value: '${result.failed}'),
+              // 全程本地的耗时是有用的信任信号：几百道题通常在一秒内，
+              // 用户看到这个数就知道「不用等网络」，不会反复点重试。
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  '耗时 ${(result.elapsedMs / 1000).toStringAsFixed(2)} 秒'
+                  '（全程在本机完成，未联网）',
+                  style: const TextStyle(
+                    fontFamily: kFontFamily,
+                    fontSize: 12,
+                    color: AppColors.tertiaryLabel,
+                  ),
+                ),
               ),
-              _ResultRow(
-                label: '已存在（跳过）',
-                value: '${result.duplicatesSkipped}',
-              ),
-              _ResultRow(label: '解析失败', value: '${result.errors.length}'),
             ],
           ),
         ),
-        if (hasTypeStats) ...<Widget>[
+        // ── 科目归属：文件里的 subject 名落到了本地哪个科目 ────────────────
+        // 与云端时代「科目匹配结果」的区别：那时是「文件里的名字 → 云端科目」，
+        // 现在是「文件里的名字 → 本地科目」，匹配不到就归兜底的「未分类」。
+        if (hasSubjectStats) ...<Widget>[
           const SizedBox(height: 16),
-          const SectionHeader(text: '识别统计'),
-          _CardBox(
-            child: Column(
-              children: <Widget>[
-                if (detected != null)
-                  _ResultRow(label: '自动识别题型', value: '$detected'),
-                if (review != null)
-                  _ResultRow(label: '待人工确认', value: '$review'),
-                if (sanitized != null)
-                  _ResultRow(label: '题干清洗', value: '$sanitized'),
-                if (review != null && review > 0)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      '有 $review 道题的题型没能可靠识别，已按默认题型入库，可在题库里逐条调整。',
-                      style: const TextStyle(
-                        fontFamily: kFontFamily,
-                        fontSize: 13,
-                        height: 1.4,
-                        color: AppColors.dueSoon,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-        // ── ★ m36083 D1/D2：AI 自报需校对的题。
-        // 放在「识别统计」之后、「科目匹配」之前：用户先看总量，再看要回看哪几道。
-        if (aiReview != null && aiReview > 0) ...<Widget>[
-          const SizedBox(height: 16),
-          const SectionHeader(text: 'AI 标记需校对'),
+          const SectionHeader(text: '科目归属'),
           _CardBox(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                _ResultRow(label: '待校对题目', value: '$aiReview'),
-                // 只列前 8 条：再多就成了一张长清单，用户该去题库页逐条看了。
-                ...aiReviewStems.take(8).map(
-                      (String stem) => Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            const Text(
-                              '· ',
-                              style: TextStyle(
-                                fontFamily: kFontFamily,
-                                fontSize: 13,
-                                color: AppColors.secondaryLabel,
-                              ),
-                            ),
-                            Expanded(
-                              child: Text(
-                                stem,
-                                style: const TextStyle(
-                                  fontFamily: kFontFamily,
-                                  fontSize: 13,
-                                  height: 1.4,
-                                  color: AppColors.secondaryLabel,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                if (aiReviewStems.length > 8)
+                for (final ImportLocalSubjectCount s in result.subjectMatches)
+                  _ResultRow(
+                    label: s.name.isEmpty
+                        ? kImportFallbackSubjectName
+                        : (s.created ? '${s.name}（本次新建）' : s.name),
+                    value: '${s.count}',
+                  ),
+                if (hasUnmatched)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
-                    child: Text(
-                      '还有 ${aiReviewStems.length - 8} 道未列出，可到题库页逐条查看。',
-                      style: const TextStyle(
-                        fontFamily: kFontFamily,
-                        fontSize: 12,
-                        color: AppColors.tertiaryLabel,
-                      ),
-                    ),
-                  ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(
-                    '这些题是 AI 自己标了「需要人工校对」的（题干或答案可能不完整）。'
-                    '题目已入库，可直接使用，但建议对照原题看一遍。',
-                    style: const TextStyle(
-                      fontFamily: kFontFamily,
-                      fontSize: 13,
-                      height: 1.4,
-                      color: AppColors.dueSoon,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-        // ── ★ m36083 C3：富字段统计（公式/难度/标签）。
-        if (hasRichFieldStats) ...<Widget>[
-          const SizedBox(height: 16),
-          const SectionHeader(text: '其他字段'),
-          _CardBox(
-            child: Column(
-              children: <Widget>[
-                if (formulaCount != null && formulaCount > 0)
-                  _ResultRow(label: '带公式', value: '$formulaCount'),
-                if (difficultyCount != null && difficultyCount > 0)
-                  _ResultRow(label: '带难度', value: '$difficultyCount'),
-                if (tagsCount != null && tagsCount > 0)
-                  _ResultRow(label: '带标签', value: '$tagsCount'),
-              ],
-            ),
-          ),
-        ],
-        // ── 科目匹配结果（new）：识别统计之后、判重列表之前。
-        if (hasSubjectMatch) ...<Widget>[
-          const SizedBox(height: 16),
-          const SectionHeader(text: '科目匹配结果'),
-          _CardBox(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                if (subjectMatch.matchedCount > 0)
-                  _ResultRow(
-                    label: '按文件科目匹配',
-                    value: '${subjectMatch.matchedCount}',
-                  ),
-                if (subjectMatch.matchedCount > 0 &&
-                    subjectMatch.matchedSubjects.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Text(
-                      '归入：${subjectMatch.matchedSubjects.map((ImportSubjectCount s) => '${s.name.isEmpty ? '未命名科目' : s.name}（${s.count} 题）').join('、')}',
-                      style: const TextStyle(
-                        fontFamily: kFontFamily,
-                        fontSize: 13,
-                        height: 1.4,
-                        color: AppColors.secondaryLabel,
-                      ),
-                    ),
-                  ),
-                if (subjectMatch.unmatchedCount > 0)
-                  _ResultRow(
-                    label: '未能匹配科目',
-                    value: '${subjectMatch.unmatchedCount}',
-                  ),
-                if (subjectMatch.unmatchedSubjects.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Text(
-                      '文件里的科目名：${subjectMatch.unmatchedSubjects.join('、')}',
-                      style: const TextStyle(
-                        fontFamily: kFontFamily,
-                        fontSize: 13,
-                        height: 1.4,
-                        color: AppColors.secondaryLabel,
-                      ),
-                    ),
-                  ),
-                if (subjectMatch.unmatchedCount > 0)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 8),
                     child: _ImportNotice(
                       icon: CupertinoIcons.info_circle,
                       color: AppColors.dueSoon,
-                      text: '这些题已归入你选的兜底科目，可到题库管理页批量移动到正确科目。',
+                      text: '这些科目名在本地题库里没有同名科目：'
+                          '${result.unmatchedSubjects.join('、')}。'
+                          '对应的题已归入兜底的「$kImportFallbackSubjectName」，'
+                          '可到题库管理页批量移动到正确科目。',
                     ),
                   ),
               ],
             ),
           ),
         ],
+        // ── 自动创建的考点：文件里的 node 路径在本地不存在时逐层建出来 ────
         if (hasNodeCreated) ...<Widget>[
           const SizedBox(height: 16),
           const SectionHeader(text: '自动创建的考点'),
@@ -1019,8 +870,8 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                _ResultRow(label: '新建考点', value: '${nodeCreated.createdCount}'),
-                for (final String path in nodeCreated.createdPaths)
+                _ResultRow(label: '新建考点', value: '${result.nodesCreated}'),
+                for (final String path in result.createdNodePaths)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: Text(
@@ -1037,118 +888,57 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
             ),
           ),
         ],
-        // ── 跨设备恢复（m34301）：只有 .tillroad 导出文件才会走到这里。
-        //    与上面「科目匹配 / 自动创建考点」的区别：那两块说的是**题目字段**（文件里写的
-        //    subject / node 文本）如何归到科目；这块说的是**导出文件的分类树**（subjects /
-        //    knowledge_nodes 两张表）如何在目标库里重建，对应的是旧 uuid → 新 uuid 的映射。
-        if (!remap.isEmpty) ...<Widget>[
-          const SizedBox(height: 16),
-          const SectionHeader(text: '科目与考点恢复'),
-          _CardBox(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                if (remap.subjectsMapped > 0)
-                  _ResultRow(label: '复用已有科目', value: '${remap.subjectsMapped}'),
-                if (remap.nodesMapped > 0)
-                  _ResultRow(label: '复用已有考点', value: '${remap.nodesMapped}'),
-                if (remap.subjectsCreated > 0)
-                  _ResultRow(label: '新建科目', value: '${remap.subjectsCreated}'),
-                if (remap.nodesCreated > 0)
-                  _ResultRow(label: '新建考点', value: '${remap.nodesCreated}'),
-                if (remap.questionsWithoutSubject > 0)
-                  _ResultRow(
-                    label: '未关联科目',
-                    value: '${remap.questionsWithoutSubject}',
-                  ),
-                if (remap.createdSubjectNames.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      '新建的科目：${remap.createdSubjectNames.join('、')}',
-                      style: const TextStyle(
-                        fontFamily: kFontFamily,
-                        fontSize: 13,
-                        height: 1.4,
-                        color: AppColors.secondaryLabel,
-                      ),
-                    ),
-                  ),
-                if (remap.createdNodePaths.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        const Text(
-                          '新建的考点：',
-                          style: TextStyle(
-                            fontFamily: kFontFamily,
-                            fontSize: 13,
-                            height: 1.4,
-                            color: AppColors.secondaryLabel,
-                          ),
-                        ),
-                        for (final String path in remap.createdNodePaths)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              '· $path',
-                              style: const TextStyle(
-                                fontFamily: kFontFamily,
-                                fontSize: 13,
-                                height: 1.4,
-                                color: AppColors.secondaryLabel,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                if (remap.questionsWithoutSubject > 0)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 8),
-                    child: _ImportNotice(
-                      icon: CupertinoIcons.info_circle,
-                      color: AppColors.dueSoon,
-                      text: '有题目的科目在原设备上已不存在，这些题已入库但没有科目，可到题库管理页批量移动到正确科目。',
-                    ),
-                  )
-                else if (remap.hasCreated)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 8),
-                    child: _ImportNotice(
-                      icon: CupertinoIcons.info_circle,
-                      color: AppColors.secondaryLabel,
-                      text: '新建的科目与考点可以在「题库管理 / 科目管理」里改名或删除；同名科目、同路径考点下次导入会直接复用。',
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
         if (result.duplicates.isNotEmpty) ...<Widget>[
           const SizedBox(height: 16),
           SectionHeader(
-            text: result.duplicatesOverwritten > 0
-                ? '重复的题（已覆盖）'
-                : '已存在的题（未重复入库）',
+            text: result.overwritten > 0 ? '重复的题（已覆盖）' : '已存在的题（未重复入库）',
           ),
           _CardBox(
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 for (int i = 0; i < result.duplicates.length; i++)
                   Padding(
                     padding: EdgeInsets.only(
                       bottom: i == result.duplicates.length - 1 ? 0 : 8,
                     ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          '${i + 1}. ${result.duplicates[i].shortStem}',
+                          style: const TextStyle(
+                            fontFamily: kFontFamily,
+                            fontSize: 13,
+                            height: 1.4,
+                            color: AppColors.secondaryLabel,
+                          ),
+                        ),
+                        // 「文件内重复」和「题库已有」是两种完全不同的情况：
+                        // 前者换一份文件就能导进去，后者本来就在库里。
+                        Text(
+                          result.duplicates[i].reason,
+                          style: const TextStyle(
+                            fontFamily: kFontFamily,
+                            fontSize: 12,
+                            color: AppColors.tertiaryLabel,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                // 明细有上限（`kImportMaxDuplicateDetails`）。条数少于总数时
+                // 如实说明，别让用户以为「就这几条」。
+                if (result.duplicates.length < result.duplicated)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
                     child: Text(
-                      '${i + 1}. ${result.duplicates[i].stem}',
+                      '只列出了前 ${result.duplicates.length} 条明细，'
+                      '共 ${result.duplicated} 道重复。',
                       style: const TextStyle(
                         fontFamily: kFontFamily,
-                        fontSize: 13,
-                        height: 1.4,
-                        color: AppColors.secondaryLabel,
+                        fontSize: 12,
+                        color: AppColors.tertiaryLabel,
                       ),
                     ),
                   ),
@@ -1180,6 +970,8 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
         ],
         const SizedBox(height: 24),
         CupertinoButton.filled(
+          // 把「有没有题真的落库」回传给上一页，题库页据此决定要不要刷新
+          // （全部重复时题库内容没变，不必白刷一次）。
           onPressed: () {
             Navigator.of(context).pop(anySuccess);
           },
@@ -1194,31 +986,6 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
         ),
       ],
     );
-  }
-
-  /// ★ A2②：从后端 stats 里读一个整数字段。
-  ///
-  /// 缺失（旧后端没这个字段）返回 null —— 调用方据此决定「整块不显示」，
-  /// 不用 0 冒充。
-  static int? _statInt(ImportResult result, String key) {
-    final Object? v = result.stats[key];
-    if (v is int) return v;
-    if (v is num) return v.toInt();
-    if (v is String) return int.tryParse(v.trim());
-    return null;
-  }
-
-  /// 同上，但读字符串数组（如 `needs_review_stems`）。缺失时返回空列表。
-  static List<String> _statStrings(ImportResult result, String key) {
-    final Object? v = result.stats[key];
-    if (v is! List) return const <String>[];
-    return v
-        .whereType<Object>()
-        // Dart 里 `String(x)` 不是构造函数（只有 String.fromCharCode 等命名构造），
-        // 必须用 toString()；写成 String(e) 会报 new_with_undefined_constructor_default。
-        .map((Object e) => e.toString().trim())
-        .where((String s) => s.isNotEmpty)
-        .toList(growable: false);
   }
 
   static String _sizeLabel(int bytes) {
@@ -1265,11 +1032,16 @@ class _ProfileSubjectPickerState extends State<_ProfileSubjectPicker> {
     final List<Map<String, Object?>>? cached = _cache[profileId];
     if (cached != null) return cached;
     try {
-      final DefectApi api = DefectApi();
-      final List<Map<String, Object?>> list = await api.fetchSubjects(profileId);
+      // 读本地 `subjects`（与导入写入的是同一份数据），不再打云端接口：
+      // 云端科目 id 在本地表里不存在，选中它就等于给题目写一个孤儿外键。
+      final List<Map<String, Object?>> list = await loadPracticeSubjects(
+        profileId,
+      );
       _cache[profileId] = list;
       return list;
     } catch (_) {
+      // 本地库不可用 / 该档案下确实没科目 → 都渲染成「没有科目」。
+      // 页面顶部的提示条已经说明本地库的问题，这里不重复报错。
       return const <Map<String, Object?>>[];
     }
   }
@@ -1509,22 +1281,30 @@ class _CardBox extends StatelessWidget {
   }
 }
 
-/// 导入三段进度提示（m23700）。
+/// 导入进度（四段：解析 → 查重 → 写入 → 完成）。
 ///
-/// 后端没有进度查询端点，所以这里只能把「本地编码」与「服务端处理」
-/// 分开显示；具体百分比拿不到，就不假装有。
+/// 文案与计数都由 `ImportLocalProgress.label` 提供（措辞与阶段定义放在
+/// `local_import.dart` 里，跟着阶段一起演进），页面只负责画。
+/// `progress == null` 表示「已开始但还没收到第一帧」（读文件字节的那一小段），
+/// 这时给一条不确定进度的提示，别让用户对着静止的界面猜。
 class _ImportProgress extends StatelessWidget {
-  const _ImportProgress({this.stage});
+  const _ImportProgress({this.progress});
 
-  final ImportStage? stage;
+  final ImportLocalProgress? progress;
 
   @override
   Widget build(BuildContext context) {
-    final bool encoding = stage == ImportStage.encoding;
-    final String title = encoding ? '正在读取并编码文件…' : '服务端正在解析与入库…';
-    final String hint = encoding
-        ? '这一步在手机本地做，base64 会让体积多约三成。'
-        : '解析、切题、判重、入库都在后端完成，大文件可能要等一会儿。';
+    final ImportLocalProgress? p = progress;
+    final double? fraction = p?.fraction;
+    final String title = p?.label ?? '正在读取文件…';
+    // 每段配一句「这一段在干什么」，用户等待时知道在等什么、以及数据没出门。
+    final String hint = switch (p?.phase) {
+      ImportLocalPhase.parsing => '解压、解码、切题都在本机完成，文件不会上传。',
+      ImportLocalPhase.deduping => '逐题算内容指纹，再与本地题库比对：内容完全相同才算重复。',
+      ImportLocalPhase.writing => '科目、考点、题目在同一个事务里写本地数据库；中途失败会整批回滚。',
+      ImportLocalPhase.done => '已写入本地数据库。',
+      null => '文件读进内存后交给本地解析器，这一步通常很快。',
+    };
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(14),
@@ -1550,6 +1330,30 @@ class _ImportProgress extends StatelessWidget {
                     color: AppColors.label,
                   ),
                 ),
+                // 只有拿得到确定比例时才画条（`fraction == null` 就是不知道总数）。
+                if (fraction != null) ...<Widget>[
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: SizedBox(
+                      height: 4,
+                      child: Stack(
+                        children: <Widget>[
+                          const Positioned.fill(
+                            child: ColoredBox(color: AppColors.separator),
+                          ),
+                          Positioned.fill(
+                            child: FractionallySizedBox(
+                              alignment: Alignment.centerLeft,
+                              widthFactor: fraction,
+                              child: const ColoredBox(color: AppColors.accent),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 4),
                 Text(
                   hint,

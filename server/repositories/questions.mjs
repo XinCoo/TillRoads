@@ -59,6 +59,9 @@ export const WRITABLE_COLUMNS = Object.freeze([
   'batch_id',
   'import_filename',
   'imported_at',
+  // ★ m40118：官方题标记。与 owner_user_id 配套出现，但**不进 UPDATE_COLUMNS**：
+  //   归属变动只能由服务端建题时按 owner 推导，不允许客户端 PATCH 翻标记。
+  'is_official',
 ]);
 
 /**
@@ -78,7 +81,9 @@ const BATCH_COLUMNS = Object.freeze(['batch_id', 'import_filename', 'imported_at
  * 同样不含 BATCH_COLUMNS：批次档案不随编辑变动。
  */
 const UPDATE_COLUMNS = Object.freeze(
-  WRITABLE_COLUMNS.filter((c) => c !== 'owner_user_id' && !BATCH_COLUMNS.includes(c)),
+  WRITABLE_COLUMNS.filter(
+    (c) => c !== 'owner_user_id' && c !== 'is_official' && !BATCH_COLUMNS.includes(c),
+  ),
 );
 
 const INSERT_COLUMNS = Object.freeze([...WRITABLE_COLUMNS]);
@@ -181,6 +186,10 @@ export async function create(client, input = {}) {
     input.is_subjective ?? false,
     // 归属：NULL = 公共题。列可空（不设 NOT NULL），公共题必须是 NULL。
     ownerUserId,
+    // ★ m40118：与 0008 回填同口径——公共题(owner NULL)=官方题，私有题=非官方。
+    //   必须显式写：否则 ownerless 写入 DEFAULT false 会让 scope=official 永远查不到。
+    //   调用方传值不可信，永远按 owner 推导（与 owner_user_id 只认 token 同口径）。
+    ownerUserId === null,
     // 导入批次档案（m31124）：手动建题传空，导入管线带值。
     input.batch_id ?? null,
     input.import_filename ?? null,
@@ -247,7 +256,12 @@ export async function listByKnowledgeNode(
 /**
  * 列某个用户可见的全部题（题库列表页用）。
  *
- * 可见集合 = 公共题（owner_user_id IS NULL）+ 该用户自己的题。
+ * ★ m40118：可见集合由 `ownerMode` 决定（题库页的 scope 切换）：
+ *   * 'official' → 只有官方题（is_official = true），与用户无关；
+ *   * 'owned'    → 只有「我的题」（owner_user_id = 我 且 is_official = false）；
+ *   * 'all'      → 官方题 + 我的题（别人的私有题一条不出）；
+ *   * 未传       → m17431 的老口径：公共题（owner_user_id IS NULL）+ 我的题。
+ *                 /subjects/:id/questions 与练习抽题仍走这条，不能改语义。
  * 只读端点，不含 answer / analysis 的剔除 —— 那由路由层做。
  */
 export async function listVisible(
@@ -270,6 +284,13 @@ export async function listVisible(
     types,
     includeHidden,
     batchId,
+    /// ★ m40118：题库 scope 的高层口径：'official' | 'owned' | 'all'。
+    ///   未传时保持 m17431 老口径（公共题 + 我的题）。
+    ownerMode,
+    /// ★ m40118：直接按 `is_official` 列过滤（true/false）。
+    ///   只在没给 [ownerMode] 时生效 —— 给了 ownerMode 时它的口径已蕴含该条件，
+    ///   再拼一遍会变成 `is_official = true AND is_official = true` 这种噪音。
+    isOfficial,
     orderBy,
   },
 ) {
@@ -310,9 +331,42 @@ export async function listVisible(
     params.push(`%${escapeLikePattern(q)}%`);
     where.push(`stem ILIKE $${params.length} ESCAPE '\\'`);
   }
-  if (ownerUserId) {
-    params.push(ownerUserId);
-    where.push(`(owner_user_id IS NULL OR owner_user_id = $${params.length})`);
+  // ★ m40118：题库 scope 三态口径（官方题 / 我的题 / 两者）。
+  //   统一写在一个位置：后面的 hidden、mastery 子查询都用 `params.length + 1`
+  //   算参数位，参数推入顺序必须稳定。
+  //   * official → `is_official = true`，走部分索引 idx_q_official（created_at DESC）。
+  //   * owned    → 归属自己**且**非官方：官主题即使 owner 是自己也归 official 档，
+  //                否则同一道题会在两个 scope 里重复出现。
+  //   * all      → 官方题 + 我的题；别人的私有题一条都不出。
+  //   三种口径都只**收窄**可见集合，不会比老口径更宽。
+  if (ownerMode === 'official') {
+    where.push('is_official = true');
+  } else if (ownerMode === 'owned') {
+    // 没有 userId 就谈不上「我的题」：补一个恒假条件，
+    // 绝不能让条件缺失把「整库私有题」漏出来（fail-closed）。
+    if (ownerUserId) {
+      params.push(ownerUserId);
+      where.push(`owner_user_id = $${params.length} AND is_official = false`);
+    } else {
+      where.push('false');
+    }
+  } else if (ownerMode === 'all') {
+    if (ownerUserId) {
+      params.push(ownerUserId);
+      where.push(`(is_official = true OR owner_user_id = $${params.length})`);
+    } else {
+      where.push('is_official = true');
+    }
+  } else {
+    // 老参数：只按列过滤（不给 ownerMode 时才有意义，例如「只要官方题」的旁路查询）。
+    if (typeof isOfficial === 'boolean') {
+      where.push(isOfficial ? 'is_official = true' : 'is_official = false');
+    }
+    // m17431 老口径：公共题（owner_user_id IS NULL）+ 我的题。
+    if (ownerUserId) {
+      params.push(ownerUserId);
+      where.push(`(owner_user_id IS NULL OR owner_user_id = $${params.length})`);
+    }
   }
   // m26090：隐藏过滤（练习模式 R3）。
   //   公共题不能软删（不属于任何用户），用户只能「隐藏」——隐藏后不再出现在

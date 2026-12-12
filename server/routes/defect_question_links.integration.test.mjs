@@ -74,8 +74,9 @@ async function makeUser(c, nickname) {
 async function makeQuestion(c, { subjectId, ownerUserId, stem, type = 'choice' }) {
   const r = await c.query(
     `INSERT INTO questions
-       (source, subject_id, type, stem, options, answer, content_hash, owner_user_id)
-     VALUES ('import', $1, $2, $3, $4::jsonb, 'A', $5, $6)
+       (source, subject_id, type, stem, options, answer, content_hash, owner_user_id,
+        is_official)
+     VALUES ('import', $1, $2, $3, $4::jsonb, 'A', $5, $6, $6 IS NULL)
      RETURNING id`,
     [subjectId, type, stem, JSON.stringify([{ key: 'A', text: '甲' }]), `hash-dqlink-${stem}`, ownerUserId],
   );

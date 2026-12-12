@@ -11,12 +11,33 @@
 // items 短于请求数，并额外给 `available` 字段（这是 R1 任务书的明确要求，
 // 与模考的 `INSUFFICIENT_QUESTIONS` 400 行为不同）。
 // 所以这一页不能把「不足」当错误处理，要先问用户「按 N 道开始？」。
+//
+// ── 数据源：本地优先（任务 D1）────────────────────────────────────────────
+// 科目、考点、题目都先读本机 SQLite，读不到再回落云端：
+//   · 冷启动不用等网络（首包 10–30s），离线也能抽题；
+//   · 但「本地为空」不等于「没有数据」——首次填充可能还没跑完，所以本地
+//     读空或读挂都回落云端；
+//   · 页面**不把云端结果写回本地**：落库是 first_fill / refreshLocalFromCloud
+//     的职责，页面顺手写会让 R3 对账时分不清一条数据是哪来的。
+//   · 抽题走 `pickPracticeQuestions` —— 它额外给出每道题的云端身份
+//     （serverId），「这一轮能不能上传云端会话」只靠这个判据，见 `_pickQuestions`。
 import 'package:flutter/cupertino.dart';
 
 import '../api/api_client.dart';
 import '../api/defect_api.dart';
 import '../api/practice_api.dart';
 import '../config/api_config.dart';
+import '../local/local.dart'
+    show
+        LocalPracticePick,
+        LocalPracticeQuestion,
+        LocalQuestionSource,
+        kLocalDbReady,
+        kLocalFirstEnabled,
+        loadExamProfiles,
+        loadKnowledgeNodes,
+        loadPracticeSubjects,
+        pickPracticeQuestions;
 import '../theme/app_theme.dart';
 import '../widgets/form_field.dart';
 import 'practice_answering_page.dart';
@@ -83,10 +104,95 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
     super.dispose();
   }
 
+  /// 本地优先取一份「页面直接能渲染」的列表，读不到再回落云端。
+  ///
+  /// 为什么不干脆只读本地：本地空有两种完全不同的含义 ——「确实没建过」和
+  /// 「首次填充还没跑完」。后者若当成空，新装用户会看到「暂无科目／暂无考点」，
+  /// 而数据其实正在下载。
+  ///
+  /// 为什么本地抛异常也回落：磁盘满、库文件损坏这类问题不该把用户挡在
+  /// 练习入口之外，云端那条路仍然可用（此时只是慢，不是不能练）。
+  Future<List<Map<String, Object?>>> _localOrCloud({
+    required String what,
+    required Future<List<Map<String, Object?>>> Function() local,
+    required Future<List<Map<String, Object?>>> Function() cloud,
+  }) async {
+    if (kLocalFirstEnabled && kLocalDbReady) {
+      try {
+        final List<Map<String, Object?>> rows = await local();
+        if (rows.isNotEmpty) return rows;
+        debugPrint('[practice-config] 本地$what为空，回落到云端');
+      } catch (e) {
+        debugPrint('[practice-config] 本地$what读取失败：$e');
+      }
+    }
+    return cloud();
+  }
+
+  /// 抽题：本地优先，云端兜底。
+  ///
+  /// 返回统一成 [LocalPracticePick] 而不是两种类型：整轮要判断「有没有云端
+  /// 没有的题」，而这个信息只在本地身份里存在。云端抽出来的题天然都带 uuid，
+  /// 所以这里把 `localId` 与 `serverId` 都填成题目 id —— 下游不用分叉判断，
+  /// 「可上传」自然是 true。
+  Future<LocalPracticePick> _pickQuestions() async {
+    if (kLocalFirstEnabled && kLocalDbReady) {
+      try {
+        final LocalPracticePick pick = await pickPracticeQuestions(
+          userId: kDemoUserId,
+          subjectId: _subjectId,
+          knowledgeNodeId: _nodeId,
+          count: _count,
+          source: _localSource(_source),
+        );
+        // 本地一道都没有时才回落云端：只要本地有题就以本地为准。
+        // 否则「本地 3 道 + 云端 40 道」的混合口径会让「题量不足」的
+        // 提示在两次点击之间来回跳，用户根本判断不出到底有多少题。
+        if (!pick.isEmpty) return pick;
+        debugPrint('[practice-config] 本地这个范围没有题，回落到云端抽题');
+      } catch (e) {
+        debugPrint('[practice-config] 本地抽题失败：$e');
+      }
+    }
+
+    final PracticePick cloudPick = await _practiceApi.pickQuestions(
+      subjectId: _subjectId,
+      knowledgeNodeId: _nodeId,
+      source: _source,
+      count: _count,
+    );
+    return LocalPracticePick(
+      items: cloudPick.items
+          .map(
+            (PracticeQuestion q) =>
+                LocalPracticeQuestion(question: q, localId: q.id, serverId: q.id),
+          )
+          .toList(growable: false),
+      requested: cloudPick.requested,
+      available: cloudPick.available,
+    );
+  }
+
+  /// `PracticeSource` → `LocalQuestionSource`。
+  ///
+  /// 两个枚举成员同名同义（mine / public / all），但一个属于 api 层、
+  /// 一个属于存储层，不能直接互转。写成穷尽的 switch：将来任一侧加成员
+  /// 都会在这里编译报错，而不是悄悄落到默认值抽错范围。
+  LocalQuestionSource _localSource(PracticeSource source) {
+    return switch (source) {
+      PracticeSource.mine => LocalQuestionSource.mine,
+      PracticeSource.public => LocalQuestionSource.public,
+      PracticeSource.all => LocalQuestionSource.all,
+    };
+  }
+
   Future<void> _loadProfiles() async {
     try {
-      final List<Map<String, Object?>> profiles =
-          await _defectApi.fetchExamProfiles(kDemoUserId);
+      final List<Map<String, Object?>> profiles = await _localOrCloud(
+        what: '考试目标',
+        local: () => loadExamProfiles(kDemoUserId),
+        cloud: () => _defectApi.fetchExamProfiles(kDemoUserId),
+      );
       if (!mounted) return;
       setState(() {
         _profileId = _profileId ??
@@ -106,8 +212,11 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
   Future<void> _loadSubjects(String profileId) async {
     setState(() => _loadingSubjects = true);
     try {
-      final List<Map<String, Object?>> subjects =
-          await _defectApi.fetchSubjects(profileId);
+      final List<Map<String, Object?>> subjects = await _localOrCloud(
+        what: '科目',
+        local: () => loadPracticeSubjects(profileId),
+        cloud: () => _defectApi.fetchSubjects(profileId),
+      );
       if (!mounted) return;
       setState(() {
         _subjects = subjects;
@@ -135,8 +244,11 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
   Future<void> _loadNodes(String subjectId) async {
     setState(() => _loadingNodes = true);
     try {
-      final List<Map<String, Object?>> nodes =
-          await _defectApi.fetchKnowledgeNodes(subjectId);
+      final List<Map<String, Object?>> nodes = await _localOrCloud(
+        what: '考点',
+        local: () => loadKnowledgeNodes(subjectId),
+        cloud: () => _defectApi.fetchKnowledgeNodes(subjectId),
+      );
       if (!mounted) return;
       setState(() {
         _nodes = nodes;
@@ -176,12 +288,7 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
       _bannerError = null;
     });
     try {
-      final PracticePick pick = await _practiceApi.pickQuestions(
-        subjectId: _subjectId,
-        knowledgeNodeId: _nodeId,
-        source: _source,
-        count: _count,
-      );
+      final LocalPracticePick pick = await _pickQuestions();
       if (!mounted) return;
 
       if (pick.items.isEmpty) {
@@ -207,7 +314,15 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
         appRoute<void>(
           context,
           PracticeAnsweringPage(
-            questions: pick.items,
+            questions: pick.questions,
+            // 把「只在本机」的题 id 一并交给答题页：整轮是否上传只要一个布尔，
+            // 但结果页要按题判断能不能标掌握度 / 建缺陷单（这两个写操作都
+            // 必须拿云端 uuid）。传 id 集合而不是数量：本页渲染用的
+            // `PracticeQuestion.id` 与结果页的 `questionId` 是同一个值，能直接对上。
+            localOnlyQuestionIds: pick.items
+                .where((LocalPracticeQuestion q) => q.isLocalOnly)
+                .map((LocalPracticeQuestion q) => q.question.id)
+                .toSet(),
             source: _source,
             subjectId: _subjectId,
             knowledgeNodeId: _nodeId,
@@ -373,7 +488,9 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
         ),
         const SizedBox(height: 12),
         Text(
-          '练习不限时。提交后会保存一次练习记录，可以在「我的 → 练习记录」里回看。',
+          '练习不限时。抽到的题都同步过云端时，提交会存一次云端练习记录，'
+          '可以在「我的 → 练习记录」里回看；含「只在本机」的题时整轮不上传，'
+          '成绩只按本地判分显示。',
           style: const TextStyle(
             fontFamily: kFontFamily,
             fontSize: 12,

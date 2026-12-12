@@ -1,24 +1,32 @@
-// 「我的模考」列表页（FE-05 任务 B 的第二半：把 FE-01 的空状态换成真实列表）。
+// 「我的模考」列表页。
 //
-// ── 为什么列表要按 exam_profile 拉，而不是按 user ─────────────────────────
-// 后端只有 `GET /exam-profiles/:id/mock-exams`。用户可能有多个考试目标
-// （省考 / 国考），而模考天然属于「某次备考」。因此先拉 profiles，
-// 用第一个 active 的 profile 作为当前目标 —— 与首页倒计时用的是同一个目标，
-// 避免「首页显示省考 46 天、模考列表却在看国考」这种前后不一致。
+// ── 数据只从本机 SQLite 来 ────────────────────────────────────────────────
+// 模考从组卷、作答到报告落盘全在本地完成，列表自然也只读本地：
+// `listLocalMockExamsAsApi` 顶掉了原来 `GET /exam-profiles/:id/mock-exams`
+// 的两路分页请求。不拉云端还有个现实原因：本地卷没有 server_id
+// （见 `local_schema.dart` 的 v4 注释），云端那份列表根本看不到本机的卷，
+// 两边各读一次只会让用户觉得「刚考完的卷不在列表里」。
+//
+// ── 为什么仍然先读 exam_profile ───────────────────────────────────────────
+// 用户可能有多个考试目标（省考 / 国考），而模考天然属于「某次备考」。
+// 先读本地 `exam_profiles`，用排在最前的 active 那张当当前目标 —— 与首页
+// 倒计时用的是同一个目标，避免「首页显示省考 46 天、模考列表却在看国考」。
+// 本地卷的 `exam_profile_id` 也来自这张表，id 同源才过滤得出正确的卷。
 //
 // ── 已交卷 / 未交卷为什么分开显示 ─────────────────────────────────────────
-// `submitted=true` 才返回已交卷的。未交卷的卷子是「开了没交」的残留，
-// 混在历史列表里会让「平均正确率」这类直觉判断失真，所以两张表分开：
-// 顶部「进行中」放未交卷（可点击继续去报告页/交卷），下面才是历史。
+// 一次查询取回该目标下的全部卷，再按 `isSubmitted` 分两段：未交卷的是
+// 「开了没交」的残留，混在历史列表里会让「平均正确率」这类直觉判断失真，
+// 所以两张表分开 —— 顶部「进行中」放未交卷，下面才是历史。
 //
-// 注意：MVP 没有中断恢复（任务书硬约束），未交卷的卷子点进去只能提示
-// 「该卷未交卷，请在设备上重新组卷」——因为作答只存在内存里，进程退出即丢。
+// 注意：本轮仍然没有续答。`listLocalMockExamsAsApi` 只给卷元数据
+// （题量/模式/时间），读不到题干与选项，点进去只能是一个空答题页；
+// 宁可点未交卷那条时坦白说明，也不给一个点了没反应的恢复入口。
+// 作答本身已由答题页暂存在本机（`saveLocalMockAnswer`），不会丢。
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart';
-import '../api/defect_api.dart';
 import '../api/mock_api.dart';
 import '../config/api_config.dart';
+import '../local/local.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/defect_badges.dart';
@@ -33,13 +41,12 @@ class MockPage extends StatefulWidget {
 }
 
 class _MockPageState extends State<MockPage> {
-  final DefectApi _defectApi = DefectApi();
-  final MockExamApi _mockApi = MockExamApi();
-
   List<MockExam>? _submitted;
   String _profileLabel = '';
   List<MockExam> _pending = const <MockExam>[];
-  ApiException? _error;
+  // 错误存文案而不是 `ApiException`：本地失败可能是「库打不开」「缺报告」
+  // 或 sqflite 的原始错误，来源不止一种，页面只负责把能读的那句贴出来。
+  String? _error;
   bool _loading = true;
 
   @override
@@ -48,24 +55,18 @@ class _MockPageState extends State<MockPage> {
     _load();
   }
 
-  @override
-  void dispose() {
-    _defectApi.close();
-    _mockApi.close();
-    super.dispose();
-  }
-
   Future<void> _load() async {
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      // 1) 先确定当前考试目标（与首页一致的「第一个 active profile」）
+      // 1) 先确定当前考试目标（本地表里 active 优先，见 `loadExamProfiles`）
       final List<Map<String, Object?>> profiles =
-          await _defectApi.fetchExamProfiles(kDemoUserId);
+          await loadExamProfiles(kDemoUserId);
       if (!mounted) return;
       if (profiles.isEmpty) {
+        // 没有考试目标就没有组卷归属，本地也不可能有这个目标下的卷。
         setState(() {
           _loading = false;
           _submitted = const <MockExam>[];
@@ -77,35 +78,48 @@ class _MockPageState extends State<MockPage> {
       final String profileId = '${profile['id']}';
       final String label = '${profile['target_label'] ?? '考试目标'}';
 
-      // 2) 两路并发：已交卷（历史）与全部（用来挑未交卷的）
-      final List<MockExamListPage> pages =
-          await Future.wait(<Future<MockExamListPage>>[
-        _mockApi.fetchMockExamsByProfile(profileId, submitted: true, limit: 20),
-        _mockApi.fetchMockExamsByProfile(profileId, limit: 20),
-      ]);
+      // 2) 一次取回该目标下的全部本地卷，再按是否交卷分两段。
+      // 云端要发两路请求（`submitted=true` / 全部）是因为服务端分页；
+      // 本地一次查询就能拿全，没必要为了对齐旧代码多读一遍库。
+      final List<MockExam> all =
+          await listLocalMockExamsAsApi(examProfileId: profileId);
       if (!mounted) return;
-      final List<MockExam> all = pages[1].items;
       setState(() {
         _profileLabel = label;
-        _submitted = pages[0].items;
-        _pending = all
-            .where((MockExam e) => !e.isSubmitted)
-            .toList(growable: false);
+        _submitted =
+            all.where((MockExam e) => e.isSubmitted).toList(growable: false);
+        _pending =
+            all.where((MockExam e) => !e.isSubmitted).toList(growable: false);
         _loading = false;
       });
-    } on ApiException catch (e) {
+    } on LocalDbUnavailableException {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e;
+        _error = _localUnavailableMessage;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = ApiException('加载模考记录时出现未知错误');
+        // 库不可用时 `loadExamProfiles` 抛的可能是 sqflite 的原始错误
+        // （它不检查 `kLocalDbReady`），所以按开关分流：不可用给统一提示，
+        // 可用才把原始错误摊给用户。
+        _error = kLocalDbReady ? '加载模考记录失败：$e' : _localUnavailableMessage;
       });
     }
+  }
+
+  /// 本地库不可用时的统一提示（与组卷页、答题页同一口径）。
+  ///
+  /// 列表、组卷、交卷、报告四处的数据都在本机 SQLite 里，
+  /// 库打不开就没有第二条路 —— 也**不回退云端列表**：云端没有本地卷
+  /// （本地卷没有 server_id），退回去只会显示一份空的记录，看着像「考的全丢了」。
+  String get _localUnavailableMessage {
+    final String? reason = kLocalDbUnavailableReason;
+    return '本地题库不可用，暂时读不到模考记录。请重启 App 再试；'
+        '如果一直失败，请把下面的原因告诉开发者：\n'
+        '${reason ?? '本地数据库初始化失败'}';
   }
 
   Future<void> _openCreate() async {
@@ -117,14 +131,19 @@ class _MockPageState extends State<MockPage> {
     if (created == true || created == null) await _load();
   }
 
+  /// 打开一张本地卷的报告。
+  ///
+  /// 报告在交卷那次事务里就写进 `mock_reports` 了，这里只是读库：
+  /// 没有「再请求一次 /report」的往返，也就不会有「卷交了但报告拉不到」。
+  /// 注意 `exam.id` 对本地卷就是 `LocalMockExam.localId`（见 `toMockExam`）。
   Future<void> _openReport(MockExam exam) async {
     if (!exam.isSubmitted) {
-      _toast('该卷还没有交卷。MVP 不做中断恢复，答题过程只存在上一次的设备内存里，'
-          '请重新组卷作答。');
+      _toast('该卷还没有交卷。本轮不支持续答（列表读不到题干与选项），'
+          '已作答的内容留在本机，但要继续只能重新组卷作答。');
       return;
     }
     try {
-      final MockReport report = await _mockApi.fetchMockExamReport(exam.id);
+      final MockReport report = await loadLocalMockReport(exam.id);
       if (!mounted) return;
       await Navigator.of(context).push<void>(
         appRoute<void>(
@@ -138,11 +157,15 @@ class _MockPageState extends State<MockPage> {
           ),
         ),
       );
-    } on ApiException catch (e) {
+    } on LocalMockExamException catch (e) {
       if (!mounted) return;
-      _toast(e.isNetworkError
-          ? '无法连接后端，请确认服务已启动。'
-          : '读取报告失败（HTTP ${e.statusCode}）');
+      _toast('读取报告失败：${e.message}');
+    } on LocalDbUnavailableException {
+      if (!mounted) return;
+      _toast(_localUnavailableMessage);
+    } catch (e) {
+      if (!mounted) return;
+      _toast(kLocalDbReady ? '读取报告失败：$e' : _localUnavailableMessage);
     }
   }
 
@@ -231,7 +254,7 @@ class _MockPageState extends State<MockPage> {
       return <Widget>[
         SliverFillRemaining(
           hasScrollBody: false,
-          child: _ErrorView(error: _error!, onRetry: _load),
+          child: _ErrorView(message: _error!, onRetry: _load),
         ),
       ];
     }
@@ -296,7 +319,8 @@ class _MockPageState extends State<MockPage> {
                   ),
                   const SizedBox(height: 4),
                   const Text(
-                    '这些卷子开了但没交卷。MVP 不做中断恢复，作答只存在组卷时的设备内存里。',
+                    '这些卷子开了但没交卷。作答已暂存在本机，但本轮还不支持续答，'
+                    '点开只能看到一个空答题页，想继续请重新组卷作答。',
                     style: TextStyle(
                       fontFamily: kFontFamily,
                       fontSize: 11,
@@ -487,9 +511,9 @@ class _ExamCard extends StatelessWidget {
 }
 
 class _ErrorView extends StatelessWidget {
-  const _ErrorView({required this.error, required this.onRetry});
+  const _ErrorView({required this.message, required this.onRetry});
 
-  final ApiException error;
+  final String message;
   final VoidCallback onRetry;
 
   @override
@@ -507,9 +531,7 @@ class _ErrorView extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             Text(
-              error.isNetworkError
-                  ? '无法连接后端\n请确认服务已启动后重试'
-                  : '加载失败：${error.message}',
+              '加载失败：$message',
               textAlign: TextAlign.center,
               style: const TextStyle(
                 fontFamily: kFontFamily,

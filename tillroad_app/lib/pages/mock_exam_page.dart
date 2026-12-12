@@ -2,10 +2,12 @@
 //
 // 职责：渲染组卷返回的题目、本地保存作答、倒计时与到点自动交卷、交卷后进报告页。
 //
-// ── 为什么没有「中断恢复」──────────────────────────────────────────────────
-// 任务书硬约束：MVP 不做持久化。作答只存在本 State 的内存里（`_answers`），
-// 杀了进程或退出页面就丢。这里刻意不写 `shared_preferences`：
-// 半成品恢复比「没有恢复」更容易让用户以为数据还在。
+// ── 作答暂存，以及本轮仍然不做「续答」────────────────────────────────────
+// 每改一题的作答都顺带落一次本机 SQLite（`saveLocalMockAnswer`）：交卷这条
+// 路径因此不依赖内存状态，进程被杀掉后卷子里留的仍然是用户最后写的内容。
+// 但列表页**不提供续答入口**：`listLocalMockExamsAsApi` 只给卷元数据
+// （题量/模式/时间），读不到题干与选项，点进去只能是一个空答题页。所以
+// 宁可坦白「不能续答」，也不给一个点了没反应的半成品恢复入口。
 //
 // ── 计时口径 ──────────────────────────────────────────────────────────────
 // 用**绝对截止时间**（`_deadline`）而不是每秒减一：
@@ -20,15 +22,16 @@
 // ── 交卷的两种触发 ────────────────────────────────────────────────────────
 //   1. 手动：点右上角「交卷」→ 确认弹窗（提示未答题数）→ 提交；
 //   2. 自动：倒计时到 0 → 立即提交（不再弹确认），提交成功后提示「时间到，已自动交卷」。
-// 两者都带 `submitted_at`（客户端时间），后端据此判断是否超过
-// `duration_limit_ms + 60s` 宽限并回填 `timed_out`。
+// 本地没有服务端那层「`duration_limit_ms + 60s` 宽限后才判超时」的判定：
+// `auto=true` 只可能来自倒计时归零，超时与否就用这个入参；`submitted_at`
+// 由 `submitLocalMockExam` 在同一个事务里自己写。
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart';
 import '../api/mock_api.dart';
 import '../api/question_api.dart' show questionTypeLabel;
+import '../local/local.dart';
 import '../theme/app_theme.dart';
 import 'mock_report_page.dart';
 
@@ -50,10 +53,9 @@ class MockExamPage extends StatefulWidget {
 }
 
 class _MockExamPageState extends State<MockExamPage> {
-  final MockExamApi _api = MockExamApi();
   final Map<String, String> _answers = <String, String>{};
-
-  /// 每题的累计停留时长（毫秒），随 `answers` 一起提交给后端做 avg_duration_ms。
+  /// 每题的累计停留时长（毫秒），交卷时随 `answers` 一起交给本地判分，
+  /// 汇总成报告里的 `avg_duration_ms`。
   final Map<String, int> _spentMs = <String, int>{};
 
   int _index = 0;
@@ -96,7 +98,6 @@ class _MockExamPageState extends State<MockExamPage> {
   @override
   void dispose() {
     _ticker?.cancel();
-    _api.close();
     super.dispose();
   }
 
@@ -132,19 +133,67 @@ class _MockExamPageState extends State<MockExamPage> {
     return h > 0 ? '$h:$mm:$ss' : '$mm:$ss';
   }
 
-  List<MockAnswer> _buildAnswers() {
-    final List<MockAnswer> out = <MockAnswer>[];
+  /// 交卷用的作答表：键是 `MockQuestion.questionId`（本地题上等于
+  /// `questionLocalId ?? localId`，见 `LocalMockQuestion.toMockQuestion`），
+  /// 与 `submitLocalMockExam` 期望的键口径一致。
+  ///
+  /// 空作答**不放进表里**：`submitLocalMockExam` 把「不在表里」与「空串」
+  /// 同样当成「有标准答案但没作答 = 错」，所以不必塞空串占位。
+  Map<String, String> _buildAnswers() {
+    final Map<String, String> out = <String, String>{};
     for (final MockQuestion q in widget.questions) {
       final String text = (_answers[q.questionId] ?? '').trim();
-      if (text.isEmpty) continue; // 未答的题不必上报，后端按「未作答」计错
-      out.add(MockAnswer(
-        questionId: q.questionId,
-        answerText: text,
-        // 没被停留过（直接跳到别处）的题给 0，后端 avg_duration_ms 只统计非空值
-        durationMs: _spentMs[q.questionId] ?? 0,
-      ));
+      if (text.isEmpty) continue;
+      out[q.questionId] = text;
     }
     return out;
+  }
+
+  /// 本地库不可用时的统一提示（与组卷页 `mock_create_page` 同一条口径）。
+  ///
+  /// 交卷必须在本机写：`mock_exam_local` / `mock_exam_questions` /
+  /// `mock_reports` 三张表都在本地库里，库打不开就没有第二条路，也就不做
+  /// 「退回云端交卷」——云端交的是另一个 id 的卷，两边永远不同步。
+  String get _localUnavailableMessage {
+    final String? reason = kLocalDbUnavailableReason;
+    return '本地题库不可用，暂时无法交卷。请重启 App 再试；'
+        '如果一直失败，请把下面的原因告诉开发者：\n'
+        '${reason ?? '本地数据库初始化失败'}\n'
+        '（模考卷与作答都存在本机 SQLite 里。本次作答还在内存中，重启前请勿退出本页。）';
+  }
+
+  /// 交卷是否其实已经成功 —— 自动交卷与手动交卷可能同时到达。
+  ///
+  /// 不靠异常文案判断：`submitLocalMockExam` 对已交卷抛的是
+  /// `LocalMockExamException('该卷已交卷')`，拿字符串比对，文案一改就静默失效。
+  /// 直接回查卷子状态更稳：查到 submitted 就说明另一路已经写完报告了。
+  Future<bool> _alreadySubmitted() async {
+    try {
+      final LocalMockExam? exam = await getLocalMockExam(widget.exam.id);
+      return exam?.isSubmitted ?? false;
+    } catch (e) {
+      debugPrint('[mock_exam] 回查本地模考卷失败：$e');
+      return false;
+    }
+  }
+
+  /// 把一题的作答落到本机（fire-and-forget）。
+  ///
+  /// 为什么不 await：输入框 `onChanged` 每敲一个字就调一次，await 会让键盘
+  /// 输入排队等磁盘，主观题直接卡成幻灯片。这里只要求「最后一次写入最终落地」。
+  /// 失败也只记日志：内存里的 `_answers` 仍能保证本次交卷算对，不该为一个
+  /// 暂存失败弹窗打断作答。
+  void _stash(String questionId, String answerText) {
+    unawaited(
+      saveLocalMockAnswer(
+        widget.exam.id,
+        questionId: questionId,
+        answerText: answerText,
+        durationMs: _spentMs[questionId],
+      ).catchError((Object e) {
+        debugPrint('[mock_exam] 暂存作答失败：$e');
+      }),
+    );
   }
 
   Future<void> _autoSubmit() async {
@@ -162,36 +211,50 @@ class _MockExamPageState extends State<MockExamPage> {
     });
 
     try {
-      final MockSubmitResult result = await _api.submitMockExam(
+      // 本地交卷是一个事务：判分、回填每题、写 `mock_reports` 全在里面。
+      // 返回的卷子已经是 submitted，报告要再读一次 —— 顺便校验报告真的落库了
+      // （只拿返回值就跳报告页，等于把「报告写失败」藏起来）。
+      final LocalMockExam submitted = await submitLocalMockExam(
         widget.exam.id,
-        version: widget.exam.version,
         answers: _buildAnswers(),
-        submittedAt: DateTime.now(),
+        durationsMs: Map<String, int>.of(_spentMs),
       );
+      final MockReport report = await loadLocalMockReport(submitted.localId);
       if (!mounted) return;
-      await _goToReport(result, auto: auto);
-    } on ApiException catch (e) {
+      await _goToReport(report, auto: auto);
+    } on LocalMockExamException catch (e) {
       if (!mounted) return;
-      // 409 already_submitted：可能是另一路（如超时自动交卷）已经提交成功，
-      // 不算失败 —— 直接去读已生成的报告，而不是把用户留在答题页。
-      if (e.statusCode == 409) {
+      // 「该卷已交卷」是自动交卷与手动交卷撞车时的正常竞态（云端时代对应
+      // 409 `already_submitted`），不算失败：直接去读已生成的报告，而不是
+      // 把用户留在答题页对着一条红色 banner。
+      if (await _alreadySubmitted()) {
         await _openExistingReport();
         return;
       }
       setState(() {
         _submitting = false;
-        _bannerError = e.isNetworkError
-            ? '${e.message}\n作答仍在本机，恢复网络后可再试一次。'
-            : e.message;
+        _bannerError = e.message;
       });
-      // 网络类失败允许继续计时，否则用户会被卡死在「已超时但没交上」的状态
-      _ticker ??= Timer.periodic(const Duration(seconds: 1), (_) => _onTick());
+    } on LocalDbUnavailableException {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _bannerError = _localUnavailableMessage;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      // 这里不像云端时代那样重启 ticker：本地失败不是网络抖动，重启只会在
+      // 倒计时归零后反复自动交卷、反复失败，把错误横幅刷成噪音。
+      setState(() {
+        _submitting = false;
+        _bannerError = kLocalDbReady ? '交卷失败：$e' : _localUnavailableMessage;
+      });
     }
   }
 
   Future<void> _openExistingReport() async {
     try {
-      final MockReport report = await _api.fetchMockExamReport(widget.exam.id);
+      final MockReport report = await loadLocalMockReport(widget.exam.id);
       if (!mounted) return;
       _ticker?.cancel();
       Navigator.of(context).pushReplacement<void, void>(
@@ -201,21 +264,28 @@ class _MockExamPageState extends State<MockExamPage> {
             examId: widget.exam.id,
             report: report,
             questions: widget.questions,
+            // 这条路径是「另一路已经交卷」，本次并没有走到时间归零，不冒充超时。
             timedOut: false,
-            elapsedMs: 0,
+            elapsedMs: report.overallDurationMs ?? 0,
           ),
         ),
       );
-    } on ApiException catch (e) {
+    } on LocalMockExamException catch (e) {
       if (!mounted) return;
       setState(() {
         _submitting = false;
-        _bannerError = e.isNetworkError ? e.message : '该卷已提交，但读取报告失败：${e.message}';
+        _bannerError = '该卷已提交，但读取报告失败：${e.message}';
+      });
+    } on LocalDbUnavailableException {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _bannerError = _localUnavailableMessage;
       });
     }
   }
 
-  Future<void> _goToReport(MockSubmitResult result, {required bool auto}) async {
+  Future<void> _goToReport(MockReport report, {required bool auto}) async {
     if (auto) {
       await _showTimedOutDialog();
       if (!mounted) return;
@@ -225,10 +295,14 @@ class _MockExamPageState extends State<MockExamPage> {
         context,
         MockReportPage(
           examId: widget.exam.id,
-          report: result.report,
+          report: report,
           questions: widget.questions,
-          timedOut: result.timedOut || auto,
-          elapsedMs: result.elapsedMs,
+          // `auto` 只可能来自倒计时归零（手动交卷走 `_confirmSubmit`），
+          // 所以它本身就是「本次是否超时」的判据 —— 本地没有服务端那层宽限。
+          timedOut: auto,
+          // 报告里的 `avg_duration_ms.overall` 是每题的**平均**停留，与用时
+          // 不是一回事；传 0 让报告页回落到它自己算的口径（见报告页 usedMs）。
+          elapsedMs: report.overallDurationMs ?? 0,
         ),
       ),
     );
@@ -342,7 +416,7 @@ class _MockExamPageState extends State<MockExamPage> {
         content: const Padding(
           padding: EdgeInsets.only(top: 8),
           child: Text(
-            '退出将丢失本次作答，确定退出？',
+            '退出后这张卷仍是「未交卷」。已作答的内容会留在本机，但本轮还不支持续答，确定退出？',
             style: TextStyle(
               fontFamily: kFontFamily,
               fontSize: 13,
@@ -392,13 +466,16 @@ class _MockExamPageState extends State<MockExamPage> {
   }
 
   void _setAnswer(String value) {
+    final String questionId = _current.questionId;
     setState(() {
       if (value.trim().isEmpty) {
-        _answers.remove(_current.questionId);
+        _answers.remove(questionId);
       } else {
-        _answers[_current.questionId] = value;
+        _answers[questionId] = value;
       }
     });
+    // 落库用「原文」而不是 trim 后的值：文本题的首行缩进、空行都是作答的一部分。
+    _stash(questionId, value);
   }
 
   @override

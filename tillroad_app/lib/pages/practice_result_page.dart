@@ -12,6 +12,16 @@
 // 3) **对题折叠**：对题没有错因要写，默认折叠，只给一个「已答对 N 道」的
 //    概要。练习 R2 在展开后的每道对题上加了「已掌握 / 未掌握」标记按钮 ——
 //    用户答对之后最想做的事就是「记住了」，让这一步立刻落地。
+//
+// ── 本地轮次（任务 D1）────────────────────────────────────────────────────
+// 4) **本地轮次自己算账**：题目改成从本机 SQLite 抽之后，一轮练习里可能混着
+//    「云端没有」的题（用户离线导入的）。这类轮次整轮不上传，也就没有
+//    `PracticeSubmitResult`，统计得从本地汇总（`LocalPracticeSubmit`）来。
+//    所以本页的分数不再只有一个来源，按「云端 → 本地 → 现算」的顺序取。
+// 5) **云端写操作在本地题上降级**：`setMastery` / `createDefectTicket` 的
+//    `question_id` 是云端外键，本地题拿去请求只会 404/400。与其让用户看到
+//    「服务器错误」这种误导文案，不如当场说清「这道题还没同步到云端」，
+//    其余题照常可用 —— 一道本地题不该拖垮整页。
 import 'package:flutter/cupertino.dart';
 
 import '../api/api_client.dart' show ApiException;
@@ -19,6 +29,7 @@ import '../api/defect_api.dart';
 import '../api/practice_api.dart';
 import '../api/question_api.dart';
 import '../config/api_config.dart';
+import '../local/local.dart' show LocalPracticeSubmit;
 import '../theme/app_theme.dart';
 import 'defect_create_page.dart';
 
@@ -28,23 +39,42 @@ class PracticeResultPage extends StatefulWidget {
     required this.sessionId,
     required this.questions,
     required this.states,
-    required this.submitResult,
+    this.submitResult,
+    this.localSubmit,
     required this.source,
     this.subjectId,
     this.knowledgeNodeId,
     this.examProfileId,
     this.subjectName,
+    this.localOnlyQuestionIds = const <String>{},
   });
 
+  /// 本轮会话 id。云端轮次是服务端给的 uuid；本地轮次是
+  /// `local-<uuid>`（见 `newLocalSessionId`），两者都不要当外键用。
   final String sessionId;
   final List<PracticeQuestion> questions;
   final List<PracticeLocalAnswer> states;
-  final PracticeSubmitResult submitResult;
+
+  /// 云端 `POST /practice-sessions` 的返回值。本地轮次没有它，为 null。
+  final PracticeSubmitResult? submitResult;
+
+  /// 本地汇总（`submitPracticeLocally`）。云端轮次没有它，为 null。
+  ///
+  /// 为什么两个字段并存而不是让调用方自己 `toSubmitResult()` 再塞进
+  /// [submitResult]：结果页要能分辨「这条成绩是云端账本里的」还是
+  /// 「只在本地算的」，两者在提示文案与可用的操作上都不同。
+  final LocalPracticeSubmit? localSubmit;
+
   final PracticeSource source;
   final String? subjectId;
   final String? knowledgeNodeId;
   final String? examProfileId;
   final String? subjectName;
+
+  /// 「只在本机、云端没有」的题 id（抽题时 `isLocalOnly` 的那批）。
+  ///
+  /// 空集合 = 纯云端轮次，所有写操作照旧；非空则本页对命中的题降级处理。
+  final Set<String> localOnlyQuestionIds;
 
   @override
   State<PracticeResultPage> createState() => _PracticeResultPageState();
@@ -72,6 +102,39 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
     super.dispose();
   }
 
+  bool get _isLocalRound => widget.localOnlyQuestionIds.isNotEmpty;
+
+  bool _isLocalOnly(String questionId) =>
+      widget.localOnlyQuestionIds.contains(questionId);
+
+  /// 本页要展示的统计，三个来源按优先级取：
+  /// 云端返回值 → 本地汇总 → 从 [widget.states] 现算。
+  ///
+  /// 为什么第三档也要留：本地轮次不进 `POST /practice-sessions`，万一调用方
+  /// 只传了 states（比如以后的历史详情页），页面也不该因为拿不到
+  /// `PracticeSubmitResult` 就白屏。正确率公式与 `submitPracticeLocally`
+  /// 和后端三处必须一致（`round(correct / total * 1000) / 10`），否则同一场
+  /// 练习在不同入口会显示出两个数。
+  PracticeSubmitResult get _result {
+    final PracticeSubmitResult? fromCloud = widget.submitResult;
+    if (fromCloud != null) return fromCloud;
+    final LocalPracticeSubmit? fromLocal = widget.localSubmit;
+    if (fromLocal != null) {
+      return fromLocal.toSubmitResult(sessionId: widget.sessionId);
+    }
+    final int total = widget.states.length;
+    final int correct = _right.length;
+    return PracticeSubmitResult(
+      sessionId: widget.sessionId,
+      total: total,
+      correct: correct,
+      wrong: _wrong.length,
+      unjudged: _unjudged.length,
+      accuracy: total > 0 ? (correct / total * 1000).round() / 10 : 0.0,
+      createdAt: null,
+    );
+  }
+
   PracticeQuestion _questionOf(String questionId) {
     for (final PracticeQuestion q in widget.questions) {
       if (q.id == questionId) return q;
@@ -97,8 +160,23 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
         .toList(growable: false);
   }
 
+  /// 本地题上的云端写操作统一走这里：说清原因，不假装成功。
+  void _showLocalOnlyNotice(String action) {
+    _showMessage(
+      '这道题还只在本机',
+      '$action需要云端题目 id，而这道题是离线导入、还没同步到云端的。\n'
+      '等这道题同步成功后再来标记即可 —— 本轮成绩已经算进去了。',
+    );
+  }
+
   /// 「去归因」：跳建单页，把题目和错因预填好。
   Future<void> _goAttribute(PracticeLocalAnswer a) async {
+    // 建单页会把 question_id 直接发给服务端（缺陷单要挂在云端的题上），
+    // 本地 id 发过去必然失败，所以在跳转前就拦住。
+    if (_isLocalOnly(a.questionId)) {
+      _showLocalOnlyNotice('给这道题归因');
+      return;
+    }
     final PracticeQuestion q = _questionOf(a.questionId);
     if (widget.examProfileId == null ||
         widget.subjectId == null ||
@@ -131,6 +209,12 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
   /// 「公共题不能标记」，而不是静默失败。
   Future<void> _markMastered(PracticeLocalAnswer a) async {
     if (_marking.contains(a.questionId)) return;
+    // 先拦本地题：不值得为它发一个注定 404 的请求，用户看到的会是
+    // 「服务器错误」，而真正的原因是「这道题云端还没有」。
+    if (_isLocalOnly(a.questionId)) {
+      _showLocalOnlyNotice('标记掌握度');
+      return;
+    }
     setState(() => _marking.add(a.questionId));
     try {
       await _questionApi.setMastery(id: a.questionId, mastered: true);
@@ -151,6 +235,12 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
   /// 自己去缺陷单页再选一次题省事得多。
   Future<void> _markUnmastered(PracticeLocalAnswer a) async {
     if (_marking.contains(a.questionId)) return;
+    if (_isLocalOnly(a.questionId)) {
+      // 这条路径要写两次云端（mastery + 缺陷单），本地题两次都会失败，
+      // 所以连确认弹窗都不弹 —— 弹了也是白弹。
+      _showLocalOnlyNotice('标记未掌握并建缺陷单');
+      return;
+    }
     final PracticeQuestion q = _questionOf(a.questionId);
     final bool ok = await _confirm(
       '将创建一条缺陷单，并标记该题未掌握',
@@ -198,13 +288,26 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
 
   /// 「全部标记已掌握」（练习 R2）：把展开后的对题批量标为已掌握。
   Future<void> _markAllMastered() async {
+    // 本地题不进批处理：它们发出去也是失败，还会把「部分成功」的文案搅浑
+    // （用户会以为是自己网络的问题）。单独数出来，结尾如实告知。
+    final List<PracticeLocalAnswer> skippedLocal = _right
+        .where((PracticeLocalAnswer a) =>
+            _mastery[a.questionId] == null && _isLocalOnly(a.questionId))
+        .toList(growable: false);
     final List<PracticeLocalAnswer> pending = _right
         .where((PracticeLocalAnswer a) =>
             _mastery[a.questionId] == null &&
+            !_isLocalOnly(a.questionId) &&
             _questionOf(a.questionId).isMine)
         .toList(growable: false);
     if (pending.isEmpty) {
-      _showMessage('无需标记', '本次答对的题都已经标为「已掌握」了。');
+      _showMessage(
+        '无需标记',
+        skippedLocal.isEmpty
+            ? '本次答对的题都已经标为「已掌握」了。'
+            : '答对的题里没有可以标记的：${skippedLocal.length} 道还只在本机，'
+                '其余都已标过。',
+      );
       return;
     }
     int ok = 0;
@@ -220,10 +323,16 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
     }
     if (!mounted) return;
     setState(() {});
+    final String skippedNote = skippedLocal.isEmpty
+        ? ''
+        : '另有 ${skippedLocal.length} 道只在本机、还没同步到云端，暂不能标记。';
     if (failed == 0) {
-      _showMessage('已标记', '已把 $ok 道答对的题标为「已掌握」。');
+      _showMessage('已标记', '已把 $ok 道答对的题标为「已掌握」。$skippedNote');
     } else {
-      _showMessage('部分成功', '$ok 道已标记，$failed 道没成功（可能是公共题）。');
+      _showMessage(
+        '部分成功',
+        '$ok 道已标记，$failed 道没成功（可能是公共题）。$skippedNote',
+      );
     }
   }
 
@@ -292,7 +401,7 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
 
   @override
   Widget build(BuildContext context) {
-    final PracticeSubmitResult r = widget.submitResult;
+    final PracticeSubmitResult r = _result;
     return CupertinoPageScaffold(
       backgroundColor: AppColors.groupedBackground,
       navigationBar: const CupertinoNavigationBar(
@@ -316,6 +425,10 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
           ),
           children: <Widget>[
             _buildScoreCard(r),
+            if (_isLocalRound) ...<Widget>[
+              const SizedBox(height: 12),
+              _buildLocalRoundNote(),
+            ],
             const SizedBox(height: 20),
             if (_wrong.isNotEmpty) ...<Widget>[
               _buildSectionTitle('错题（${_wrong.length}）'),
@@ -382,6 +495,27 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  /// 本地轮次的说明条：成绩有效，但别让用户以为「云端历史里有这条」。
+  Widget _buildLocalRoundNote() {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(AppRadii.card),
+      ),
+      child: const Text(
+        '本轮练习已保存在本地。其中有题目还只在本机，所以这一轮没有上传云端，'
+        '成绩只按本地判分计算；这些题的掌握度标记与归因要等同步到云端后才能做。',
+        style: TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: 13,
+          height: 1.5,
+          color: AppColors.secondaryLabel,
+        ),
       ),
     );
   }
