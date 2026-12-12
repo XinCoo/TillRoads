@@ -562,7 +562,53 @@ async function setQuestionHidden(ctx, id) {
   }
   return ok({ question_id: id, hidden: body.hidden });
 }
+/**
+ * PATCH /questions/batch/hide —— 批量隐藏 / 批量取消隐藏（m37208 需求①）。
+ *
+ * body: { "ids": ["uuid", ...], "hidden": true|false }
+ *
+ * 为什么不能逐题调 PATCH /questions/:id/hide：
+ *   * N 道题 = N 个事务 + N 次往返，手机上就是 N 秒的转圈；
+ *   * 中途失败会留下「一半隐藏一半没隐藏」的中间态，用户无法判断要重试什么。
+ *
+ * 可见性口径：只能隐藏「自己看得见的题」—— 公共题与自己导入的题；
+ * 别人的私有题被静默跳过（计入响应里的 skipped），与批量标签/批量改归属同口径。
+ * 不带 version：隐藏是可见性偏好，不是内容修改，不会与别人的编辑冲突。
+ */
+async function setQuestionsHiddenBatch(ctx) {
 
+  if (!ctx.authUserId) {
+    return fail('unauthorized', 401, { message: '批量隐藏需要有效的 Bearer Token' });
+  }
+  const body = ctx.body ?? {};
+  if (typeof body.hidden !== 'boolean') {
+    return fail('INVALID_HIDDEN', 400, { message: 'hidden 必须是布尔值（true / false）' });
+  }
+  // 与其它批量端点一致：ids 允许混进非字符串，过滤掉而不是整批 400。
+  const ids = Array.isArray(body.ids) ? body.ids.filter((v) => typeof v === 'string' && v !== '') : [];
+  if (ids.length === 0) {
+    return fail('EMPTY_IDS', 400, { message: 'ids 不能为空' });
+  }
+
+  // 一条语句写完整批：隐藏表是 (user_id, question_id) 幂等 upsert，
+  // 不需要分批 —— 与批量标签/批量恢复一样走单条 SQL。
+  const hiddenCount = await withTransaction(ctx.pool, (client) =>
+    hiddenRepo.hideQuestions(client, {
+      userId: ctx.authUserId,
+      questionIds: ids,
+      hidden: body.hidden,
+    }),
+  );
+
+  // 取消隐藏时「没隐藏过」不算错（幂等）；隐藏时「看不见的题」也不算错。
+  // 两种情况下 requested - 实际行数 就是 skipped。
+  return ok({
+    updated: hiddenCount,
+    requested: ids.length,
+    skipped: Math.max(0, ids.length - hiddenCount),
+    hidden: body.hidden,
+  });
+}
 /**
  * DELETE /questions/batch —— 批量软删（m26090 练习模式 R3 / m31124 批次删除）。
  *
@@ -795,6 +841,12 @@ export async function match(method, seg, ctx) {
   //     被通用分支抢走就会拿 'batch' 当 uuid 查，PG 报 22P02 → 被 httpError 吞成 500。
   if (method === 'PATCH' && seg.length === 2 && seg[0] === 'questions' && seg[1] === 'batch') {
     return updateQuestionsAssignmentBatch(ctx);
+  }
+  //   PATCH /questions/batch/hide —— 批量隐藏 / 取消隐藏（m37208 需求①）
+  //   ★ 与 /batch/restore 同理：必须排在 /batch 与 /:id/hide **之前**。
+  //     seg[2] 同样是 'hide'，被 :id/hide 抢走会把 'batch' 当 uuid → 22P02 → 500。
+  if (method === 'PATCH' && seg.length === 3 && seg[0] === 'questions' && seg[1] === 'batch' && seg[2] === 'hide') {
+    return setQuestionsHiddenBatch(ctx);
   }
 
   //   PATCH /questions/:id/restore —— 恢复软删的题

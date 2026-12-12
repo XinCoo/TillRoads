@@ -1011,6 +1011,25 @@ class QuestionApi {
     );
   }
 
+  /// ★ m37208 需求①：批量隐藏 / 批量取消隐藏。
+  ///
+  /// `PATCH /questions/batch/hide`，body `{ ids, hidden }`。
+  /// 后端只处理「你看得见的题」（公共题 + 自己导入的），别人的私有题静默跳过，
+  /// 差额体现在 [BatchResult.skipped] 里 —— 与批量标签/批量改归属同口径。
+  ///
+  /// 不逐题循环调 [setHidden]：那是 N 个事务 N 次往返，还会留下中间态。
+  Future<BatchResult> setQuestionsHiddenBatch({
+    required List<String> ids,
+    required bool hidden,
+  }) async {
+    final Object? raw = await _client.patch(
+      '/questions/batch/hide',
+      body: <String, Object?>{'ids': ids, 'hidden': hidden},
+    );
+    if (raw is! Map) throw ApiException('批量隐藏响应不是 JSON 对象', body: raw);
+    return BatchResult.fromJson(raw.cast<String, Object?>());
+  }
+
   /// ★ m26090（R3）：批量软删：`DELETE /questions/batch`。
   ///
   /// 返回 `BatchResult{requested, deleted, skipped}` ——

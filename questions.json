@@ -1,0 +1,1290 @@
+[
+  {
+    "subject": "英语四六级",
+    "node": "写作/观点论证",
+    "type": "subjective",
+    "stem": "Suppose it is proposed that university students should be required to participate in at least one research project. You are now to write a response by stating what you think of the proposal in terms of its necessity and practicality. You will have 30 minutes to write the response. You should write at least 120 words but not more than 180 words.",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "写作",
+      "议论文"
+    ],
+    "is_subjective": true,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/选词填空",
+    "type": "material",
+    "stem": "One of the biggest controversies over the Industrial Revolution is how it affected the working class. The oldest debates were over whether the standards of living rose or fell. Those that believed they fell claimed that the capitalists  （  ）26  every ounce of surplus they could from the working class. Those that believed the standards of living rose claimed that the environment was consumer-friendly, with more and more goods  （  ）27  to the working class every year.\nToday's historians agree that overall, the standards of living  （  ）28  . They do not agree, however, on when this improvement  （  ）29  .\nIn an effort to solve this controversy, historians have attempted to define  （  ）30  what \"standard of living\" means. They all seem to agree that it should mean happiness, but happiness is impossible to measure. Instead, historians  （  ）31  use \"real income\" as the measure for the standards of living. Real income is money  （  ）32  and then adjusted according to the cost of living. However, it does not take into account unemployment, pollution, health, life expectancy, or free time.\nAfter  （  ）33  debate and analysis of the average income, historians have agreed to disagree on whether there was rapid or slow economic growth during the Industrial Revolution. Instead, they have decided to  （  ）34  how the Industrial Revolution was affected by other events. They have determined that the Industrial Revolution had an overall positive  （  ）35  , but it quite possibly was neutralized by negative events such as wars, high taxes, and rapid population growth.\n\nA) available\nB) deteriorating\nC) earned\nD) effect\nE) enhance\nF) exactly\nG) exhausting\nH) experience\nI) increased\nJ) interpret\nK) occurred\nL) peculiar\nM) probably\nN) squeezed\nO) typically",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "选词填空",
+      "词义辨析"
+    ],
+    "is_subjective": true,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/选词填空",
+    "type": "fill",
+    "stem": "Those that believed they fell claimed that the capitalists （  ）26 every ounce of surplus they could from the working class.",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "选词填空"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/选词填空",
+    "type": "fill",
+    "stem": "Those that believed the standards of living rose claimed that the environment was consumer-friendly, with more and more goods （  ）27 to the working class every year.",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "选词填空"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/选词填空",
+    "type": "fill",
+    "stem": "Today's historians agree that overall, the standards of living （  ）28 .",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "选词填空"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/选词填空",
+    "type": "fill",
+    "stem": "They do not agree, however, on when this improvement （  ）29 .",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "选词填空"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/选词填空",
+    "type": "fill",
+    "stem": "In an effort to solve this controversy, historians have attempted to define （  ）30 what \"standard of living\" means.",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "选词填空"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/选词填空",
+    "type": "fill",
+    "stem": "Instead, historians （  ）31 use \"real income\" as the measure for the standards of living.",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "选词填空"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/选词填空",
+    "type": "fill",
+    "stem": "Real income is money （  ）32 and then adjusted according to the cost of living.",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "选词填空"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/选词填空",
+    "type": "fill",
+    "stem": "After （  ）33 debate and analysis of the average income, historians have agreed to disagree on whether there was rapid or slow economic growth during the Industrial Revolution.",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "选词填空"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/选词填空",
+    "type": "fill",
+    "stem": "Instead, they have decided to （  ）34 how the Industrial Revolution was affected by other events.",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "选词填空"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/选词填空",
+    "type": "fill",
+    "stem": "They have determined that the Industrial Revolution had an overall positive （  ）35 , but it quite possibly was neutralized by negative events such as wars, high taxes, and rapid population growth.",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "选词填空"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/长篇阅读",
+    "type": "material",
+    "stem": "The Star Quality of New Zealand's Great Barrier Island\nA)  I was glad I had such terrible jetlag. Wide awake at 3:30 am with our nine-year-old daughter on our lodge balcony, I stared for hours at the most incredible night sky I've ever seen before the dawn slowly started to rub out the stars on the horizon and the multiple shooting stars faded away.\nB)  We were going to my wife's big family reunion in Auckland, New Zealand, but when we found out that Great Barrier Island, just off the coast, had been recently awarded Dark Sky Sanctuary status—a typically remote area that has an \"exceptional or distinguished quality of starry nights\"—we thought it would be the perfect place to relax before our busy schedule. It's the first island and only the fourth location in the world to achieve this status.\nC)  After a 28-hour flight with two travel-sick children, our hearts sank when we saw the tiny twin engine 10-seater that was to take us the 90km across the Hauraki Gulf to Great Barrier Island. But we needn't have worried. Whether it was the gravity force of the plane climbing or the noise of the engine, it put our three-year-old daughter instantly to sleep until we bumped down on the grass at Claris Airport. Our first empty sick bag against all the odds…Things were looking up.\nD)  Great Barrier Island has no public facilities and the 950 people living there (though only about half permanently) rely on solar and wind energy, and bottled gas for cooking. There are no streetlights. There are no cash machines or banks. The police force comprises a husband and wife, and there's one postman. It's not just the lack of light but the lack of noise that's so delightful on this unique and gorgeous scene. It was first discovered by East Polynesians about 700 years ago and the Maori name for the island is Aotea. Captain Cook gave the island its European name, because it acts as a barrier between the Pacific and the Hauraki Gulf.\nE)  The climate here is subtropical(亚热带的) like Auckland's. The island boasts a beautiful wilderness with dense forests, glorious, unspoilt sandy beaches and plenty of bays and a few mountainous areas where there are good walking tracks among the wetlands and valleys. You can birdwatch, dive, surf and boat. The best beaches are on the eastern side of the island where the surf is better, too. The sheltered western side is where you'll find the best diving and boating. Lots of people come here for the fantastic fishing spots around the island. Like a lot of spots in New Zealand, there are whale-watching trips and you might just catch sight of sharks.\nF)  It's rare to find an island that really does feel undiscovered—but this is it. When one of my wife's relations, who comes here regularly, found out that we'd been there, he whispered to us, only half-joking: \"Shh—don't tell anyone!\" The locals are a relaxed and friendly bunch—a lot of them told us that it's like what Waiheke Island (now in effect a suburb of Auckland) was in the 1970s when it was a commune of artists and people wanting to escape the city.\nG)  Our guide for some of our stay was the inestimable Hilde Hoven, a Dark Sky ambassador who runs Good Heavens with Deborah Kilgallon and Orla Cumisky. They bring their Dobsonian telescope and beanbags (it's hard work staring up wide-eyed in wonder without neck support) and, our elder daughter was glad to hear, hot chocolate to wherever you are on the island. \"It's odd but when the light readings were done,\" said Hilde, explaining how the island was awarded its special status, \"they found there was more light pollution on the northern side coming from Fiji, which is about 3,000km away, than Auckland to the south. It's pretty dark!\"\nH)  Beginning their astronomical PowerPoint demonstration using a green laser pointer, Hilde and Orla showed us the Messier 4 spherical cluster(星团) with white dwarf stars(白矮星), Saturn and its rings, the Southern Cross and the Milky Way, which stretched across the sky. Our daughter was especially taken with Hilde's narrating of the Maori myth of Māui's fish hook to explain the shape of Scorpius. In the fable, Māui hauled the North Island of New Zealand from the bottom of the ocean with his hook.\nI)  We stayed at Mount St Paul's Estate, a luxurious lodge run by the friendly Chris and Teara, both from Canada. Teara used to be a chef at the Langham in Auckland and so dinner, eaten around a huge circular table (made of one of the most ancient trees in the world), was every bit as mouth-watering as you'd expect. Eating pancakes on the balcony overlooking the unspoilt white sandy beach was a great way to start the day.\nJ)  Another highlight was an hour-long walk to Kaitoke hot pools in the centre of the island, through wetlands and a forest, where we whiled away a good hour sitting in the pools shaded from the heat by layers of delicate umbrella-like plants.\nK)  We also loved visiting the potter(陶艺家) Sarah Harrison, who showed us round her studio at Shoal Bay harbour, and her many pots and jugs, plates and bowls and colourful mosaics(马赛克). In her work, she also uses a lot of materials found on the beach. Our elder daughter loved the gorgeous hidden pool at Medlands beach where the water is separated from the sea in a private rock pool. Other high points were the ancient pōhutukawa trees and the incredible views of Okiwi Basin and Whangapoua beach from the top of Windy Canyon, just a 10-minute hike through a narrow valley up some steep wooden steps on the eastern side of the island.\nL)  Apparently the island council turned down famous musician Paul McCartney's application to buy a property at Great Barrier Island because of the unwelcome attention he would have brought. You can see why he wanted to come here; equally, the island knows exactly what kind of star watching it prefers.",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "长篇阅读",
+      "信息匹配"
+    ],
+    "is_subjective": true,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/长篇阅读",
+    "type": "choice",
+    "stem": "The author's daughter slept throughout the last leg of their flight to Great Barrier Island.",
+    "options": [
+      {
+        "key": "A",
+        "text": "Paragraph A"
+      },
+      {
+        "key": "B",
+        "text": "Paragraph B"
+      },
+      {
+        "key": "C",
+        "text": "Paragraph C"
+      },
+      {
+        "key": "D",
+        "text": "Paragraph D"
+      },
+      {
+        "key": "E",
+        "text": "Paragraph E"
+      },
+      {
+        "key": "F",
+        "text": "Paragraph F"
+      },
+      {
+        "key": "G",
+        "text": "Paragraph G"
+      },
+      {
+        "key": "H",
+        "text": "Paragraph H"
+      },
+      {
+        "key": "I",
+        "text": "Paragraph I"
+      },
+      {
+        "key": "J",
+        "text": "Paragraph J"
+      },
+      {
+        "key": "K",
+        "text": "Paragraph K"
+      },
+      {
+        "key": "L",
+        "text": "Paragraph L"
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "信息匹配"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/长篇阅读",
+    "type": "choice",
+    "stem": "The lodge where the author stayed provided very delicious food.",
+    "options": [
+      {
+        "key": "A",
+        "text": "Paragraph A"
+      },
+      {
+        "key": "B",
+        "text": "Paragraph B"
+      },
+      {
+        "key": "C",
+        "text": "Paragraph C"
+      },
+      {
+        "key": "D",
+        "text": "Paragraph D"
+      },
+      {
+        "key": "E",
+        "text": "Paragraph E"
+      },
+      {
+        "key": "F",
+        "text": "Paragraph F"
+      },
+      {
+        "key": "G",
+        "text": "Paragraph G"
+      },
+      {
+        "key": "H",
+        "text": "Paragraph H"
+      },
+      {
+        "key": "I",
+        "text": "Paragraph I"
+      },
+      {
+        "key": "J",
+        "text": "Paragraph J"
+      },
+      {
+        "key": "K",
+        "text": "Paragraph K"
+      },
+      {
+        "key": "L",
+        "text": "Paragraph L"
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "信息匹配"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/长篇阅读",
+    "type": "choice",
+    "stem": "Many people are attracted to Great Barrier Island because of the incredible fishing sites around it.",
+    "options": [
+      {
+        "key": "A",
+        "text": "Paragraph A"
+      },
+      {
+        "key": "B",
+        "text": "Paragraph B"
+      },
+      {
+        "key": "C",
+        "text": "Paragraph C"
+      },
+      {
+        "key": "D",
+        "text": "Paragraph D"
+      },
+      {
+        "key": "E",
+        "text": "Paragraph E"
+      },
+      {
+        "key": "F",
+        "text": "Paragraph F"
+      },
+      {
+        "key": "G",
+        "text": "Paragraph G"
+      },
+      {
+        "key": "H",
+        "text": "Paragraph H"
+      },
+      {
+        "key": "I",
+        "text": "Paragraph I"
+      },
+      {
+        "key": "J",
+        "text": "Paragraph J"
+      },
+      {
+        "key": "K",
+        "text": "Paragraph K"
+      },
+      {
+        "key": "L",
+        "text": "Paragraph L"
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "信息匹配"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/长篇阅读",
+    "type": "choice",
+    "stem": "A well-known artist failed to purchase a house on Great Barrier Island.",
+    "options": [
+      {
+        "key": "A",
+        "text": "Paragraph A"
+      },
+      {
+        "key": "B",
+        "text": "Paragraph B"
+      },
+      {
+        "key": "C",
+        "text": "Paragraph C"
+      },
+      {
+        "key": "D",
+        "text": "Paragraph D"
+      },
+      {
+        "key": "E",
+        "text": "Paragraph E"
+      },
+      {
+        "key": "F",
+        "text": "Paragraph F"
+      },
+      {
+        "key": "G",
+        "text": "Paragraph G"
+      },
+      {
+        "key": "H",
+        "text": "Paragraph H"
+      },
+      {
+        "key": "I",
+        "text": "Paragraph I"
+      },
+      {
+        "key": "J",
+        "text": "Paragraph J"
+      },
+      {
+        "key": "K",
+        "text": "Paragraph K"
+      },
+      {
+        "key": "L",
+        "text": "Paragraph L"
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "信息匹配"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/长篇阅读",
+    "type": "choice",
+    "stem": "Unable to fall asleep after a long flight, the author was pleased to enjoy the most gorgeous view of the night sky in his life.",
+    "options": [
+      {
+        "key": "A",
+        "text": "Paragraph A"
+      },
+      {
+        "key": "B",
+        "text": "Paragraph B"
+      },
+      {
+        "key": "C",
+        "text": "Paragraph C"
+      },
+      {
+        "key": "D",
+        "text": "Paragraph D"
+      },
+      {
+        "key": "E",
+        "text": "Paragraph E"
+      },
+      {
+        "key": "F",
+        "text": "Paragraph F"
+      },
+      {
+        "key": "G",
+        "text": "Paragraph G"
+      },
+      {
+        "key": "H",
+        "text": "Paragraph H"
+      },
+      {
+        "key": "I",
+        "text": "Paragraph I"
+      },
+      {
+        "key": "J",
+        "text": "Paragraph J"
+      },
+      {
+        "key": "K",
+        "text": "Paragraph K"
+      },
+      {
+        "key": "L",
+        "text": "Paragraph L"
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "信息匹配"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/长篇阅读",
+    "type": "choice",
+    "stem": "Great Barrier Island is compared to another island which attracted a lot of artists and people who wished to stay away from city life half a century ago.",
+    "options": [
+      {
+        "key": "A",
+        "text": "Paragraph A"
+      },
+      {
+        "key": "B",
+        "text": "Paragraph B"
+      },
+      {
+        "key": "C",
+        "text": "Paragraph C"
+      },
+      {
+        "key": "D",
+        "text": "Paragraph D"
+      },
+      {
+        "key": "E",
+        "text": "Paragraph E"
+      },
+      {
+        "key": "F",
+        "text": "Paragraph F"
+      },
+      {
+        "key": "G",
+        "text": "Paragraph G"
+      },
+      {
+        "key": "H",
+        "text": "Paragraph H"
+      },
+      {
+        "key": "I",
+        "text": "Paragraph I"
+      },
+      {
+        "key": "J",
+        "text": "Paragraph J"
+      },
+      {
+        "key": "K",
+        "text": "Paragraph K"
+      },
+      {
+        "key": "L",
+        "text": "Paragraph L"
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "信息匹配"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/长篇阅读",
+    "type": "choice",
+    "stem": "One most memorable part of the author's visit to Great Barrier Island was a one-hour walk to its centre's hot springs.",
+    "options": [
+      {
+        "key": "A",
+        "text": "Paragraph A"
+      },
+      {
+        "key": "B",
+        "text": "Paragraph B"
+      },
+      {
+        "key": "C",
+        "text": "Paragraph C"
+      },
+      {
+        "key": "D",
+        "text": "Paragraph D"
+      },
+      {
+        "key": "E",
+        "text": "Paragraph E"
+      },
+      {
+        "key": "F",
+        "text": "Paragraph F"
+      },
+      {
+        "key": "G",
+        "text": "Paragraph G"
+      },
+      {
+        "key": "H",
+        "text": "Paragraph H"
+      },
+      {
+        "key": "I",
+        "text": "Paragraph I"
+      },
+      {
+        "key": "J",
+        "text": "Paragraph J"
+      },
+      {
+        "key": "K",
+        "text": "Paragraph K"
+      },
+      {
+        "key": "L",
+        "text": "Paragraph L"
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "信息匹配"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/长篇阅读",
+    "type": "choice",
+    "stem": "Great Barrier Island has officially been recognized for its extraordinary starry nights.",
+    "options": [
+      {
+        "key": "A",
+        "text": "Paragraph A"
+      },
+      {
+        "key": "B",
+        "text": "Paragraph B"
+      },
+      {
+        "key": "C",
+        "text": "Paragraph C"
+      },
+      {
+        "key": "D",
+        "text": "Paragraph D"
+      },
+      {
+        "key": "E",
+        "text": "Paragraph E"
+      },
+      {
+        "key": "F",
+        "text": "Paragraph F"
+      },
+      {
+        "key": "G",
+        "text": "Paragraph G"
+      },
+      {
+        "key": "H",
+        "text": "Paragraph H"
+      },
+      {
+        "key": "I",
+        "text": "Paragraph I"
+      },
+      {
+        "key": "J",
+        "text": "Paragraph J"
+      },
+      {
+        "key": "K",
+        "text": "Paragraph K"
+      },
+      {
+        "key": "L",
+        "text": "Paragraph L"
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "信息匹配"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/长篇阅读",
+    "type": "choice",
+    "stem": "Great Barrier Island is not connected to any public power supply lines.",
+    "options": [
+      {
+        "key": "A",
+        "text": "Paragraph A"
+      },
+      {
+        "key": "B",
+        "text": "Paragraph B"
+      },
+      {
+        "key": "C",
+        "text": "Paragraph C"
+      },
+      {
+        "key": "D",
+        "text": "Paragraph D"
+      },
+      {
+        "key": "E",
+        "text": "Paragraph E"
+      },
+      {
+        "key": "F",
+        "text": "Paragraph F"
+      },
+      {
+        "key": "G",
+        "text": "Paragraph G"
+      },
+      {
+        "key": "H",
+        "text": "Paragraph H"
+      },
+      {
+        "key": "I",
+        "text": "Paragraph I"
+      },
+      {
+        "key": "J",
+        "text": "Paragraph J"
+      },
+      {
+        "key": "K",
+        "text": "Paragraph K"
+      },
+      {
+        "key": "L",
+        "text": "Paragraph L"
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "信息匹配"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/长篇阅读",
+    "type": "choice",
+    "stem": "It is strange that light pollution on Great Barrier Island mainly comes from a faraway island to the north.",
+    "options": [
+      {
+        "key": "A",
+        "text": "Paragraph A"
+      },
+      {
+        "key": "B",
+        "text": "Paragraph B"
+      },
+      {
+        "key": "C",
+        "text": "Paragraph C"
+      },
+      {
+        "key": "D",
+        "text": "Paragraph D"
+      },
+      {
+        "key": "E",
+        "text": "Paragraph E"
+      },
+      {
+        "key": "F",
+        "text": "Paragraph F"
+      },
+      {
+        "key": "G",
+        "text": "Paragraph G"
+      },
+      {
+        "key": "H",
+        "text": "Paragraph H"
+      },
+      {
+        "key": "I",
+        "text": "Paragraph I"
+      },
+      {
+        "key": "J",
+        "text": "Paragraph J"
+      },
+      {
+        "key": "K",
+        "text": "Paragraph K"
+      },
+      {
+        "key": "L",
+        "text": "Paragraph L"
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "信息匹配"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/仔细阅读",
+    "type": "material",
+    "stem": "Is organic food worth the higher price? It's the classic grocery store dilemma. On the one hand, your family dinner table deserves only the best. On the other hand, your wallet can only stretch so far.\nWhether or not to buy organic is a personal decision, said Mike von Massow, professor of Food Agriculture.\nScience won't give a clear-cut answer to the question of whether organic food is \"better\". There are often trade-offs(权衡) and answers become less definitive depending on the product under consideration.\nOne thing is definitive: Organic and conventionally grown food are equally nutritious. From a nutrition point of view, there is no difference between organic and traditionally grown products.\nOrganic products don't necessarily have fewer pesticides(杀虫剂)—in fact, they may have more. There is also no big difference between organic and non-organic products from a food-safety perspective. Even organic growers use pesticides. Testing shows little if any pesticide remains on conventionally grown products.\nIn fact, organic farmers often use larger quantities of pesticide because they can only use the natural variety of insect-killers. Chemical pesticides generally kill a much wider range of pests(害虫) than any single natural pesticide.\nThe use of animal waste in organic agriculture can also be a factor in the spread of bacteria like E. coli and salmonella. Over the past 10 years, Canada has seen more food-safety recalls for organic products, proportionally, than for conventional products.\nOn the whole, organic agriculture may have a smaller environmental footprint. That's mostly because the risk of groundwater contamination from organic farming is lower. Organic farmers never use neonics, the controversial pesticides that have been linked to shrinking bee populations worldwide.\nTraditional agriculture has been making \"dramatic improvements\" to reduce its impact on the environment.\nIt isn't a black-and-white picture, though.\nOrganic farming is much less efficient when it comes to land use, although yields vary considerably depending on the crop.\nOn the other hand, advocates of organic farming argue yields and efficiency could be significantly improved if the food industry devoted as much research and money to organic farming as it does conventional agriculture.",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "仔细阅读",
+      "有机食品"
+    ],
+    "is_subjective": true,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/仔细阅读",
+    "type": "choice",
+    "stem": "What is the classic grocery store dilemma?",
+    "options": [
+      {
+        "key": "A",
+        "text": "Whether or not one should eat organic food."
+      },
+      {
+        "key": "B",
+        "text": "Whether or not one can stretch their wallet far."
+      },
+      {
+        "key": "C",
+        "text": "Organic food costs more but it certainly tastes better."
+      },
+      {
+        "key": "D",
+        "text": "One wants the best food but their budget is limited."
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "仔细阅读",
+      "细节理解"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/仔细阅读",
+    "type": "choice",
+    "stem": "What do we learn about organic food from science?",
+    "options": [
+      {
+        "key": "A",
+        "text": "Whether it is any better remains uncertain."
+      },
+      {
+        "key": "B",
+        "text": "Whether it is healthier is under consideration."
+      },
+      {
+        "key": "C",
+        "text": "Whether it is more nutritious than conventional food is arguable."
+      },
+      {
+        "key": "D",
+        "text": "Whether it is going to replace conventional food is still unclear."
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "仔细阅读",
+      "细节理解"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/仔细阅读",
+    "type": "choice",
+    "stem": "What does the passage say about organic and non-organic products as far as food safety is concerned?",
+    "options": [
+      {
+        "key": "A",
+        "text": "Their difference is the conventions used to test them."
+      },
+      {
+        "key": "B",
+        "text": "They differ in how much pesticide remains on them."
+      },
+      {
+        "key": "C",
+        "text": "One relies on pesticides whereas the other does not."
+      },
+      {
+        "key": "D",
+        "text": "There is no substantial difference between the two."
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "仔细阅读",
+      "细节理解"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/仔细阅读",
+    "type": "choice",
+    "stem": "What does the author say about organic farming?",
+    "options": [
+      {
+        "key": "A",
+        "text": "It may be blamed for the shrinking bee populations in the world."
+      },
+      {
+        "key": "B",
+        "text": "It minimizes the use of controversial pesticides in its operations."
+      },
+      {
+        "key": "C",
+        "text": "It may impact the environment less than conventional farming."
+      },
+      {
+        "key": "D",
+        "text": "It contaminates groundwater as much as conventional farming."
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "仔细阅读",
+      "细节理解"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/仔细阅读",
+    "type": "choice",
+    "stem": "What do advocates of organic farming argue about its yields and efficiency?",
+    "options": [
+      {
+        "key": "A",
+        "text": "They would increase quickly with the emergence of new technologies."
+      },
+      {
+        "key": "B",
+        "text": "They would improve remarkably with more research and investment."
+      },
+      {
+        "key": "C",
+        "text": "They would be achieved along with enormous health benefits."
+      },
+      {
+        "key": "D",
+        "text": "They would considerably lower the cost to the environment."
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "仔细阅读",
+      "细节理解"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/仔细阅读",
+    "type": "material",
+    "stem": "It is still controversial whether we are fundamentally generous or selfish and whether these tendencies are shaped by our genes or environment.\nSome evidence points to humans being born cooperative. At later stages in life we routinely work together to reach goals and help out in times of need.\nYet instances of selfish behavior are also plenty. One recent study tested people's willingness to set aside selfish interests to reach a greater good. It found that being selfish was more advantageous than cooperating. The benefit may be short-lived, however. Another study showed that players who cooperated did better in the long run.\nIt seems that human nature supports both pro-social and selfish traits(特征). Genetic studies have made some progress toward identifying their biological roots. By comparing identical twins, who share nearly 100 percent of their genes, and non-identical twins, who share about half, researchers have found overwhelming evidence for genetic effects on behaviors. In these twin studies, identical and non-identical twins are asked, for example, to split a sum of money with a peer. Such studies often also rely on careful psychological assessments and DNA analysis.\nOther work highlights specific genes as key players. My colleagues and I recently identified a gene linked to altruistic(利他的) behavior and found that a particular variant of it was associated with more selfish behavior in preschoolers.\nAccording to evolutionary scientists, cooperative behavior may have evolved first among relatives to promote the continuation of their genetic line. As communities diversified, mutual support could have broadened to include individuals not linked by blood. Another possibility is that humans cooperate to gain some advantage, such as boosting reputation. Finally, evolutionary processes take place at the group level. Groups of highly cooperative individuals have higher chances of survival because they can work together to reach goals that are unattainable to less cooperative groups.\nYet almost no behavior is entirely genetic, even among identical twins. Culture, schooling and parenting are important determinants of cooperation. Thus, the degree to which we act cooperatively or selfishly is unique to each individual and depends on a variety of genetic and environmental influences.",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "仔细阅读",
+      "基因与环境"
+    ],
+    "is_subjective": true,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/仔细阅读",
+    "type": "choice",
+    "stem": "What is the finding of one recent study about being selfish?",
+    "options": [
+      {
+        "key": "A",
+        "text": "It may bring certain benefits in the short term."
+      },
+      {
+        "key": "B",
+        "text": "It usually yields more disadvantages than advantages."
+      },
+      {
+        "key": "C",
+        "text": "It serves individual interest rather than a collective's."
+      },
+      {
+        "key": "D",
+        "text": "It may give way to cooperating in the long run."
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "仔细阅读",
+      "推理判断"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/仔细阅读",
+    "type": "choice",
+    "stem": "What have researchers found by studying identical and non-identical twins?",
+    "options": [
+      {
+        "key": "A",
+        "text": "They are overwhelmingly different in the amounts of genes."
+      },
+      {
+        "key": "B",
+        "text": "One's behavior is largely determined by their genetic traits."
+      },
+      {
+        "key": "C",
+        "text": "One's biological roots can be identified by their genes."
+      },
+      {
+        "key": "D",
+        "text": "They differ from each other in their behavior patterns."
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "仔细阅读",
+      "推理判断"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/仔细阅读",
+    "type": "choice",
+    "stem": "What did the author and colleagues identify in their recent research?",
+    "options": [
+      {
+        "key": "A",
+        "text": "A gene-related selfish behavior in preschool children."
+      },
+      {
+        "key": "B",
+        "text": "Key factors that determine one's altruistic behavior."
+      },
+      {
+        "key": "C",
+        "text": "A specific gene associated with altruistic behavior."
+      },
+      {
+        "key": "D",
+        "text": "Roles played by genes in shaping one's character."
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "仔细阅读",
+      "推理判断"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/仔细阅读",
+    "type": "choice",
+    "stem": "What do we learn from evolutionary scientists about cooperative behavior?",
+    "options": [
+      {
+        "key": "A",
+        "text": "It may have initially originated in individuals linked by blood."
+      },
+      {
+        "key": "B",
+        "text": "It may have caused the diversification of communities."
+      },
+      {
+        "key": "C",
+        "text": "It helps to build relationships among blood-related people."
+      },
+      {
+        "key": "D",
+        "text": "It guarantees the achievement of goals otherwise unattainable."
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "仔细阅读",
+      "推理判断"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "阅读理解/仔细阅读",
+    "type": "choice",
+    "stem": "What can we infer from the last paragraph?",
+    "options": [
+      {
+        "key": "A",
+        "text": "Cooperative behavior is evident among identical twins."
+      },
+      {
+        "key": "B",
+        "text": "One is born either cooperative or non-cooperative."
+      },
+      {
+        "key": "C",
+        "text": "Genes determine one's tendency to cooperate."
+      },
+      {
+        "key": "D",
+        "text": "Cooperative behavior may be cultivated."
+      }
+    ],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "仔细阅读",
+      "推理判断"
+    ],
+    "is_subjective": false,
+    "needs_review": false,
+    "review_note": ""
+  },
+  {
+    "subject": "英语四六级",
+    "node": "翻译/汉译英",
+    "type": "subjective",
+    "stem": "中国有句老话：\"一日为师，终身为父\"。在中国人的观念里，老师不仅传授知识，更教给学生做人的道理。在古代，学生初次见老师时要举行隆重的仪式，足见老师地位之高。为弘扬尊师的优良传统，中国从1985年开始将每年的9月10日定为教师节。在这一天，学生以各种方式表达对老师的敬意。尊师是中华民族的传统美德，在当今社会得到了发扬光大。",
+    "options": [],
+    "answer": "",
+    "analysis": "",
+    "formula_text": null,
+    "difficulty": "medium",
+    "tags": [
+      "汉译英",
+      "传统文化"
+    ],
+    "is_subjective": true,
+    "needs_review": false,
+    "review_note": ""
+  }
+]

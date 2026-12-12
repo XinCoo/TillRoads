@@ -317,6 +317,69 @@ test('m26090：隐藏公共题 -> 题库列表与练习抽题都排除它；取�
   assert.equal(bad.data.error, 'INVALID_HIDDEN');
 });
 
+test('m37208：批量隐藏 → 一次写多条；不可见的题计入 skipped；批量取消隐藏清空记录', skipOpt, async () => {
+  // 选 3 道：A 自己的题、公共题（都能隐藏），以及 B 的私有题（A 看不见 → 应被跳过）。
+  // 这里正好覆盖 SQL 里 `owner_user_id IS NULL OR owner_user_id = $1` 的可见性口径：
+  //   公共题可隐藏（owner_user_id IS NULL 命中），自己的题可隐藏，别人的私有题静默不计。
+  const ids = [seed.ownA[2], seed.publicId, seed.ownB[0]];
+
+  const hide = await req('PATCH', '/questions/batch/hide', { ids, hidden: true }, TOKEN_A);
+  assert.equal(hide.status, 200, JSON.stringify(hide.data));
+  assert.equal(hide.data.requested, 3);
+  assert.equal(hide.data.updated, 2, '只应该写入可见的两道题');
+  assert.equal(hide.data.skipped, 1, 'B 的私有题对 A 不可见，应计入 skipped');
+  assert.equal(hide.data.hidden, true);
+
+  const listed = await req('GET', '/questions?limit=200', undefined, TOKEN_A);
+  assert.ok(!listed.data.items.some((q) => q.id === ids[0]), 'A 自己的题应被排除');
+  assert.ok(!listed.data.items.some((q) => q.id === seed.publicId), '公共题应被排除');
+
+  // 真库校验：两行 question_hidden 真的落盘了，而不是路由算出了数字。
+  const rows = await pool.query(
+    `SELECT question_id FROM question_hidden WHERE user_id = $1 AND question_id = ANY($2::uuid[])`,
+    [seed.userA, [seed.ownA[2], seed.publicId]],
+  );
+  assert.equal(rows.rowCount, 2, '两条隐藏记录应已写入 question_hidden');
+
+  // 幂等：同一批再隐藏一次，仍是 200 / updated=2（ON CONFLICT 更新 hidden_at）。
+  const again = await req('PATCH', '/questions/batch/hide', { ids: [seed.publicId], hidden: true }, TOKEN_A);
+  assert.equal(again.status, 200, JSON.stringify(again.data));
+  assert.equal(again.data.updated, 1);
+  assert.equal(again.data.skipped, 0);
+
+  // 多用户隔离：A 的隐藏不影响 B 看到公共题。
+  const listedB = await req('GET', '/questions?limit=200', undefined, TOKEN_B);
+  assert.ok(listedB.data.items.some((q) => q.id === seed.publicId));
+
+  // 批量取消隐藏：`DELETE ... RETURNING` 行数就是 updated。
+  const unhide = await req('PATCH', '/questions/batch/hide', { ids, hidden: false }, TOKEN_A);
+  assert.equal(unhide.status, 200, JSON.stringify(unhide.data));
+  assert.equal(unhide.data.updated, 2);
+  assert.equal(unhide.data.skipped, 1, 'B 的私有题没有隐藏记录，也算没更新');
+
+  const rowsAfter = await pool.query(
+    `SELECT question_id FROM question_hidden WHERE user_id = $1`,
+    [seed.userA],
+  );
+  assert.equal(rowsAfter.rowCount, 0, '取消隐藏后不应剩任何记录');
+
+  const listedAgain = await req('GET', '/questions?limit=200', undefined, TOKEN_A);
+  assert.ok(listedAgain.data.items.some((q) => q.id === seed.publicId));
+
+  // 入参校验。
+  const badFlag = await req('PATCH', '/questions/batch/hide', { ids, hidden: 'yes' }, TOKEN_A);
+  assert.equal(badFlag.status, 400, JSON.stringify(badFlag.data));
+  assert.equal(badFlag.data.error, 'INVALID_HIDDEN');
+
+  const empty = await req('PATCH', '/questions/batch/hide', { ids: [], hidden: true }, TOKEN_A);
+  assert.equal(empty.status, 400, JSON.stringify(empty.data));
+  assert.equal(empty.data.error, 'EMPTY_IDS');
+
+  const noToken = await req('PATCH', '/questions/batch/hide', { ids, hidden: true });
+  assert.equal(noToken.status, 401, JSON.stringify(noToken.data));
+});
+
+
 test('m26090：已删除列表只列自己的题；恢复别人或未删除的题 → 404 / 400', skipOpt, async () => {
   const deletedList = await req('GET', '/questions/deleted?limit=200', undefined, TOKEN_A);
   assert.equal(deletedList.status, 200, JSON.stringify(deletedList.data));

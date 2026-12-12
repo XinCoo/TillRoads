@@ -1,0 +1,14 @@
+﻿import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Pool } from '@neondatabase/serverless';
+import { createApp } from './server/index.mjs';
+const ROOT = dirname(fileURLToPath(import.meta.url));
+process.loadEnvFile(join(ROOT, '.env'));
+process.env.TOKENS = process.env.TOKENS || 'tltest001:11111111-1111-4111-8111-111111111111';
+const ws = new Pool({ host: process.env.PGHOST, port: process.env.PGPORT || '5432', user: process.env.PGUSER, password: process.env.PGPASSWORD, database: process.env.PGDATABASE, ssl: { rejectUnauthorized: false }, ws: true, max: 5, idleTimeoutMillis: 0 });
+ws.on('error', () => {});
+const adapter = { query: (t, p) => ws.query(t, p), connect: () => ws.connect(), end: () => ws.end() };
+const app = createApp({ pool: adapter });
+await ws.query('SELECT 1');
+app.server.listen(3011, '127.0.0.1', () => console.log('[ws] LISTENING 3011'));
+setTimeout(() => { console.log('[ws] timeout exit'); process.exit(0); }, 300000);

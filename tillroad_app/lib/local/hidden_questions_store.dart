@@ -142,6 +142,33 @@ class HiddenQuestionStore {
     await _save(userId, list);
   }
 
+  /// 一次写入多条快照（m37208 批量隐藏用）。
+  ///
+  /// 为什么要单独一个方法：批量隐藏 20 道题时，如果循环调 [add]，
+  /// 每次 [add] 都会重新读一遍 JSON、再整段写回 —— 20 次读 + 20 次写，
+  /// 而 shared_preferences 的写入是异步落盘的，密集调用既慢又可能互相覆盖。
+  /// 这里只读一次、只写一次：
+  ///   1. 读现有列表；
+  ///   2. 把新条目插到最前面（同 id 先删掉旧的，避免重复）；
+  ///   3. 整个数组写回。
+  /// 顺序上让 [entries] 保持传入顺序，且整体排在旧条目之前 ——
+  /// 列表按 hidden_at 倒序展示，同一次批量隐藏的时间戳相同，排序结果无所谓，
+  /// 但「刚隐藏的排在最前」符合直觉。
+  Future<void> addAll(String userId, List<HiddenQuestion> entries) async {
+    final List<HiddenQuestion> incoming = entries
+        .where((HiddenQuestion q) => q.id.isNotEmpty)
+        .toList(growable: false);
+    if (incoming.isEmpty) return;
+
+    final List<HiddenQuestion> list = await load(userId);
+    final Set<String> incomingIds = <String>{
+      for (final HiddenQuestion q in incoming) q.id,
+    };
+    list.removeWhere((HiddenQuestion q) => incomingIds.contains(q.id));
+    list.insertAll(0, incoming);
+    await _save(userId, list);
+  }
+
   /// 删掉一条快照（取消隐藏成功时调用）。
   Future<void> remove(String userId, String questionId) async {
     if (questionId.isEmpty) return;

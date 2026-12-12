@@ -3893,4 +3893,139 @@ PGlite 复现方法同前：`npm install --no-save @electric-sql/pglite` → 用
 4. 结果页的「AI 标记需校对」**只展示前 8 条题干**，没有「查看全部」入口（要看去题库管理页按批次筛）。
 5. `needs_review` 只在**导入时**统计，**入库后没有字段可供筛选**（`generation_meta.needs_review` 存在 jsonb 里，`GET /questions` 不支持按它筛）。
 
-> 文档 v1.6 结束（m36083 JSON 导入支持 + 卡片堆叠重构归档）
+---
+
+## 59. m37208 + m38064 归档（题库批量隐藏 / 导入失败可诊断 / 题库页「⋯」菜单）
+
+本章归档两轮任务书（m37208 与 m38064 内容重叠，一起处理）。三项需求表面上互不相关，但都落在同一个病根上：**操作完成后用户不知道到底发生了什么** —— 批量操作要一道一道点、导入失败只吐一句「后端返回 500」、三个按钮把大标题挤成两行。
+
+### 59.1 范围与三个关键判断
+
+**判断 1：批量隐藏必须是「一条 SQL」，不能是「循环调单题端点」。**
+
+管理页早就支持多选，但隐藏当时只有 `PATCH /questions/:id/hidden`。隐藏 20 道题意味着 20 个 HTTP 往返 + 20 个独立事务 —— 手机上就是 20 秒转圈，而且中途任一失败会留下「一半隐藏一半没隐藏」的中间态，用户无法判断该重试什么。所以新增 `PATCH /questions/batch/hide`，仓储里用 `INSERT ... SELECT` 把整批写完。
+
+**判断 2：「点导入 500」不是文件格式问题，是外键错误被通用错误处理器糊住了。**
+
+先排除了两个错误方向：前端白名单早就含 `json`（m36083 把 `kSupportedExtensions` 收为 `['json','tillroad']` 后仍然收），后端 `extract.mjs` 的 MIME/后缀白名单也含 `json`。真正的链路是：
+
+```
+toCreateInput 原样透传 subject_id / knowledge_node_id
+  -> questions 表上它们是物理外键（23503 foreign_key_violation）
+  -> server/routes/_http.mjs:93 httpError(e) 命中 isPgSqlState()（5 位 [0-9A-Z]）
+  -> 一律 500 {error:'internal'}，且刻意不泄漏内部信息
+  -> 前端 _friendlyError 只能显示「后端返回 500」
+```
+
+`httpError` 这条规则**本身是正确的**，不该为了这一个 bug 改掉：40P01（死锁）、08006（连接中断）是服务端故障，降成 4xx 会误导客户端去改参数。正确修法是在**更早的位置**把「用户选了一个不存在的科目」识别出来，翻成可执行的 400。
+
+**判断 3：题库页右上角用 ActionSheet，不是 PopupMenu。**
+
+本页已经用 `CupertinoActionSheet` 做单题操作（`_openActions`），两个菜单长得一样，用户不用学新交互；ActionSheet 在 iOS 上自带大点击区与取消按钮，单手更好点。
+
+### 59.2 文件表
+
+| 文件 | 改动 |
+|---|---|
+| `server/repositories/question_hidden.mjs` | 新增 `hideQuestions(client, { userId, questionIds, hidden })`：隐藏走 `INSERT INTO question_hidden (user_id, question_id, hidden_at) SELECT $1::uuid, q.id, now() FROM questions q WHERE q.id = ANY($2::uuid[]) AND q.deleted_at IS NULL AND (q.owner_user_id IS NULL OR q.owner_user_id = $1::uuid) ON CONFLICT (user_id, question_id) DO UPDATE SET hidden_at = now() RETURNING question_id`；取消隐藏走 `DELETE ... WHERE user_id = $1 AND question_id = ANY($2::uuid[]) RETURNING question_id`。返回实际写入/删除行数 |
+| `server/routes/questions.mjs` | 新增 `setQuestionsHiddenBatch(ctx)` 与路由 `PATCH /questions/batch/hide`；`match()` 里**必须排在 `/questions/:id/hide` 之前** |
+| `server/routes/questions_import.mjs` | 新增 `assertImportTargets(client, body)`（含 `UUID_RE`），在 `previewImport` 与 `runImport` 的 `withTransaction` **最前面**各调一次 |
+| `server/repositories/_common.mjs` | 无改动，只是把已 re-export 的 `queryOne` 一并 import 进 `questions_import.mjs` |
+| `server/routes/question_manage.integration.test.mjs` | 新增 1 个用例 `m37208：批量隐藏 → 一次写多条…`（+63 行） |
+| `server/import/import.integration.test.mjs` | 新增 5 个用例 `m38215：…`（+146 行），helper `GHOST_SUBJECT_ID` / `GHOST_NODE_ID` / `ghostTargetsBody()` |
+| `tillroad_app/lib/api/question_api.dart` | 新增 `setQuestionsHiddenBatch({required List<String> ids, required bool hidden}) -> Future<BatchResult>` |
+| `tillroad_app/lib/local/hidden_questions_store.dart` | 新增 `addAll(userId, entries)`：只读一次、只写一次 JSON（循环调 `add` 会 20 次读 + 20 次写，`shared_preferences` 的异步落盘还可能互相覆盖） |
+| `tillroad_app/lib/pages/question_manage_page.dart` | 新增 `_batchHide()`；多选动作区从「一行四个文字标签」改 **2×2**（上排改属性：标签 / 科目，下排改归属：考点 / 隐藏） |
+| `tillroad_app/lib/pages/question_bank_page.dart` | 导航栏 `trailing` 从三个 `CupertinoButton` 文本按钮改为一个 `CupertinoIcons.ellipsis_circle` + `_openMenu()`（`CupertinoActionSheet`）；新增 `_MenuNote` widget 承载三行说明 |
+| `tillroad_app/lib/pages/question_import_page.dart` | `_friendlyError` 加 `SUBJECT_NOT_FOUND` / `INVALID_SUBJECT_ID`、`KNOWLEDGE_NODE_NOT_FOUND` / `INVALID_KNOWLEDGE_NODE_ID` 两个分支，以及 `code >= 500` 的兜底文案 |
+| `tillroad_app/pubspec.yaml` | `version: 1.1.5+3` → `1.2.9+1`（上一批漏掉的版本号） |
+| `tillroad_app/lib/config/app_info.dart` | `kAppVersion` `'1.1.5+3'` → `'1.2.9+1'`（发版铁律：与 `pubspec.yaml` 的 `version:` 逐字一致，上一批只改了 yaml） |
+
+### 59.3 批量隐藏的三处细节
+
+**① 可见性口径写进 SQL，而不是先查一遍再判断。**
+
+`INSERT ... SELECT ... WHERE` 让「只有当前用户看得见的题才能被隐藏」成为语句的一部分：公共题（`owner_user_id IS NULL`）与自己导入的题可隐藏，别人的私有题、已软删的题**静默跳过**（不报错，差额体现在响应 `skipped` 里）。这与既有的 `archiveBatch` / `updateTagsBatch` 完全同口径 —— 批量端点不该因为混进几个无权操作的行就整批 400。
+
+**② 幂等靠 `ON CONFLICT`，而不是先 DELETE 再 INSERT。**
+
+重复隐藏只刷新 `hidden_at`（仍是 200、`updated` 计为命中行）；重复取消隐藏是 `DELETE` 命中 0 行，`updated = 0`，**不是错误**。前端据此把「本来就没隐藏」与「隐藏成功」当成同一种结果处理。
+
+**③ 路由顺序：`/questions/batch/hide` 必须在 `/questions/:id/hide` 之前。**
+
+两者 `seg.length` 都是 3，`seg[2]` 都是 `'hide'`。如果 `:id` 分支先匹配，`'batch'` 会被当作 uuid 传进 PG，抛 22P02（`invalid input syntax for type uuid`）。注意这里**不能指望 `base.mjs` 的 `SQLSTATE_MAP`**（23503→404 / 22P02→400 / 23505→409）：那张表只被 `mapPgError()` 用，而 `mapPgError()` 在**整条请求链上没有任何调用点**（只有 `base.test.mjs` 在测它，`grep` 可验），所以原始 pg 错误会带着 `err.code = 22P02` 一路冒到 `httpError`，命中 `isPgSqlState()`（只判断「是不是 5 位 [0-9A-Z]」）→ 一律 500。这两个坑最终都表现为「500 {error:'internal'}」。与既有的 `/batch/restore` 是同一个坑，两处都留了注释。
+
+### 59.4 导入失败可诊断：三种情况翻成 400
+
+`assertImportTargets` 只做一件事：在**动任何写操作之前**校验 `subject_id` / `knowledge_node_id`。
+
+| 情况 | 错误码 | 为什么必须在这里处理 |
+|---|---|---|
+| 不是合法 uuid（如 `'custom-reasons'`、手拼 id、前端缓存脏值） | `INVALID_SUBJECT_ID` / `INVALID_KNOWLEDGE_NODE_ID` | 22P02 同样是 SQLSTATE，同样会被 `httpError` 吞成 500。**靠改 `base.mjs` 的 `SQLSTATE_MAP` 兜不住** —— 那张表只被 `mapPgError()` 读取，而 `mapPgError()` 在请求链上没有调用点（见 59.6-7），所以映射条目写了也不生效；真要它生效得先把 `mapPgError` 接进 `withTransaction` 的 catch，那等于改整个存储层的错误出口，不属于修一个 bug 的范围 |
+| 查不到（科目/考点已删，或 id 来自另一台设备的本地库） | `SUBJECT_NOT_FOUND` / `KNOWLEDGE_NODE_NOT_FOUND` | 23503 会被吞成 500 |
+| 已软删 | 按「不存在」处理，同上 | 与仓储 `requireRow` 的语义保持一致 |
+
+**位置选择**：放在 `withTransaction(pool, async (client) => { ... })` 的第一行、`.tillroad` 重映射与批次行创建之前。此时还没建 `import_batches` 占位行、没建科目/考点，**回滚成本为零**（不做也行，但会让事务白开一次）。
+
+**预检也校验**：`previewImport` 是只读的，加校验不违反它的「不建批次行 / 不建考点 / 不插题」三条约束，但能让用户在**点导入之前**就知道科目已经不存在，而不是辛苦传完文件才撞上 400。
+
+**错误消息写「下一步做什么」而不是「发生了什么」**：
+
+```
+所选科目在服务端不存在（可能已被删除，或来自另一台设备的本地库）。
+请重新选择科目后重试；也可以不选科目直接导入，事后再批量移动。
+```
+
+### 59.5 验证
+
+| 项 | 结果 |
+|---|---|
+| `npm test`（无本地 PG，全部集成用例 skip） | **440 tests / 215 pass / 0 fail / 225 skipped** |
+| PGlite 真库：`server/import/import.integration.test.mjs` | **31/31 pass**（既有 26 + 新增 5 个 m38215 用例） |
+| PGlite 真库：`server/routes/question_manage.integration.test.mjs` | **7/7 pass**（既有 6 + 新增 1 个 m37208 用例） |
+| `flutter analyze --no-fatal-infos` | **0 error / 0 warning / 101 info**（101 条全是既有的 `package:flutter/cupertino.dart` 弃用与 `exam_flip_card.dart:251` 的 `scale` 弃用） |
+| 修复前后行为对比（`.tmp-repro-ghost-subject.mjs`，已删除） | 修复前三种幽灵组合全是 `{"error":"internal"}` 500；修复后 `ghost-subject -> 400 SUBJECT_NOT_FOUND` / `ghost-node -> 400 KNOWLEDGE_NODE_NOT_FOUND` / `ghost-both -> 400 SUBJECT_NOT_FOUND` |
+| `flutter test` | **137/137 pass**（`00:06 +137: All tests passed!`；注意 `flutter test` 的退出码在本机常年是 1——以末行 `All tests passed!` 判定，不看退出码） |
+| 真机截图 / `adb` | **未跑**（本轮为后端可诊断性 + 小 UI 改动，任务书未要求） |
+| 版本号一致性 | `pubspec.yaml` 的 `version: 1.2.9+1` 与 `app_info.dart` 的 `kAppVersion = '1.2.9+1'` 已逐字一致（补上上一批只改 yaml 的漏项，`app_info.dart:7` 的发版铁律要求） |
+
+**PGlite 复现方法（沿用 58 章，本轮有更新）**：本机 `pg` 驱动直连 Neon **彻底不可用**（`ECONNRESET` / `AggregateError ECONNREFUSED ::1:5432`），只有 HTTPS 版 `.tmp-neon-client.mjs` 能连，所以 `RUN_PG_INTEGRATION=1` 的集成测试**必须**走 PGlite 替换：
+
+```powershell
+$src = 'server\import\import.integration.test.mjs'
+$dst = 'server\import\.tmp-m38215.pglite.test.mjs'
+$txt = [IO.File]::ReadAllText((Resolve-Path $src)).Replace("from '../db/pool.mjs'", "from '../../.tmp-pglite-pool.mjs'")
+[IO.File]::WriteAllText((Join-Path (Get-Location) $dst), $txt)
+$env:RUN_PG_INTEGRATION='1'
+node --test --test-concurrency=1 $dst
+# 跑完删临时文件
+```
+
+`.tmp-pglite-pool.mjs` 把 PGlite 包成 `pg.Pool` 形状（`createPool()` 同步返回 `{query, connect, end, on}`，多语句走 `db.exec`，预编译单语句走 `db.query`）。
+
+### 59.6 踩坑
+
+1. **线上 Railway 从本机不可达**：`https://tillroads-production.up.railway.app/health` 用 `Invoke-WebRequest` 与 node `fetch` 都是连接失败，**无法对线上取证**。所以这个 500 只能靠读代码 + 本地复现定位，不能靠抓线上响应。
+2. **用库里已存在的题做复现会全部命中查重 → 根本不执行 INSERT → 假阴性**。第一轮「无法复现」就是这么来的：3 道题全是库里已有的题干，`待插入 0 条`，于是全 200。**复现必须保证 `content_hash` 唯一**（换全新题干）。
+3. **`git checkout` 掉的临时文件别忘恢复**：本轮为了跑 PGlite 版，用脚本覆写了 `server/routes/.tmp-question_manage.integration.test.mjs`（这是一个**被 git 跟踪**的临时副本），跑完必须还原，否则会显示成一处莫名其妙的修改。同理 `.tmp-clean.mjs` 被临时改成报数脚本后也已 `git checkout` 还原。
+4. **`flutter analyze` 的 exit code 永远是 1**：即使只有 info 级问题（`101 issues found`）。判据必须用 `^\s+(error|warning)\s` 过滤，不能看退出码。
+5. **连续 edit 可能插入重复行**：本轮 `question_manage_page.dart` 里同一句注释「★ 「已删除」档不显示这些动作…」被写了两遍，`questions_import.mjs` 里 `await assertImportTargets(client, body);` 前后多出两行空行，`previewImport` 里曾多出一行 `await parseImportBody(...)`。都是 edit 的锚点选得太宽导致，**批量 edit 之后必须 `git diff` 逐段读一遍**。
+6. **`const Set<String> hiddenIds = <String>{}` + 循环 add 是废话**：直接 `_selected.toSet()` 即可。这类「为了显式而显式」的写法在 review 时一律简化。
+7. **`base.mjs` 的 `SQLSTATE_MAP` 是一张死表**：它只被 `mapPgError(err)`（`server/repositories/base.mjs:125`）读取，而 `mapPgError` **在整条请求链上没有任何调用点** —— 全仓库 grep 只有定义处，加上 `server/repositories/base.test.mjs` 里的 12 处测试引用。所以 23503 / 22P02 的映射条目写了也不生效，原始 `err.code` 一路冒到 `server/routes/_http.mjs:93 httpError(e)`，命中 `isPgSqlState()` 就一律 500。**这条发现直接决定了修法**：不能靠「往表里再加一条映射」，必须在路由层前置校验（见 59.4）。
+8. **文档里的旧说法也要同步纠正**：初稿把 500 的原因归为「`SQLSTATE_MAP` 没盖住这个码」，写错了两处（README 条目与 59.3③）。`grep` 验证之后才发现真正的原因是「映射函数没人调」。**凡是写「某张表/某个函数负责某行为」的判断，都要先 `grep` 一遍调用点。**
+
+### 59.7 偏离任务书
+
+1. **批量隐藏没有返回「具体哪些题成功了」**：只回 `{updated, requested, skipped, hidden}` 四个数。要精确回列表需要 `RETURNING` 与入参做差集，但后端在 `INSERT ... SELECT` 里已经过滤掉不可见的行，前端拿不到「被跳过的是哪几个」也无从补救（那几道本来就看不见）。前端因此采用保守策略：`skipped == 0` 时整批算成功，否则只把「当前列表里自己看得见的题」写进本地快照。
+2. **没有顺手做 `GET /questions?hidden=true`**：这是「已隐藏」列表只能靠本地快照的根因，但它是**独立的一个只读端点**（要改仓储的 `hiddenFilterClause` 语义、要加路由分支、要写集成测试），本轮不夹带。已在 README 遗留⑮里写清修法。
+3. **没有改 `httpError` 的 500 兜底策略**：见 59.1 判断 2。宁可多写一个前置校验函数，也不动那条「内部错误不泄漏」的规则。
+4. **`question_import_page.dart` 的 500 文案只给「下一步做什么」，不猜原因**：后端刻意不泄漏 SQLSTATE，前端凭空猜「可能是科目问题」会把用户引到错误方向。
+
+### 59.8 遗留
+
+1. **「已隐藏」列表仍只能用本地快照**：隐藏记录现在真写进了 `question_hidden` 表（跨设备可见性有了数据基础），但没有接口读回来 —— 清缓存后本地列表就丢了，且与服务端不对账。修法：`GET /questions?hidden=true`（README 遗留⑮）。
+2. **批量隐藏不影响练习抽题的历史记录**：已进入练习会话的隐藏题不会被追溯剔除（练习记录是历史事实，不该被后续可见性偏好改写）。
+3. **导入侧的其他 500 仍不可诊断**：`assertImportTargets` 只覆盖归属 id 这一类。若仍有 500，用户看到的还是「服务端处理这份文件时出错了」——下一步需要的是**把 request id / SQLSTATE 写进日志并让它可被用户读到**（如响应头带 `x-request-id`），而不是继续加判断分支。
+4. **题库页「⋯」菜单没有做「已隐藏」入口**：菜单里仍是原来那三项（建题 / 导入 / 练习），「已隐藏」列表仍从别处进。
+
+> 文档 v1.7 结束（m37208 + m38064 归档）

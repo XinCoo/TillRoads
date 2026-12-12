@@ -149,6 +149,93 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
     );
   }
 
+  /// ★ m37208 需求③：右上角「⋯」菜单。
+  ///
+  /// 把原来并排的三个文本按钮（建题 / 导入 / 练习）收进一个 ActionSheet。
+  /// 为什么用 ActionSheet 而不是 PopupMenu：
+  ///   * 本页已经用 CupertinoActionSheet 做单题操作（[_openActions]），
+  ///     两个菜单长得一样，用户不用学新交互；
+  ///   * ActionSheet 在 iOS 上自带大点击区与取消按钮，单手更好点。
+  ///
+  /// 三个动作的语义与原来完全一致（引入对应的 `_openXxx`），只是多了文字说明。
+  Future<void> _openMenu() async {
+    final String? action = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (BuildContext ctx) {
+        return CupertinoActionSheet(
+          title: const Text(
+            '题库操作',
+            style: TextStyle(fontFamily: kFontFamily, fontSize: 14),
+          ),
+          message: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              _MenuNote(text: '建题：手写一道新题。'),
+              _MenuNote(text: '导入：从 JSON / .tillroad 批量导入。'),
+              _MenuNote(text: '练习：从当前题库抽题开始练习。'),
+            ],
+          ),
+          actions: <Widget>[
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.of(ctx).pop('create'),
+              child: const Text(
+                '建题',
+                style: TextStyle(
+                  fontFamily: kFontFamily,
+                  fontSize: 17,
+                  color: AppColors.accent,
+                ),
+              ),
+            ),
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.of(ctx).pop('import'),
+              child: const Text(
+                '导入',
+                style: TextStyle(
+                  fontFamily: kFontFamily,
+                  fontSize: 17,
+                  color: AppColors.accent,
+                ),
+              ),
+            ),
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.of(ctx).pop('practice'),
+              child: const Text(
+                '练习',
+                style: TextStyle(
+                  fontFamily: kFontFamily,
+                  fontSize: 17,
+                  color: AppColors.accent,
+                ),
+              ),
+            ),
+          ],
+          cancelButton: CupertinoActionSheetAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text(
+              '取消',
+              style: TextStyle(
+                fontFamily: kFontFamily,
+                fontSize: 17,
+                color: AppColors.accent,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'create':
+        await _openCreate();
+      case 'import':
+        await _openImport();
+      case 'practice':
+        await _openPractice();
+    }
+  }
+
 
   /// 打开一道已有题的编辑页。
   ///
@@ -395,49 +482,19 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
                 color: AppColors.label,
               ),
             ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                CupertinoButton(
-                  padding: EdgeInsets.zero,
-                  minimumSize: const Size(36, 36),
-                  onPressed: _openCreate,
-                  child: const Text(
-                    '建题',
-                    style: TextStyle(
-                      fontFamily: kFontFamily,
-                      fontSize: 17,
-                      color: AppColors.accent,
-                    ),
-                  ),
-                ),
-                CupertinoButton(
-                  padding: EdgeInsets.zero,
-                  minimumSize: const Size(36, 36),
-                  onPressed: _openImport,
-                  child: const Text(
-                    '导入',
-                    style: TextStyle(
-                      fontFamily: kFontFamily,
-                      fontSize: 17,
-                      color: AppColors.accent,
-                    ),
-                  ),
-                ),
-                CupertinoButton(
-                  padding: EdgeInsets.zero,
-                  minimumSize: const Size(36, 36),
-                  onPressed: _openPractice,
-                  child: const Text(
-                    '练习',
-                    style: TextStyle(
-                      fontFamily: kFontFamily,
-                      fontSize: 17,
-                      color: AppColors.accent,
-                    ),
-                  ),
-                ),
-              ],
+            // ★ m37208 需求③：右上角原本是三个文本按钮（建题 / 导入 / 练习），
+            // 在 iPhone SE 这种 320pt 宽的机型上会把大标题挤成两行。
+            // 现在收成一个「⋯」，点开是 ActionSheet。
+            // 三个动作本身完全没变，只是换了个入口。
+            trailing: CupertinoButton(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(44, 44),
+              onPressed: _openMenu,
+              child: const Icon(
+                CupertinoIcons.ellipsis_circle,
+                size: 24,
+                color: AppColors.accent,
+              ),
             ),
           ),
           ..._buildBody(),
@@ -716,6 +773,34 @@ class _Tag extends StatelessWidget {
           fontFamily: kFontFamily,
           fontSize: 11,
           color: color,
+        ),
+      ),
+    );
+  }
+}
+
+/// ★ m37208 需求③：「⋯」菜单里的一行动作说明。
+///
+/// 为什么不直接用 `Text`：ActionSheet 的 message 区域如果多段文字直接堆，
+/// 行距会非常紧（默认 leading 不包含额外空隙），三行说明看上去挤成一块。
+/// 统一包一层带行高的小字，版面稳。
+class _MenuNote extends StatelessWidget {
+  const _MenuNote({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: const TextStyle(
+          fontFamily: kFontFamily,
+          fontSize: 13,
+          height: 1.35,
+          color: AppColors.secondaryLabel,
         ),
       ),
     );

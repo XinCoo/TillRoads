@@ -437,6 +437,18 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
       return '不支持的文件格式。$kSupportedFormatHint。';
     }
     if (code == 400) {
+      // ★ m38215：归属 id 在服务端不存在 / 不是合法 uuid。
+      //   在修之前，这类失败会一路闹成 500（外键 23503 被 httpError 归成 internal），
+      //   用户只看到一句「后端返回 500」，根本不知道是科目选错了。
+      if (body.contains('SUBJECT_NOT_FOUND') || body.contains('INVALID_SUBJECT_ID')) {
+        return '当前选中的科目在服务端已经不存在了（可能被删除，或来自另一台设备的本地库）。'
+            '请重新选一个科目；也可以不选科目直接导入，事后再批量移动。';
+      }
+      if (body.contains('KNOWLEDGE_NODE_NOT_FOUND') ||
+          body.contains('INVALID_KNOWLEDGE_NODE_ID')) {
+        return '当前选中的考点在服务端已经不存在了。请重新选一个考点，'
+            '或改成「按文件自动匹配」。';
+      }
       if (body.contains('EMPTY_CONTENT')) {
         return '没从文件里切出任何题目，请检查是否包含题号与题干。';
       }
@@ -451,6 +463,13 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
       return '这次导入超时了（${_importTimeoutSeconds}s 没等到服务端回应）。\n'
           '但服务端可能已经写入了部分或全部题目，请先到题库页确认，'
           '确认后再决定要不要重传。';
+    }
+    // ★ m38215：500 不再只能吐一句「后端返回 500」。
+    //   后端刻意不泄露内部信息（内部错误码 / SQLSTATE 只进日志），所以这里只能
+    //   告诉用户「下一步做什么」，而不是猜原因。
+    if (code >= 500) {
+      return '服务端处理这份文件时出错了（HTTP $code）。'
+          '这不一定是文件本身的问题 —— 如果反复失败，请把文件名与题目数量告诉开发者。';
     }
     return e.message;
   }

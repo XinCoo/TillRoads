@@ -1417,3 +1417,149 @@ test('m36083 B：MIME 是 octet-stream 时靠扩展名兜底仍能导入 JSON', 
   });
   assert.equal(unknown.status, 415, '未知扩展名 + 通用 MIME 应该是 415');
 });
+
+// ────────────────────────────────────────────────────────────────
+// ★ m38215：导入归属 id 不存在时必须报 400，不能掉到 500
+//
+// 背景（用户原话「点击导入后显示，后端返回 500」）：
+//   questions.subject_id / knowledge_node_id 是外键，传一个库里没有的 id
+//   会让 INSERT 报 SQLSTATE 23503。而 _http.httpError 对一切 SQLSTATE
+//   一律回 500 {error:'internal'}（这个设计是对的：死锁/连接中断不该降成
+//   4xx），所以用户只能看到一句「后端返回 500」。
+//   修法是在写库之前就把归属 id 校验一遍，并用带 statusCode 的
+//   importError 说出来 —— 这些用例锁的就是「说清楚」这件事。
+// ────────────────────────────────────────────────────────────────
+
+/** 一个格式合法、但库里绝对不存在的 uuid（dead = 故意的）。 */
+const GHOST_SUBJECT_ID = '00000000-0000-4000-8000-00000000dead';
+const GHOST_NODE_ID = '00000000-0000-4000-8000-00000000beef';
+
+/** 一份最小的、一定能切出 1 道题的 JSON 题库（题干带前缀避免误判重）。 */
+function ghostTargetsBody(filename, prefix, extra = {}) {
+  const payload = {
+    questions: [
+      {
+        type: 'judge',
+        stem: `${prefix}：归属 id 校验用例`,
+        answer: '正确',
+      },
+    ],
+  };
+  return {
+    filename,
+    mime: 'application/json',
+    content_base64: Buffer.from(JSON.stringify(payload), 'utf8').toString('base64'),
+    ...extra,
+  };
+}
+
+test('m38215：subject_id 在库里不存在 -> 400 SUBJECT_NOT_FOUND（不是 500）', skipOpt, async () => {
+  const beforeQuestions = await countOwnQuestions();
+  const beforeBatches = await countBatches();
+
+  const r = await req('POST', '/questions/import', ghostTargetsBody('ghost-subject.json', 'm38215幽灵科目', {
+    subject_id: GHOST_SUBJECT_ID,
+  }));
+
+  assert.equal(r.status, 400, `应是 400 而不是 500：${JSON.stringify(r.data)}`);
+  assert.equal(r.data.error, 'SUBJECT_NOT_FOUND');
+  // 必须指名道姓说是哪个字段、哪个 id，否则用户仍然不知道该改哪儿。
+  assert.equal(r.data.field, 'subject_id');
+  assert.equal(r.data.id, GHOST_SUBJECT_ID);
+  // 文案要说「重新选科目」或「不选科目」这类可执行动作，不能只说「参数错误」。
+  assert.ok(
+    typeof r.data.message === 'string' && r.data.message.includes('科目'),
+    `message 应点名科目：${JSON.stringify(r.data.message)}`,
+  );
+
+  // 校验发生在建批次之前，且整个导入在事务里：库里不能留下任何痕迹。
+  assert.equal(await countOwnQuestions(), beforeQuestions, '校验失败不能插题');
+  assert.equal(await countBatches(), beforeBatches, '校验失败不能留下导入批次');
+});
+
+test('m38215：knowledge_node_id 在库里不存在 -> 400 KNOWLEDGE_NODE_NOT_FOUND', skipOpt, async () => {
+  const beforeQuestions = await countOwnQuestions();
+
+  const r = await req('POST', '/questions/import', ghostTargetsBody('ghost-node.json', 'm38215幽灵考点', {
+    // 科目是真的、考点是假的：两个 id 分别校验，不能因为科目对了就放过考点。
+    subject_id: seed.subjectId,
+    knowledge_node_id: GHOST_NODE_ID,
+  }));
+
+  assert.equal(r.status, 400, `应是 400 而不是 500：${JSON.stringify(r.data)}`);
+  assert.equal(r.data.error, 'KNOWLEDGE_NODE_NOT_FOUND');
+  assert.equal(r.data.field, 'knowledge_node_id');
+  assert.equal(r.data.id, GHOST_NODE_ID);
+  assert.ok(
+    typeof r.data.message === 'string' && r.data.message.includes('考点'),
+    `message 应点名考点：${JSON.stringify(r.data.message)}`,
+  );
+  assert.equal(await countOwnQuestions(), beforeQuestions, '校验失败不能插题');
+});
+
+test('m38215：非 uuid 的归属 id -> 400 INVALID_*_ID（不落到 PG 的 uuid 铸型）', skipOpt, async () => {
+  // 前端两种模式都传过非 uuid 的本地 id（如 'custom-reasons'），
+  // 直接送进 PG 会报 22P02，被重映射成 500。这里前置拦掉。
+  const bad = await req('POST', '/questions/import', ghostTargetsBody('bad-subject.json', 'm38215非法科目', {
+    subject_id: 'custom-reasons',
+  }));
+  assert.equal(bad.status, 400, JSON.stringify(bad.data));
+  assert.equal(bad.data.error, 'INVALID_SUBJECT_ID');
+  assert.equal(bad.data.field, 'subject_id');
+
+  const badNode = await req('POST', '/questions/import', ghostTargetsBody('bad-node.json', 'm38215非法考点', {
+    knowledge_node_id: 'node-42',
+  }));
+  assert.equal(badNode.status, 400, JSON.stringify(badNode.data));
+  assert.equal(badNode.data.error, 'INVALID_KNOWLEDGE_NODE_ID');
+  assert.equal(badNode.data.field, 'knowledge_node_id');
+});
+
+test('m38215：预检也校验归属 id -> 400（让用户在点导入前就知道）', skipOpt, async () => {
+  // 预检本身是只读的，但它是「用户决定要不要导」的那一步；
+  // 如果只有真正导入才报错，用户得白等一次文件上传。
+  const r = await req('POST', '/questions/import/preview', ghostTargetsBody('ghost-preview.json', 'm38215预检幽灵', {
+    subject_id: GHOST_SUBJECT_ID,
+  }));
+
+  assert.equal(r.status, 400, `预检应报 400：${JSON.stringify(r.data)}`);
+  assert.equal(r.data.error, 'SUBJECT_NOT_FOUND');
+});
+
+test('m38215：归属 id 都合法时导入照旧成功（校验不能误伤正常路径）', skipOpt, async () => {
+  // 反向用例：上面的校验很容易写过头（把合法 uuid 也拒了），
+  // 所以必须有一条「真科目 + 真考点」的绿灯用例。
+  const subjectId = await createSubject('m38215正常科目');
+  const c = await pool.connect();
+  let knowledgeNodeId;
+  try {
+    const n = await c.query(
+      `INSERT INTO knowledge_nodes (subject_id, title) VALUES ($1, $2) RETURNING id`,
+      [subjectId, 'm38215正常考点'],
+    );
+    knowledgeNodeId = n.rows[0].id;
+  } finally {
+    c.release();
+  }
+
+  const r = await req('POST', '/questions/import', ghostTargetsBody('ok-targets.json', 'm38215正常路径', {
+    subject_id: subjectId,
+    knowledge_node_id: knowledgeNodeId,
+  }));
+
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.imported.new, 1);
+
+  const row = await pool.connect();
+  try {
+    const q = await row.query(
+      `SELECT subject_id, knowledge_node_id FROM questions
+        WHERE stem LIKE '%m38215正常路径%' AND deleted_at IS NULL`,
+    );
+    assert.equal(q.rows.length, 1);
+    assert.equal(q.rows[0].subject_id, subjectId);
+    assert.equal(q.rows[0].knowledge_node_id, knowledgeNodeId, '合法考点应真的写进题里');
+  } finally {
+    row.release();
+  }
+});

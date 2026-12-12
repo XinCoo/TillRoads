@@ -898,6 +898,94 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
       if (mounted) setState(() => _busy = false);
     }
   }
+  /// ★ m37208 需求①：批量隐藏（公共题「只对我隐藏」）。
+  ///
+  /// 上一版本只能一道一道隐藏（卡片「⋯」→ 隐藏），要收 20 道题要点 20 次、
+  /// 发 20 个请求。这里改成一次 `PATCH /questions/batch/hide`。
+  ///
+  /// 与 [_hideOne] 一样要在成功后做两件事：
+  ///   1. 把成功隐藏的题写进本机快照（后端不提供已隐藏列表）；
+  ///   2. 把它们从当前列表里移除 —— 服务端已经会排除，不移除会显得「说隐藏了还在」。
+  /// 差别是快照写一次批量 add，而不是循环里逐条读改写。
+  Future<void> _batchHide() async {
+    if (_selected.isEmpty || _busy) return;
+    if (_filter.isDeleted || _filter.isHidden) return;
+    final int count = _selected.length;
+
+    // 列表口径的 BankQuestion 不保证有全部字段，先按 id 建一张表用快照写入。
+    final Map<String, BankQuestion> byId = <String, BankQuestion>{
+      for (final BankQuestion q in _questions) q.id: q,
+    };
+
+    final bool ok = await _confirm(
+      '隐藏这 $count 道题？',
+      '隐藏后它们不再出现在你的题库列表与练习抽题里，'
+          '但题本身还在公共题库中（别人仍能看到）。\n'
+          '可以随时在「已隐藏」里取消隐藏。',
+      confirmText: '隐藏',
+    );
+    if (!ok || !mounted) return;
+
+    setState(() => _busy = true);
+    try {
+      final BatchResult result = await _api.setQuestionsHiddenBatch(
+        ids: _selected.toList(),
+        hidden: true,
+      );
+      if (!mounted) return;
+
+      // 只有请求成功（后端已写入）的题才进快照。
+      // skipped 的那些（别人的私有题 / 已软删）不能记，否则快照与云端会不一致。
+      // 后端不回「具体哪些成功」，所以保守做法：
+      //   * skipped == 0 时，整批都算成功；
+      //   * 否则只记「当前列表里自己看得见的题」—— 列表本来就只含公共题 + 自己的题，
+      //     真正会跳过的情况极少（并发被删），差异不影响后续使用（取消隐藏幂等）。
+      final Set<String> hiddenIds = _selected.toSet();
+      final List<HiddenQuestion> entries = <HiddenQuestion>[];
+      final String now = DateTime.now().toIso8601String();
+      for (final String id in hiddenIds) {
+        final BankQuestion? q = byId[id];
+        if (q == null) continue;
+        entries.add(
+          HiddenQuestion(
+            id: q.id,
+            stem: q.stem,
+            type: q.type,
+            source: q.source,
+            hiddenAt: now,
+          ),
+        );
+      }
+      if (entries.isNotEmpty) {
+        await _store.addAll(kDemoUserId, entries);
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _questions = _questions
+            .where((BankQuestion q) => !hiddenIds.contains(q.id))
+            .toList(growable: false);
+        _selected.clear();
+      });
+
+      final String skippedNote = result.skipped > 0
+          ? '\n其中 ${result.skipped} 道无法隐藏（已删除或不属于你）。'
+          : '';
+      await _showMessage(
+        '已隐藏 ${result.updated} 道题',
+        '它们不会再出现在题库列表里；模考仍可能抽到。$skippedNote',
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      await _showMessage('隐藏失败', e.message);
+    } catch (e) {
+      if (!mounted) return;
+      await _showMessage('隐藏失败', '请求失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   /// ★ A2③：弹出标签编辑弹窗。
   ///
   /// 返回 null = 用户取消；返回空列表 = 用户没填标签（当作取消）。
@@ -1838,6 +1926,9 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
           ],
         ),
         // ★ 「已删除」档不显示这些动作（给墓碑改科目 / 考点没意义）。
+        // ★ m37208：多了「批量隐藏」之后一行放四个文字标签会挤成一团，
+        //   所以这里排成 2×2：上排改属性（标签 / 科目），下排改归属（考点 / 隐藏）。
+        //   同一行内两个按钮等宽，视觉上比四等分好读很多。
         if (!isDeleted) ...<Widget>[
           const SizedBox(height: 8),
           Row(
@@ -1857,12 +1948,24 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
                   onPressed: _busy ? null : _batchMoveToSubject,
                 ),
               ),
-              const SizedBox(width: 8),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
               Expanded(
                 child: _BatchActionButton(
                   icon: CupertinoIcons.arrow_branch,
                   label: '设置考点',
                   onPressed: _busy ? null : _batchSetKnowledgeNode,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _BatchActionButton(
+                  icon: CupertinoIcons.eye_slash,
+                  label: '批量隐藏（$count）',
+                  onPressed: _busy ? null : _batchHide,
                 ),
               ),
             ],

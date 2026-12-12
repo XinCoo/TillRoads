@@ -63,7 +63,7 @@ import { createNodeResolver, splitNodePath } from '../import/resolve_node.mjs';
 import { remapTillroad } from '../import/remap_tillroad.mjs';
 import { dedupe, contentHashOf } from '../import/dedupe.mjs';
 import { separateAssets } from '../import/separate.mjs';
-import { toJsonbParam } from '../repositories/_common.mjs';
+import { toJsonbParam, queryOne } from '../repositories/_common.mjs';
 import { fail, ok } from './_http.mjs';
 import { sanitizeQuestionText } from '../../core/index.mjs';
 /** 这些分隔符编号不再作为题干前缀入库（splitter 已剥离），这里只用于报错行号。 */
@@ -253,6 +253,10 @@ export async function previewImport(pool, body = {}, ownerUserId = null) {
   const { extracted, split, parseProblems, createCtx, cleanedQuestions, sanitizedCount } =
     await parseImportBody(body, ownerUserId);
 
+  // ★ m38215：预检也校验归属 id。
+  //   预检是只读的，不影响它的不写约束；放在这里是为了让用户在**点导入之前**
+  //   就知道科目/考点已经不存在，而不是辛苦传完文件才在真正导入时撞上 400。
+  await assertImportTargets(pool, body);
   // 预检不做 subject/node 解析：resolveNode 会建考点（写库），违反「预检不创建任何数据」。
   // 归属字段一律用请求里的默认值，预检页只关心「新题/重复」两个数字。
   const candidates = cleanedQuestions.map((q) => toCreateInput(q, createCtx));
@@ -489,6 +493,59 @@ async function parseImportBody(body, ownerUserId) {
   };
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * ★ m38215：校验请求体里的 subject_id / knowledge_node_id 真实存在。
+ *
+ * 为什么非校验不可：toCreateInput 会把这两个 id 原样写进 INSERT，而 questions 表上
+ * 它们是物理外键。id 在库里不存在时 PG 抛 23503，而 httpError 把所有 SQLSTATE 一律
+ * 归成 500 {error:'internal'}（这条规则本身是对的 —— 死锁 40P01 / 连接中断 08006 是
+ * 服务端故障，不该降成 4xx 让客户端改参数），但它顺手把「用户选了一个不存在的科目」
+ * 也糊成了 500，且刻意不泄漏内部信息，于是前端只能显示「后端返回 500」——
+ * 这就是 m38064 的线上反馈「点击导入后显示，后端返回500」。
+ *
+ * 三种情况在这里翻成可执行的 400：
+ *   ① 非 uuid 形态（前端缓存脏值、手拼 id）-> INVALID_SUBJECT_ID / INVALID_KNOWLEDGE_NODE_ID；
+ *      这一条尤其必要：22P02（invalid input syntax for type uuid）同样是 SQLSTATE，
+ *      同样会被吞成 500，光靠查表兜不住。
+ *   ② 库中查不到（科目/考点已删、或 id 来自另一台设备的本地库）-> *_NOT_FOUND；
+ *   ③ 已软删 —— 与仓储 requireRow 的语义保持一致，一律按「不存在」处理。
+ */
+async function assertImportTargets(client, body) {
+  const checks = [
+    { field: 'subject_id', table: 'subjects', notFound: 'SUBJECT_NOT_FOUND', invalid: 'INVALID_SUBJECT_ID', label: '科目' },
+    { field: 'knowledge_node_id', table: 'knowledge_nodes', notFound: 'KNOWLEDGE_NODE_NOT_FOUND', invalid: 'INVALID_KNOWLEDGE_NODE_ID', label: '考点' },
+  ];
+  for (const c of checks) {
+    const raw = body == null ? undefined : body[c.field];
+    if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+    const id = String(raw).trim();
+    if (!UUID_RE.test(id)) {
+      throw importError(
+        c.invalid,
+        400,
+        `${c.label} id 不是合法的 uuid（${id}）。请重新在选择器里选一个${c.label}后再导入。`,
+        { field: c.field },
+      );
+    }
+    // 表名是本函数内硬编码的字面量，不接受外部输入，不存在注入面。
+    const row = await queryOne(
+      client,
+      `SELECT id FROM ${c.table} WHERE id = $1 AND deleted_at IS NULL`,
+      [id],
+    );
+    if (!row) {
+      throw importError(
+        c.notFound,
+        400,
+        `所选${c.label}在服务端不存在（可能已被删除，或来自另一台设备的本地库）。` +
+          `请重新选择${c.label}后重试；也可以不选${c.label}直接导入，事后再批量移动。`,
+        { field: c.field, id },
+      );
+    }
+  }
+}
 export async function runImport(pool, body = {}, ownerUserId = null) {
   const {
     buffer,
@@ -512,6 +569,9 @@ export async function runImport(pool, body = {}, ownerUserId = null) {
   // ★ m30197：subject / node 解析也放在事务内 —— 它会**自动创建考点**（写库），
   //   必须与题目入库同生共死；抽到事务外会出现「题目回滚了但考点留在库里」。
   return withTransaction(pool, async (client) => {
+    // ── m38215：先校验归属 id，再动任何写操作 ──────────────────────────────
+    // 放在事务最前面：校验失败时还没建批次行、没建科目/考点，回滚成本为零。
+    await assertImportTargets(client, body);
     // ── m34301：.tillroad 跨设备 ID 重映射 ────────────────────────────────
     // 导出文件里的 subject_id / knowledge_node_id 是**原设备的 uuid**，目标库里不存在。
     // 先把文件里的科目树 / 考点树在目标库重建（已有同名同路径则复用），拿到

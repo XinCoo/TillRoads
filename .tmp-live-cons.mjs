@@ -1,0 +1,10 @@
+﻿import { neonSql } from "./.tmp-neon-client.mjs";
+const q1 = await neonSql(`select conname, contype, pg_get_constraintdef(oid) as def from pg_constraint where conrelid in ('questions'::regclass,'import_batches'::regclass,'question_hidden'::regclass) order by conrelid::regclass::text, conname`);
+for (const r of q1.rows ?? q1) console.log([r.conname, r.contype, r.def].join(" | "));
+console.log("---- triggers ----");
+const q2 = await neonSql(`select c.relname as tbl, t.tgname, p.proname, pg_get_triggerdef(t.oid) as def from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_proc p on p.oid=t.tgfoid where not t.tgisinternal and c.relname in ('questions','import_batches','subjects','knowledge_nodes')`);
+for (const r of q2.rows ?? q2) console.log([r.tbl, r.tgname, r.proname].join(" | "));
+console.log("---- seq/idx ----");
+const q3 = await neonSql(`select indexname, indexdef from pg_indexes where tablename in ('questions','question_hidden') order by 1`);
+for (const r of q3.rows ?? q3) console.log(r.indexname + " :: " + r.indexdef);
+process.exit(0);

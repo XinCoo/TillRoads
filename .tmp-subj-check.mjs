@@ -1,0 +1,10 @@
+﻿import { readFile } from 'node:fs/promises';
+import { neonSql } from './.tmp-neon-client.mjs';
+const doc = JSON.parse(await readFile('questions.json','utf8'));
+const qs = doc.questions ?? doc;
+const subjects = new Set(qs.map(q=>q.subject).filter(Boolean));
+const nodes = new Set(qs.map(q=>q.node).filter(Boolean));
+console.log('file subjects:', [...subjects].join(' | '));
+console.log('file nodes:', [...nodes].slice(0,20).join(' | '));
+const s = await neonSql("SELECT s.id, s.name, s.exam_profile_id, ep.user_id FROM subjects s LEFT JOIN exam_profiles ep ON ep.id=s.exam_profile_id WHERE s.deleted_at IS NULL ORDER BY s.created_at DESC LIMIT 15");
+console.log('live subjects', s.rows);
