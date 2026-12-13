@@ -4264,3 +4264,13 @@ schema、导入管线的其他部分（subject / node / needs_review 内容标�
 - 全量复验：`npm test` 448 tests / 223 pass / 0 fail / 225 skipped（含新回归）。
 - P1（待产品决策）：`GET /questions` 列表按设计刻意不返回 `answer` / `analysis`（只有详情/建题回显），`first_fill.dart` 分页拉官方题后本地 `answer` 全为 null → 离线官方题只能自评、无法自动判分。若要离线判分，需列表带答案或对官方题逐题补拉详情；当前按「列表轻量化」既定设计保留。
 - P2（既定权衡，已知悉）：`upsertCloudQuestion` 对 synced 的本地私有题若与官方题同 hash，会被官方题覆盖并翻成官方标记（dirty 行受保护）。后端允许私有副本与公共题同 hash，属产品权衡；多行同 hash 覆盖哪行不确定（getByHashRaw 无 ORDER BY，limit 1）。
+## §64 题库页 500 修复与非 uuid id 404 加固（m46910）
+
+- 诊断：题库管理页/浏览页打不开的直接原因不是前端 DAO，而是云端 `GET /questions` 在默认 `scope=official` 下 500。`server/repositories/questions.mjs:344` 起拼 `is_official = true` 过滤，但线上库未执行迁移 `migrations/0008_question_official.sql`，缺列 → PG `42703 undefined column` → `httpError` 统一映射成 500 `{error:'internal'}`。本地库/已迁库无此问题。
+- 修复：线上补跑 0008 迁移（加列 + 回填 + 部分索引），未改 schema.sql（列定义已在 `schema.sql:249`）；`schema.sql` 本就含该列，属部署漏迁，不是代码缺陷。
+- 端到端验证：经代理 `curl https://tillroads-production.up.railway.app/questions?limit=5`（Bearer tltest001）返回 200，`total=5`、`items=5`，`is_official=true`，题干正常。
+- 数据源确认：`tillroad_app/lib/pages/question_manage_page.dart:201-215` 走 `_api.fetchQuestions`（云端 API）；按 `REVIEW-NOTES.md` §63 记录的本地优先边界，题库管理页（建题/编辑）仍云端，本轮不改。已隐藏档走本机快照、已删除档走 `/questions/deleted`，均为既定设计。
+- 同族缺陷加固：路径含非 uuid 段（`/questions/types`、`/questions/not-a-uuid`、`GET /questions/batch`）会走到 `qRepo.getById` → PG `22P02` → 500。修复：`server/routes/questions.mjs:42-43` 增 `UUID_RE`，`match()` 的 `seg.length===2` 分支（:919-922）在调 get/update/delete 前拦截非 uuid，回 404 `{error:'not_found',resource:'questions',id}`。合法 uuid 不存在仍由仓储层回 404，两条路径形状一致。
+- 回归：`server/routes/question_404.test.mjs`（fake 层，3 条）+ `server/routes/questions.integration.test.mjs` 末尾新增真库用例（7 个会落到 :id 分支的组合 + 合法 uuid 不存在，串行且带 `skipOpt`），已用 PGlite 真跑这 8 条断言全部通过。
+- 全量复验：`npm test` 452 tests / 226 pass / 0 fail / 226 skipped（本机无 PG，集成用例跳过；CI 设 RUN_PG_INTEGRATION=1 后会真跑）；`flutter analyze` 0 error / 0 warning（105 info，均为既有 Cupertino deprecated）；`flutter test` 242 passed。
+- 注意：本机直连 Neon 被 ECONNRESET（本地需走 7890 代理 TLS），因此本机 `npm test` 的集成用例保持 skip；Railway 线上端点经代理 curl 已确认 200。

@@ -37,6 +37,13 @@ import * as masteryRepo from '../repositories/question_mastery.mjs';
 import * as hiddenRepo from '../repositories/question_hidden.mjs';
 import { withTransaction } from '../repositories/base.mjs';
 import { ok, fail, pagination, readBaseVersion } from './_http.mjs';
+/// UUID 形态（只按「八-四-四-四-十二」校验，不区分版本号）。
+///
+/// 为什么在路由层判：questions.id 是 uuid 列，传非 uuid 时 PG 抛 22P02，
+/// 而 httpError 把所有 SQLSTATE 一律归成 500。判在这里才能回一个诚实的 404。
+/// 与 server/routes/questions_import.mjs:503 的同名常量保持一致。
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** 依赖注入缝：与其它路由同形（ctx.repos 可注入 fake）。 */
 function resolve(ctx) {
   if (ctx.repos && ctx.repos.questions) {
@@ -912,6 +919,10 @@ export async function match(method, seg, ctx) {
   if (seg[0] === 'questions' && seg.length === 2) {
 
     const id = seg[1];
+    // m46910：非 uuid 的段先挡掉。否则会一路走到 qRepo.getById → PG 22P02
+    // → httpError 统一吞成 500 internal，把「没有这道题」报成「服务端炸了」。
+    // 合法 uuid 但库里不存在的情况仍由仓储层的 requireRow 回 404，形状一致。
+    if (!UUID_RE.test(id)) return fail('not_found', 404, { resource: 'questions', id });
     if (method === 'GET') return getQuestion(ctx, id);
     if (method === 'PATCH') return updateQuestion(ctx, id);
     if (method === 'DELETE') return deleteQuestion(ctx, id);

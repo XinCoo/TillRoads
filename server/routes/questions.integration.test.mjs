@@ -675,3 +675,37 @@ test('m23700：DELETE /questions/:id 软删；删后列表不再出现、可重�
   assert.equal(delOther.status, 404, JSON.stringify(delOther.data));
 });
 
+// m46910：非 uuid 的路径段必须回 404，不能因为 PG 抛 22P02 被 httpError 吞成 500。
+// 这条只有在真库上才有意义：fake 仓储不碰 SQL，压根不会报 22P02。
+test('m46910：GET/PATCH/DELETE /questions/<非uuid> → 404（不是 500）', skipOpt, async () => {
+  // 只挑**确实会落到通用 :id 分支**的组合。
+  //   PATCH/DELETE /questions/batch 在路由表里各有专属分支（批量改归属 / 批量软删），
+  //   它们不走 :id 那条路，拿它们断言 404 是错的。
+  const cases = [
+    ['GET', 'types'],
+    ['PATCH', 'types'],
+    ['DELETE', 'types'],
+    ['GET', 'not-a-uuid'],
+    ['PATCH', 'not-a-uuid'],
+    ['DELETE', 'not-a-uuid'],
+    ['GET', 'batch'],
+  ];
+  for (const [method, seg] of cases) {
+    const body = method === 'GET' ? undefined : { version: 1 };
+    const r = await req(method, `/questions/${seg}`, body, TOKEN_A);
+    assert.notEqual(
+      r.status,
+      500,
+      `${method} /questions/${seg} 不该是 500（PG 22P02 被吞）：${JSON.stringify(r.data)}`,
+    );
+    assert.equal(r.status, 404, `${method} /questions/${seg}：${JSON.stringify(r.data)}`);
+    assert.equal(r.data.error, 'not_found');
+    assert.equal(r.data.resource, 'questions');
+    assert.equal(r.data.id, seg);
+  }
+
+  // 合法 uuid 但库里不存在：仍走仓储层 404，形状与上面一致（两条路径对外无差别）。
+  const missing = await req('GET', '/questions/00000000-0000-4000-8000-000000000000', undefined, TOKEN_A);
+  assert.equal(missing.status, 404, JSON.stringify(missing.data));
+  assert.equal(missing.data.error, 'not_found');
+});
