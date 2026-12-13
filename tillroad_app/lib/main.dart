@@ -81,10 +81,11 @@ Future<void> main() async {
   if (!kUseMock) {
     unawaited(_prewarm());
   }
+  final String appVersion = await getAppVersion();
   runApp(const TillRoadApp());
   AppLogger.instance.info(
     'APP',
-    '启动 $kAppName v$kAppVersion（API=$kApiBaseUrl，mock=$kUseMock）',
+    '启动 $kAppName v$appVersion（API=$kApiBaseUrl，mock=$kUseMock）',
   );
 }
 

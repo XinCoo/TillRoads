@@ -58,6 +58,9 @@ dependencies:
   dir_picker: 0.8.1
   saf_stream: 4.0.3
 
+  # 版本号运行时读取（构建号按 git commit count 注入，不再手写常量同步）。
+  package_info_plus: ^10.2.2
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

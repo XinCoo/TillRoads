@@ -153,7 +153,7 @@ String sanitizeLogText(String text) {
 ///
 /// 使用方式：
 /// ```dart
-/// AppLogger.instance.info('APP', '启动 v$kAppVersion');
+/// AppLogger.instance.info('APP', '启动 v' + await getAppVersion());
 /// AppLogger.instance.error('API', '请求失败', stackTrace: e.toString());
 /// ```
 ///

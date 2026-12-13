@@ -90,8 +90,11 @@ Future<LogExportResult> exportLogs({AppLogger? logger}) async {
     }
   }
 
+  // 版本号运行时读取（版本名来自 pubspec，构建号来自 git commit count）。
+  final String appVersion = await getAppVersion();
   final String header = _buildHeader(
     now: now,
+    appVersion: appVersion,
     lineCount: body.length,
     memoryCount: memoryCount,
     included: included,
@@ -143,6 +146,7 @@ String _buildHeader({
   required int lineCount,
   required int memoryCount,
   required List<String> included,
+  required String appVersion,
 }) {
   final DeviceInfo device = DeviceInfo.current();
   // 注意：这里只放 base URL。token 是**独立**的 kApiToken，绝不出现在文件头。
@@ -152,7 +156,7 @@ String _buildHeader({
     ..writeln('==========================================================')
     ..writeln(' 题路 TillRoad · 运行日志')
     ..writeln('==========================================================')
-    ..writeln('应用版本 : $kAppVersion')
+    ..writeln('应用版本 : $appVersion')
     ..writeln('应用名称 : $kAppName')
     ..writeln('系统     : $deviceLine')
     ..writeln('设备标识 : ${device.hostName}（本机主机名，非用户身份）')

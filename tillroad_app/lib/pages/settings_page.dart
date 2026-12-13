@@ -96,6 +96,10 @@ class _SettingsPageState extends State<SettingsPage> {
   /// ★ m32406：导出进行中（防止连点重复弹 SAF 选择器 / 重复请求）。
   bool _exporting = false;
 
+  /// 版本号（运行时读取：版本名来自 pubspec，构建号来自 git commit count）。
+  /// null = 尚未加载完成；加载失败时由 [_loadAppVersion] 兜底为 '0.0.0+0'。
+  String? _appVersion;
+
   @override
   void initState() {
     super.initState();
@@ -103,6 +107,13 @@ class _SettingsPageState extends State<SettingsPage> {
     unawaited(_loadPermissionState());
     unawaited(_loadLogDir());
     unawaited(_loadExportDir());
+    unawaited(_loadAppVersion());
+  }
+
+  Future<void> _loadAppVersion() async {
+    final String version = await getAppVersion();
+    if (!mounted) return;
+    setState(() => _appVersion = version);
   }
 
   Widget build(BuildContext context) {
@@ -477,7 +488,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           title: const Text('版本'),
           additionalInfo: Text(
-            kAppVersion,
+            _appVersion ?? '加载中…',
             style: const TextStyle(
               fontFamily: kFontFamily,
               fontSize: 15,

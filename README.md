@@ -1438,10 +1438,12 @@ keytool -genkeypair -keystore tillroad_app/android/tillroad-release.jks -storety
   -storepass "你的口令" -keypass "你的口令" -dname "CN=TillRoad, OU=Mobile, O=TillRoad, L=Shanghai, S=Shanghai, C=CN"
 ```
 
-然后构建并校验签名：
+然后构建并校验签名（日常构建用脚本，构建号自动取 git commit count）：
 
 ```powershell
-flutter build apk --release --dart-define=API_BASE_URL=https://tillroads-production.up.railway.app --dart-define=API_TOKEN=tltest001
+# 日常构建：自动注入 --build-number=$(git rev-list --count HEAD)
+bash tillroad_app/scripts/build-release.sh
+# Windows 等价脚本：pwsh tillroad_app/scripts/build-release.ps1
 apksigner verify --print-certs tillroad_app/build/app/outputs/flutter-apk/app-release.apk
 # 应看到 certificate DN: CN=TillRoad, ...
 ```
@@ -1495,7 +1497,7 @@ Select-String -Path tillroad_app\build\app\intermediates\merged_manifest\release
       curl -i -H "Authorization: Bearer tltest001" https://tillroads-production.up.railway.app/users/11111111-1111-4111-8111-111111111111/exam-profiles   # 200 + 自己的数据
       curl -i -H "Authorization: Bearer tk_test_001" https://tillroads-production.up.railway.app/users/11111111-1111-4111-8111-111111111111/exam-profiles # 401（旧 token 已失效）
       ```
-- [ ] **版本号已改**：`tillroad_app/pubspec.yaml` 的 `version: 1.2.9+1`，且 `lib/config/app_info.dart` 的 `kAppVersion` 同步为 `'1.2.9+1'`（两者必须逐字一致）。
+- [ ] **版本名按需修改（构建号不用手改）**：只在有语义变化时改 tillroad_app/pubspec.yaml 的 version: 版本名（+ 前的数字），例如 1.2.9 → 1.3.0。+ 后的构建号由发布脚本自动取 git rev-list --count HEAD 注入，App 运行时经 package_info_plus 读取，不需要也不应该手改 lib/config/app_info.dart（那里已无 kAppVersion 常量）。
 - [ ] **`compileSdk` 已是 37**：`android/app/build.gradle.kts` 里写死 `compileSdk = 37`（不能用 `flutter.compileSdkVersion`）。
       `permission_handler_android` 从 `14.0.0` 起强制要求 `compileSdk >= 37`，用 Flutter 默认的 36 会在 `assembleRelease` 阶段直接失败。
       ⚠️ SDK Manager 装的目录叫 `platforms\android-37.0`，而 AGP 找的是 `android-37` —— 若报
@@ -1508,9 +1510,10 @@ Select-String -Path tillroad_app\build\app\intermediates\merged_manifest\release
 - [ ] **构建**：
       ```powershell
       cd tillroad_app
-      flutter clean
-      flutter pub get
-      flutter build apk --release --dart-define=API_BASE_URL=https://tillroads-production.up.railway.app
+      # 日常构建（推荐）：构建号自动来自 git commit count
+      bash tillroad_app/scripts/build-release.sh
+      # 手动等价命令：
+      # flutter build apk --release --build-number=$(git rev-list --count HEAD) --dart-define=API_BASE_URL=https://tillroads-production.up.railway.app
       # 不带 --dart-define=API_TOKEN：让每位用户在 App 首次启动时自己输入 token，
       # 这样同一个 APK 可以发给所有人，互不串号。
       ```
