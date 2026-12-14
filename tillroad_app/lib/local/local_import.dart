@@ -1488,6 +1488,23 @@ Future<ImportLocalResult> importQuestionsLocally({
   // ── 阶段 4：完成 ────────────────────────────────────────────────────────
   report(ImportLocalPhase.done, total, total);
 
+  // 任务 m52673/F：把这次导入的 subject_id 分布写进日志，便于从导出日志
+  // 里直接核对「导入时写的 subject_id」与「练习抽题时过滤的 subject_id」。
+  // id 只留前 8 位，避免日志脱敏把整条打码（与调试面板同口径）。
+  final Map<String, int> subjectIdCounts = <String, int>{};
+  for (final ImportLocalSubjectCount c in subjectTally.values) {
+    final String? sid = c.subjectId;
+    if (sid == null || sid.isEmpty) continue;
+    final String key = sid.length <= 8
+        ? sid
+        : sid.substring(0, 8);
+    subjectIdCounts[key] = (subjectIdCounts[key] ?? 0) + c.count;
+  }
+  AppLogger.instance.info(
+    'IMPORT',
+    '导入完成：${added + overwritten} 题，subject_id 分布：$subjectIdCounts',
+  );
+
   return ImportLocalResult(
     added: added,
     duplicated: duplicated,

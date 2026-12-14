@@ -21,7 +21,10 @@
 //     的职责，页面顺手写会让 R3 对账时分不清一条数据是哪来的。
 //   · 抽题走 `pickPracticeQuestions` —— 它额外给出每道题的云端身份
 //     （serverId），「这一轮能不能上传云端会话」只靠这个判据，见 `_pickQuestions`。
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
+import 'package:sqflite/sqflite.dart';
 
 import '../api/api_client.dart';
 import '../api/defect_api.dart';
@@ -39,8 +42,10 @@ import '../local/local.dart'
         loadKnowledgeNodes,
         loadPracticeSubjects,
         pickPracticeQuestions;
+import '../local/local_db.dart' show LocalDb;
 import '../theme/app_theme.dart';
 import '../widgets/form_field.dart';
+import '../widgets/practice_debug_card.dart';
 import 'practice_answering_page.dart';
 
 /// 可选题量（任务书 C1：10/20/30/50）。
@@ -88,6 +93,10 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
   bool _busy = false;
   String? _bannerError;
 
+  /// 自动采集的调试信息（任务 m52673）。null 表示还没采完。
+  String? _debugInfo;
+  bool _debugCardVisible = true;
+
   @override
   void initState() {
     super.initState();
@@ -96,6 +105,7 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
     _nodeId = widget.initialKnowledgeNodeId;
     _profileId = widget.initialExamProfileId;
     _loadProfiles();
+    unawaited(_collectDebugInfo());
   }
 
   @override
@@ -103,6 +113,91 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
     _defectApi.close();
     _practiceApi.close();
     super.dispose();
+  }
+
+  /// 打开页面就跑一次：把本地 subjects / questions 的 id 分布和一次真实抽题
+  /// 结果拼成可读文本，既显示在页面底部卡片，也逐行写 [DEBUG] 日志。
+  /// 全程吞异常——调试面板失败绝不能挡住练习入口。
+  Future<void> _collectDebugInfo() async {
+    final StringBuffer out = StringBuffer();
+    void line(String s) {
+      out.writeln(s);
+      AppLogger.instance.info('DEBUG', s);
+    }
+
+    try {
+      line('=== 练习抽题调试 ===');
+      line('选中 subjectId=${_subjectId ?? '(未选)'}  nodeId=${_nodeId ?? '(未选)'}');
+
+      if (!kLocalDbReady) {
+        line('本地库未就绪（kLocalDbReady=false）');
+      } else {
+        final Database db = await LocalDb.instance.database;
+
+        line('--- 本地 subjects 表 ---');
+        final List<Map<String, Object?>> subjects = await db.rawQuery(
+          'SELECT local_id, server_id, name FROM subjects ORDER BY local_id',
+        );
+        for (final Map<String, Object?> s in subjects) {
+          line(
+            '  local=${_short(s['local_id'])}  server=${_short(s['server_id'])}  name=${s['name'] ?? ''}',
+          );
+        }
+        if (subjects.isEmpty) line('  (空)');
+
+        line('--- questions.subject_id 分布 ---');
+        final List<Map<String, Object?>> subRows = await db.rawQuery(
+          'SELECT subject_id, COUNT(*) AS n FROM questions '
+          'WHERE deleted_at IS NULL GROUP BY subject_id ORDER BY n DESC',
+        );
+        for (final Map<String, Object?> r in subRows) {
+          line('  subject_id=${_short(r['subject_id'])}  n=${r['n']}');
+        }
+        if (subRows.isEmpty) line('  (空)');
+
+        line('--- questions.knowledge_node_id 分布 ---');
+        final List<Map<String, Object?>> nodeRows = await db.rawQuery(
+          'SELECT knowledge_node_id, COUNT(*) AS n FROM questions '
+          'WHERE deleted_at IS NULL AND knowledge_node_id IS NOT NULL '
+          'GROUP BY knowledge_node_id ORDER BY n DESC',
+        );
+        for (final Map<String, Object?> r in nodeRows) {
+          line('  knowledge_node_id=${_short(r['knowledge_node_id'])}  n=${r['n']}');
+        }
+        if (nodeRows.isEmpty) line('  (空)');
+
+        final List<Map<String, Object?>> totalRows = await db.rawQuery(
+          'SELECT COUNT(*) AS n FROM questions WHERE deleted_at IS NULL',
+        );
+        line('本地 questions 总数=${totalRows.first['n'] ?? 0}');
+
+        // 用当前选择真实调一次 DAO，记录能否抽到题。
+        final LocalPracticePick probe = await pickPracticeQuestions(
+          userId: kDemoUserId,
+          subjectId: _subjectId,
+          knowledgeNodeId: _nodeId,
+          count: _count,
+          source: _localSource(_source),
+        );
+        line('--- listForPractice 结果 ---');
+        line(
+          '  WHERE subjectId=${_short(_subjectId)} / nodeId=${_short(_nodeId)} '
+          '→ available=${probe.available} 返回=${probe.items.length}',
+        );
+      }
+    } catch (e) {
+      line('调试采集失败：$e');
+    }
+
+    if (!mounted) return;
+    setState(() => _debugInfo = out.toString());
+  }
+
+  /// 日志脱敏会打码完整 uuid；只留前 8 位便于核对 id 空间。
+  static String _short(Object? value) {
+    if (value == null) return '(null)';
+    final String s = value.toString();
+    return s.length <= 8 ? s : s.substring(0, 8);
   }
 
   /// 本地优先取一份「页面直接能渲染」的列表，读不到再回落云端。
@@ -150,31 +245,25 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
           'LOCAL',
           '读取练习题 ${pick.items.length} 条（范围：$_subjectId / $_nodeId）',
         );
-        // 本地一道都没有时才回落云端：只要本地有题就以本地为准。
-        // 否则「本地 3 道 + 云端 40 道」的混合口径会让「题量不足」的
-        // 提示在两次点击之间来回跳，用户根本判断不出到底有多少题。
-        if (!pick.isEmpty) return pick;
-        debugPrint('[practice-config] 本地这个范围没有题，回落到云端抽题');
+        // 任务 m52673/E：抽题不再回落云端。本地 0 命中就如实显示空状态，
+        // 不再发 GET /questions/practice；只要本地有题就以本地为准。
+        return pick;
       } catch (e) {
-        debugPrint('[practice-config] 本地抽题失败：$e');
+        AppLogger.instance.info('LOCAL', '本地抽题失败：$e');
+        // 本地读取失败也不再回落云端：按空题处理，避免离线时长达 15s 的等待。
+        return LocalPracticePick(
+          items: const <LocalPracticeQuestion>[],
+          requested: _count,
+          available: 0,
+        );
       }
     }
 
-    final PracticePick cloudPick = await _practiceApi.pickQuestions(
-      subjectId: _subjectId,
-      knowledgeNodeId: _nodeId,
-      source: _source,
-      count: _count,
-    );
+    // 本地优先关闭时同样不发云端请求，保持「抽题全本地」的一致口径。
     return LocalPracticePick(
-      items: cloudPick.items
-          .map(
-            (PracticeQuestion q) =>
-                LocalPracticeQuestion(question: q, localId: q.id, serverId: q.id),
-          )
-          .toList(growable: false),
-      requested: cloudPick.requested,
-      available: cloudPick.available,
+      items: const <LocalPracticeQuestion>[],
+      requested: _count,
+      available: 0,
     );
   }
 
@@ -503,6 +592,14 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
             color: AppColors.tertiaryLabel,
           ),
         ),
+        if (_debugInfo != null && _debugCardVisible) ...<Widget>[
+          const SizedBox(height: 12),
+          PracticeDebugCard(
+            text: _debugInfo!,
+            autoCapture: true,
+            onClose: () => setState(() => _debugCardVisible = false),
+          ),
+        ],
       ],
     );
   }
