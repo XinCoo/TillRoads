@@ -119,6 +119,15 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
   /// 结果拼成可读文本，既显示在页面底部卡片，也逐行写 [DEBUG] 日志。
   /// 全程吞异常——调试面板失败绝不能挡住练习入口。
   Future<void> _collectDebugInfo() async {
+    // A2：整次采集共用一份选择快照。原先 header 在 await 前读 _subjectId、
+    // WHERE 行在 await 后读，_loadSubjects 在中间写入默认值 031ee14f，
+    // 导致同一份 _debugInfo 里两行 id 不一致。
+    final String? debugSubjectId = _subjectId;
+    final String? debugNodeId = _nodeId;
+    AppLogger.instance.info(
+      'DEBUG',
+      '刷新调试：subjectId=$debugSubjectId nodeId=$debugNodeId',
+    );
     final StringBuffer out = StringBuffer();
     void line(String s) {
       out.writeln(s);
@@ -127,7 +136,7 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
 
     try {
       line('=== 练习抽题调试 ===');
-      line('选中 subjectId=${_subjectId ?? '(未选)'}  nodeId=${_nodeId ?? '(未选)'}');
+      line('选中 subjectId=${debugSubjectId ?? '(未选)'}  nodeId=${debugNodeId ?? '(未选)'}');
 
       if (!kLocalDbReady) {
         line('本地库未就绪（kLocalDbReady=false）');
@@ -174,14 +183,14 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
         // 用当前选择真实调一次 DAO，记录能否抽到题。
         final LocalPracticePick probe = await pickPracticeQuestions(
           userId: kDemoUserId,
-          subjectId: _subjectId,
-          knowledgeNodeId: _nodeId,
+          subjectId: debugSubjectId,
+          knowledgeNodeId: debugNodeId,
           count: _count,
           source: _localSource(_source),
         );
         line('--- listForPractice 结果 ---');
         line(
-          '  WHERE subjectId=${_short(_subjectId)} / nodeId=${_short(_nodeId)} '
+          '  WHERE subjectId=${_short(debugSubjectId)} / nodeId=${_short(debugNodeId)} '
           '→ available=${probe.available} 返回=${probe.items.length}',
         );
       }
@@ -326,6 +335,7 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
         }
       });
       if (_subjectId != null) await _loadNodes(_subjectId!);
+      unawaited(_collectDebugInfo());
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -363,7 +373,8 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
       _nodeId = null;
       _nodes = const <Map<String, Object?>>[];
     });
-    if (subjectId != null) _loadNodes(subjectId);
+    if (subjectId != null) unawaited(_loadNodes(subjectId));
+    unawaited(_collectDebugInfo());
   }
 
   String _subjectName(String? id) {
@@ -569,9 +580,12 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
                         };
                         return '${_nodes[idx]['title'] ?? ''}$suffix';
                       },
-                      onChanged: (String v) => setState(() {
-                        _nodeId = _nodeId == v ? null : v;
-                      }),
+                      onChanged: (String v) {
+                        setState(() {
+                          _nodeId = _nodeId == v ? null : v;
+                        });
+                        unawaited(_collectDebugInfo());
+                      },
                     )),
         ),
         const SizedBox(height: 8),

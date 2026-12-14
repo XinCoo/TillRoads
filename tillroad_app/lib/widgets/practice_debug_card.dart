@@ -42,6 +42,7 @@ class PracticeDebugCard extends StatefulWidget {
 class _PracticeDebugCardState extends State<PracticeDebugCard> {
   final GlobalKey _boundaryKey = GlobalKey();
   bool _capturedOnOpen = false;
+  bool _expanded = true; // B2：折叠状态只存 State，默认展开，不持久化。
   String? _actionHint;
 
   @override
@@ -132,35 +133,56 @@ class _PracticeDebugCardState extends State<PracticeDebugCard> {
           children: <Widget>[
             Row(
               children: <Widget>[
-                const Expanded(
-                  child: Text(
-                    '调试信息（练习抽题）',
-                    style: TextStyle(
-                      fontFamily: kFontFamily,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.label,
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => setState(() => _expanded = !_expanded),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          _expanded
+                              ? CupertinoIcons.chevron_down
+                              : CupertinoIcons.chevron_right,
+                          size: 16,
+                          color: AppColors.tertiaryLabel,
+                        ),
+                        const SizedBox(width: 6),
+                        const Expanded(
+                          child: Text(
+                            '调试信息（练习抽题）',
+                            style: TextStyle(
+                              fontFamily: kFontFamily,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.label,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
-                CupertinoButton(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  minimumSize: Size.zero,
-                  onPressed: _copy,
-                  child: const Text(
-                    '复制',
-                    style: TextStyle(fontFamily: kFontFamily, fontSize: 13),
+                // B3：折叠时隐藏「复制 / 保存截图」，只留标题与关闭按钮。
+                if (_expanded) ...<Widget>[
+                  CupertinoButton(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: Size.zero,
+                    onPressed: _copy,
+                    child: const Text(
+                      '复制',
+                      style: TextStyle(fontFamily: kFontFamily, fontSize: 13),
+                    ),
                   ),
-                ),
-                CupertinoButton(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  minimumSize: Size.zero,
-                  onPressed: () => unawaited(_captureToFile(share: true)),
-                  child: const Text(
-                    '保存截图',
-                    style: TextStyle(fontFamily: kFontFamily, fontSize: 13),
+                  CupertinoButton(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: Size.zero,
+                    onPressed: () => unawaited(_captureToFile(share: true)),
+                    child: const Text(
+                      '保存截图',
+                      style: TextStyle(fontFamily: kFontFamily, fontSize: 13),
+                    ),
                   ),
-                ),
+                ],
                 if (widget.onClose != null)
                   CupertinoButton(
                     padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -170,37 +192,39 @@ class _PracticeDebugCardState extends State<PracticeDebugCard> {
                   ),
               ],
             ),
-            const SizedBox(height: 8),
-            // 面板本体：等宽小字，逐行显示，选择在下方日志里也能看到。
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF2F2F7),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              // 纯 Cupertino 工程不挂 Material 祖先，SelectableText 在此会
-              // 缺 DefaultSelectionStyle；用普通 Text，复制走上面的按钮。
-              child: Text(
-                widget.text,
-                style: const TextStyle(
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                  fontSize: 10,
-                  height: 1.35,
-                  color: AppColors.label,
+            // B1：折叠时只显示标题行，不显示数据内容。
+            if (_expanded) ...<Widget>[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF2F2F7),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                // 纯 Cupertino 工程不挂 Material 祖先，SelectableText 在此会
+                // 缺 DefaultSelectionStyle；用普通 Text，复制走上面的按钮。
+                child: Text(
+                  widget.text,
+                  style: const TextStyle(
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    fontSize: 10,
+                    height: 1.35,
+                    color: AppColors.label,
+                  ),
                 ),
               ),
-            ),
-            if (_actionHint != null) ...<Widget>[
-              const SizedBox(height: 6),
-              Text(
-                _actionHint!,
-                style: const TextStyle(
-                  fontFamily: kFontFamily,
-                  fontSize: 11,
-                  color: AppColors.tertiaryLabel,
+              if (_actionHint != null) ...<Widget>[
+                const SizedBox(height: 6),
+                Text(
+                  _actionHint!,
+                  style: const TextStyle(
+                    fontFamily: kFontFamily,
+                    fontSize: 11,
+                    color: AppColors.tertiaryLabel,
+                  ),
                 ),
-              ),
+              ],
             ],
           ],
         ),
