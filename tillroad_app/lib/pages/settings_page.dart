@@ -41,12 +41,19 @@ import '../services/export_service.dart'
         ExportFailureKind,
         ExportResult,
         ExportService;
+import '../config/device_info.dart' show kDeviceIdPrefsKey;
+import '../utils/license_cache.dart'
+    show
+        clearLicenseCache,
+        kLastVerifiedAtPrefsKey,
+        kLicenseExpiresAtPrefsKey;
 import '../utils/session.dart'
     show SwitchTokenResult, purgeCacheDirectories, switchApiToken;
 import '../widgets/diagnose_dialog.dart';
 import '../widgets/log_export_sheet.dart' show kLogExportIcon, kLogExportLabel;
 import '../widgets/toast_overlay.dart';
 import 'api_token_page.dart';
+import 'device_manage_page.dart';
 
 /// Token 在 shared_preferences 里的键名。
 ///
@@ -270,6 +277,24 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           trailing: const CupertinoListTileChevron(),
           onTap: _changeToken,
+        ),
+        // m53225 D：设备管理入口（我的 → 设置 → 设备管理）。
+        CupertinoListTile(
+          leading: const Icon(
+            CupertinoIcons.device_phone_portrait,
+            color: AppColors.accent,
+          ),
+          title: const Text('设备管理'),
+          subtitle: const Text(
+            '每账号最多 3 台设备',
+            style: TextStyle(
+              fontFamily: kFontFamily,
+              fontSize: 12,
+              color: AppColors.secondaryLabel,
+            ),
+          ),
+          trailing: const CupertinoListTileChevron(),
+          onTap: _openDeviceManage,
         ),
       ],
     );
@@ -668,6 +693,9 @@ class _SettingsPageState extends State<SettingsPage> {
     // 云端已删 -> 再清本机（顺序不能反，见上面的注释）。
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.clear();
+    // m53225 C3：清空所有数据 = 连设备身份与许可缓存一起抹掉（prefs.clear 已删，
+    // 这里同步清进程内状态：离线提示条置空 + 重新验证窗口重置）。
+    await clearLicenseCache();
     try {
       await AppLogger.instance.clearAll();
     } catch (e) {
@@ -704,6 +732,13 @@ class _SettingsPageState extends State<SettingsPage> {
         ApiTokenPage(onSaved: () => rootNav.maybePop()),
       ),
       (Route<dynamic> route) => false,
+    );
+  }
+
+  /// 设备管理（m53225 D）：push 到 DeviceManagePage（查看许可有效期 + 已登记设备 + 删除）。
+  void _openDeviceManage() {
+    Navigator.of(context).push<void>(
+      CupertinoPageRoute<void>(builder: (BuildContext ctx) => const DeviceManagePage()),
     );
   }
 
@@ -894,7 +929,13 @@ class _SettingsPageState extends State<SettingsPage> {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     final List<String> keys = prefs
         .getKeys()
-        .where((String key) => key != _kTokenPrefsKey)
+        .where(
+          (String key) =>
+              key != _kTokenPrefsKey &&
+              key != kDeviceIdPrefsKey &&
+              key != kLicenseExpiresAtPrefsKey &&
+              key != kLastVerifiedAtPrefsKey,
+        )
         .toList();
     for (final String key in keys) {
       await prefs.remove(key);

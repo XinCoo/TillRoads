@@ -42,6 +42,7 @@ import '../config/api_config.dart';
 import '../config/local_config.dart';
 import '../local/local.dart';
 import '../theme/app_theme.dart';
+import '../utils/license_cache.dart' show clearLicenseCache;
 import '../utils/session.dart';
 import '../widgets/common.dart';
 import '../widgets/toast_overlay.dart';
@@ -535,6 +536,8 @@ class _ProfilePageState extends State<ProfilePage> {
 
     final SharedPreferences preferences = await SharedPreferences.getInstance();
     await preferences.remove('api_token');
+    // m53225 C3：退出登录时许可缓存属于上一个账号，一并清掉（device_id 保留）。
+    await clearLicenseCache();
     await saveApiToken('');
     if (!mounted) return;
 

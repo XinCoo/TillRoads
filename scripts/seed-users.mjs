@@ -84,6 +84,22 @@ try {
     results.push({ token: u.token, id: row.id, nickname: row.nickname, created: true });
     console.log(`[seed-users] 新建 ${row.nickname} → ${row.id}`);
   }
+
+  // m53225 A4：给测试账号（tltest001-004 等已有用户）设置一年许可。
+  // 只补 NULL，不覆盖已设置的到期时间（与 migrations/0009 的回填口径一致，重复执行幂等）。
+  // 注意：tltest001/tltest002 是更早建的账号，不在上面的 USERS 列表里 —— 这里按「全体未过期
+  // 用户」补许可，既覆盖 001-004，也保证新库升级后老账号不被门禁挡在门外。
+  const licensed = await client.query(
+    `UPDATE users
+        SET license_expires_at = now() + interval '1 year'
+      WHERE license_expires_at IS NULL AND deleted_at IS NULL
+      RETURNING id, nickname`,
+  );
+  if (licensed.rows.length > 0) {
+    console.log(`[seed-users] 已为 ${licensed.rows.length} 个用户设置许可有效期（now() + 1 year）：${licensed.rows.map((r) => r.nickname ?? r.id).join(', ')}`);
+  } else {
+    console.log('[seed-users] 所有用户已有许可有效期，未改动。');
+  }
 } catch (err) {
   console.error(`[seed-users] 失败：${err.code || ''} ${err.message}`);
   if (err.detail) console.error(`[seed-users] detail: ${err.detail}`);

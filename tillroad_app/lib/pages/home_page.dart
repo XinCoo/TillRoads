@@ -34,6 +34,8 @@ import '../widgets/exam_flip_card.dart' show kExamFlipCardHeight;
 import '../widgets/common.dart';
 import '../widgets/quick_action_grid.dart';
 import '../widgets/task_card.dart';
+import '../utils/license_cache.dart'
+    show formatLicenseDate, kLicenseOfflineUntil;
 
 /// 首页看板（FE-01 的核心页面，FE-07 完成数据联调）
 ///
@@ -1041,6 +1043,24 @@ class _HomePageState extends State<HomePage> {
               sliver: SliverList.list(
                 children: <Widget>[
                   // 数据到达淡入（250ms），避免骨架块「啪」一下变成内容
+                  // m53225 C4：离线模式提示条（仅在验证失败但许可未过期时出现，
+                  // 重新验证成功由 license_gate 把 kLicenseOfflineUntil 置空而消失）。
+                  ValueListenableBuilder<DateTime?>(
+                    valueListenable: kLicenseOfflineUntil,
+                    builder: (
+                      BuildContext context,
+                      DateTime? offlineUntil,
+                      Widget? _,
+                    ) {
+                      if (offlineUntil == null) {
+                        return const SizedBox.shrink();
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: _OfflineLicenseBanner(until: offlineUntil),
+                      );
+                    },
+                  ),
                   AnimatedSwitcher(
                     duration: const Duration(milliseconds: 250),
                     switchInCurve: Curves.easeInOut,
@@ -1389,6 +1409,53 @@ class _CountDot extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 离线模式提示条（m53225 C4）：验证失败（断网/服务端异常）但本地许可
+/// 仍未过期时显示在首页顶部。重新验证成功由 license_gate 把
+/// [kLicenseOfflineUntil] 置空，这条随之消失。
+class _OfflineLicenseBanner extends StatelessWidget {
+  const _OfflineLicenseBanner({required this.until});
+
+  /// 本地缓存的许可到期时间（UTC）。
+  final DateTime until;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.dueSoon.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: AppColors.dueSoon.withValues(alpha: 0.35),
+          width: 0.5,
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          const Icon(
+            CupertinoIcons.wifi_slash,
+            size: 16,
+            color: AppColors.dueSoon,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '离线模式 · 许可有效至 ${formatLicenseDate(until)}',
+              style: const TextStyle(
+                fontFamily: kFontFamily,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: AppColors.dueSoon,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

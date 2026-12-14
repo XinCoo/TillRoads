@@ -14,16 +14,11 @@ import 'local/local_db.dart' show LocalDb;
 import 'local/local.dart'
     show
         checkLocalStatusConsistency,
-        kLocalDataRevision,
         migratePrivateQuestions,
         PushScheduler;
 import 'logging/app_logger.dart';
-import 'logging/nav_observer.dart';
-import 'pages/api_token_page.dart';
-import 'pages/defects_page.dart';
-import 'pages/home_page.dart';
-import 'pages/onboarding_page.dart' show OnboardingPage, isOnboardingDone;
-import 'pages/profile_page.dart';
+
+import 'widgets/app_gate.dart' show AppGate;
 import 'storage/app_dirs.dart';
 import 'storage/log_migration.dart' show migrateLegacyLogs;
 import 'theme/app_theme.dart';
@@ -198,167 +193,11 @@ class TillRoadApp extends StatelessWidget {
       title: '题路',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
-      home: const ApiTokenGate(),
+      home: const AppGate(),
     );
   }
 }
 
-class ApiTokenGate extends StatefulWidget {
-  const ApiTokenGate({super.key});
+// 门禁（引导页 → Token → 许可）见 widgets/app_gate.dart：AppGate = 引导外层，
+// ApiTokenGate = Token + 许可门禁（m53225 C3）。
 
-  @override
-  State<ApiTokenGate> createState() => _ApiTokenGateState();
-}
-class _ApiTokenGateState extends State<ApiTokenGate> {
-  /// `null` = 还在读标记；`true/false` = 已读出。
-  ///
-  /// 用三态而不是 `bool _done = false`：如果默认 false，首帧会先渲染引导页
-  /// 再被 setState 换成首页（老用户升级后每次冷启动都要闪一下），很难看。
-  bool? _onboardingDone;
-
-  @override
-  void initState() {
-    super.initState();
-    if (kUseMock) {
-      // mock 模式（含 widget_test）不走引导页：测试与演示都不该被权限弹窗拦住。
-      _onboardingDone = true;
-      return;
-    }
-    isOnboardingDone().then((bool done) {
-      if (!mounted) return;
-      setState(() => _onboardingDone = done);
-    }).catchError((Object e) {
-      // 读标记失败不应该把用户挂在一个空白页上——当它「已完成」，直接进主流程。
-      AppLogger.instance.warn('APP', '读取引导标记失败，按已完成处理：$e');
-      if (mounted) setState(() => _onboardingDone = true);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (kUseMock) return const RootTabs();
-    final bool? done = _onboardingDone;
-    if (done == null) {
-      // 读标记很快（一次 shared_preferences），但必须给个不闪的占位：
-      // 白底分组背景与引导页/首页同色，切换时不会有突兀的色块。
-      return const CupertinoPageScaffold(
-        backgroundColor: AppColors.groupedBackground,
-        child: SizedBox.shrink(),
-      );
-    }
-    if (!done) {
-      // 引导页只出现一次；`onDone` 里改本地状态即可（标记已由引导页自己写入）。
-      return OnboardingPage(
-        onDone: () => setState(() => _onboardingDone = true),
-      );
-    }
-    if (hasApiToken) return const RootTabs();
-    return ApiTokenPage(onSaved: () => setState(() {}));
-  }
-}
-
-/// 底部三个 Tab 的容器（首页 / 缺陷单 / 我的）
-///
-/// FE-UI 重构：原来是五个 Tab（首页 / 缺陷单 / 验证 / 模考 / 复盘）。
-/// 收敛成三个后，「验证 / 模考 / 复盘」不再是并列分区，而是从「我的」页
-/// 或首页快捷入口按需 push 的**二级页**（文件均保留，未删）。
-/// 而不是 Material 的 `BottomNavigationBar`：前者是 iOS 原生的
-/// 标签栏行为（无 ripple、图标与文字垂直居中、选中态用主色而非高亮块）。
-///
-/// FE-07 改为 `StatefulWidget` + `CupertinoTabController`：
-/// 首页的「转缺陷单」快捷入口需要以代码切 Tab，而 `CupertinoTabScaffold`
-/// 只有拿到 controller 才能被外部改选中项。
-class RootTabs extends StatefulWidget {
-  const RootTabs({super.key});
-
-  @override
-  State<RootTabs> createState() => _RootTabsState();
-}
-
-class _RootTabsState extends State<RootTabs> with WidgetsBindingObserver {
-  final CupertinoTabController _controller = CupertinoTabController();
-
-  @override
-  void initState() {
-    super.initState();
-    // R4a：回前台时补推（任务 C2）。用生命周期观察者而不是 connectivity_plus，
-    // 因为硬约束禁止新依赖，而「从后台切回来」正是用户联网后最常见的时刻。
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      PushScheduler.schedule();
-      kLocalDataRevision.value++;
-    }
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _controller.dispose();
-    super.dispose();
-  }
-
-  /// 供首页快捷入口调用（目前只有「转缺陷单」用，切到索引 1）。
-  ///
-  /// 直接改 `_controller.index`：
-  ///   · 不用 `animateTo` —— `CupertinoTabController` 只有 `index` setter，
-  ///     `TabController.animateTo` 是 Material 的 API，这里没有；
-  ///   · 上界跟着 Tab 数量走（现为 3），写死 4 会在缩减 Tab 后悄悄失效。
-  void _switchTab(int index) {
-    if (index < 0 || index > 2) return;
-    _controller.index = index;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return CupertinoTabScaffold(
-      controller: _controller,
-      tabBar: CupertinoTabBar(
-        backgroundColor: AppColors.card,
-        activeColor: AppColors.accent,
-        inactiveColor: AppColors.secondaryLabel,
-        // iOS 标签栏顶部分割线，0.5px 物理像素
-        border: const Border(
-          top: BorderSide(color: AppColors.separator, width: 0.5),
-        ),
-        items: const <BottomNavigationBarItem>[
-          BottomNavigationBarItem(icon: Icon(CupertinoIcons.home), label: '首页'),
-          BottomNavigationBarItem(
-            icon: Icon(CupertinoIcons.doc_text),
-            label: '缺陷单',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(CupertinoIcons.person),
-            label: '我的',
-          ),
-        ],
-      ),
-      tabBuilder: (BuildContext context, int index) {
-        // 每个 Tab 一个独立的 CupertinoTabView（各自持有 Navigator），
-        // 这样切换 Tab 不会丢失各页的滚动位置与导航栈。
-        return CupertinoTabView(
-          // 每个 Tab 的 Navigator 都挂一个观察者：底部切 Tab 不会重建 Navigator，
-          // 但 push 详情页大多发生在单个 Tab 栈内，挂在这里就能覆盖。
-          navigatorObservers: <NavigatorObserver>[
-            LoggingNavigatorObserver(),
-          ],
-          builder: (BuildContext context) {
-            switch (index) {
-              case 0:
-                return HomePage(onSwitchTab: _switchTab);
-              case 1:
-                return const DefectsPage();
-              case 2:
-                return const ProfilePage();
-              default:
-                return HomePage(onSwitchTab: _switchTab);
-            }
-          },
-        );
-      },
-    );
-  }
-}

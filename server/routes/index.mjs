@@ -57,11 +57,17 @@ import * as importBatches from './import_batches.mjs';
 // 前缀 'export' 与其它模块完全不重叠，放在哪里都不会截胡；照「长路径在前」的
 // 既有习惯仍放在靠前位置。
 import * as exportRoute from './export.mjs';
+// m53225：验证门禁（POST /auth/verify、GET /auth/verify-status）+ 设备管理（DELETE /user-devices/:id）。
+// ★ 这三个路径都不以 /users/ 开头，不会被 server/index.mjs 的鉴权重写改写。
+//   放在最前：只认固定的 'auth' / 'user-devices' 前缀，不与任何既有路由交叉。
+import * as authVerify from './auth_verify.mjs';
 /**
  * 挂载顺序即匹配优先级。长路径模块在前，短路径在后。
  * @type {Array<{name: string, match: Function}>}
  */
 export const ROUTE_MODULES = Object.freeze([
+  // m53225：验证门禁 + 设备管理（固定前缀 auth / user-devices，不遮蔽任何既有路径）。
+  { name: 'auth_verify', match: authVerify.match },
   // m27163 A1⑤：进度端点（长路径优先）。
   { name: 'exam_progress', match: examProgress.match },
   // m27163 A2②：题型词表（只认单段路径，不遮蔽任何已有路径）。

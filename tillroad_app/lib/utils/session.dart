@@ -32,6 +32,9 @@ import '../config/api_config.dart';
 import '../local/local.dart';
 import '../logging/app_logger.dart';
 import '../storage/app_dirs.dart';
+import '../config/device_info.dart' show kDeviceIdPrefsKey;
+import 'license_cache.dart' show clearLicenseCache;
+
 /// Token 在 shared_preferences 里的键名（与 api_config.dart 一致）。
 const String kApiTokenPrefsKey = 'api_token';
 
@@ -74,7 +77,8 @@ Future<SwitchTokenResult> switchApiToken(String token) async {
   // ③ 清上一个账号的本机残留（串号防护）。
   final int removedFiles = await clearSessionLocalState();
   final int removedPrefs = await _removeOtherPreferences();
-
+  // m53225 C3：上一个账号的许可有效期 / 验证时间不能带给新账号。
+  await clearLicenseCache();
   // ④ 记下新用户 id：「我的」页要显示真实 id（而不是硬编码的演示 id）。
   await persistCurrentUserId(profile.id);
   return SwitchTokenResult(
@@ -185,7 +189,14 @@ Future<int> _removeOtherPreferences() async {
       .getKeys()
       .where(
         (String key) =>
-            key != kApiTokenPrefsKey && key != kCurrentUserIdPrefsKey,
+            key != kApiTokenPrefsKey &&
+            key != kCurrentUserIdPrefsKey &&
+            // m53225 C3：设备身份与许可缓存不随账号切换而丢失。
+            // device_id 是「这台设备」的身份（同一物理设备换账号仍是同一台）；
+            // license_expires_at / last_verified_at 若保留，会让新账号跳过
+            // 一次针对自己的 /auth/verify —— 所以这两个键**不**保留，
+            // 由 switchApiToken 末尾的 clearLicenseCache() 显式清掉。
+            key != kDeviceIdPrefsKey,
       )
       .toList();
   for (final String key in keys) {

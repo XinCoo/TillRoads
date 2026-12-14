@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 
 import '../config/api_config.dart';
+import '../utils/license_cache.dart' show clearLicenseCache;
 
 class ApiTokenPage extends StatefulWidget {
   const ApiTokenPage({required this.onSaved, super.key});
@@ -29,6 +30,10 @@ class _ApiTokenPageState extends State<ApiTokenPage> {
     }
     setState(() => _saving = true);
     await saveApiToken(token);
+    // m53225 C3：新输入（或重新输入）的 Token 对应的可能是另一个账号，
+    // 上一个 Token 留下的许可缓存 / 验证时间不再可信 —— 清掉，让门禁对本
+    // Token 强制走一次 POST /auth/verify。device_id 不动（设备身份不随账号变）。
+    await clearLicenseCache();
     if (!mounted) return;
     widget.onSaved();
   }
