@@ -353,11 +353,24 @@ class QuestionDao extends SyncTableDao {
 
   /// 软删（`deleted_at` 置当前时间）。题库页的「删除」走这个。
   Future<int> archive(DatabaseExecutor db, String localId) {
-    return update(db, localId, <String, Object?>{
-      'deleted_at': nowIso(),
-      Col.updatedAt: nowIso(),
-    });
+    final String at = nowIso();
+    return db.rawUpdate(
+      'UPDATE $table SET deleted_at = ?, ${Col.updatedAt} = ? '
+      'WHERE ${Col.localId} = ? AND deleted_at IS NULL',
+      <Object?>[at, at, localId],
+    );
   }
+  /// 恢复（把 `deleted_at` 置回 NULL）。题库页「已删除 → 恢复」走这个。
+  ///
+  /// 与 [archive] 对称：按主键更新、返回受影响行数；已是未删除的行不会被重复计入。
+  Future<int> restore(DatabaseExecutor db, String localId) {
+    return db.rawUpdate(
+      'UPDATE $table SET deleted_at = NULL, ${Col.updatedAt} = ? '
+      'WHERE ${Col.localId} = ? AND deleted_at IS NOT NULL',
+      <Object?>[nowIso(), localId],
+    );
+  }
+
 
   /// 云端题库首填/刷新用的幂等 upsert。
   ///
@@ -423,6 +436,23 @@ class QuestionDao extends SyncTableDao {
   }
 
   // ── 读 ────────────────────────────────────────────────────────────────────
+
+  /// 按展示 id（server_id ?? local_id）查一行，兼容两套 id 空间。
+  ///
+  /// 题库管理页的写路径需要判断一道题是本地私有题（server_id == null）
+  /// 还是云端题，并拿到真正的 local_id 去软删/恢复。
+  Future<LocalQuestion?> getByIdentity(
+    DatabaseExecutor db,
+    String id,
+  ) async {
+    final List<Map<String, Object?>> rows = await db.query(
+      table,
+      where: '${Col.localId} = ? OR ${Col.serverId} = ?',
+      whereArgs: <Object?>[id, id],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : LocalQuestion.fromRow(rows.first);
+  }
 
   /// 按 `content_hash` 查一道「未删除」的同题（查重）。
   ///
@@ -767,7 +797,9 @@ class QuestionDao extends SyncTableDao {
     DatabaseExecutor db, {
     required String userId,
     String? subjectId,
+    String? subjectAltId,
     String? knowledgeNodeId,
+    String? knowledgeNodeAltId,
     int? count,
     LocalQuestionSource source = LocalQuestionSource.all,
     bool includeOfficialWhenMine = false,
@@ -775,13 +807,29 @@ class QuestionDao extends SyncTableDao {
     final List<String> clauses = <String>['deleted_at IS NULL'];
     final List<Object?> args = <Object?>[];
 
-    // 范围
+    // 范围。subject_id / knowledge_node_id 可能来自两套 id 空间：云端
+    // server_id（下拉给的 wire id）或本地 local_id（导入题实际存的）。
+    // 两个都认，避免「下拉 id 与题目存的值不同」导致 0 命中。
     if (knowledgeNodeId != null && knowledgeNodeId.isNotEmpty) {
-      clauses.add('knowledge_node_id = ?');
-      args.add(knowledgeNodeId);
+      final String? alt = knowledgeNodeAltId;
+      if (alt != null && alt.isNotEmpty && alt != knowledgeNodeId) {
+        clauses.add('(knowledge_node_id = ? OR knowledge_node_id = ?)');
+        args.add(knowledgeNodeId);
+        args.add(alt);
+      } else {
+        clauses.add('knowledge_node_id = ?');
+        args.add(knowledgeNodeId);
+      }
     } else if (subjectId != null && subjectId.isNotEmpty) {
-      clauses.add('subject_id = ?');
-      args.add(subjectId);
+      final String? alt = subjectAltId;
+      if (alt != null && alt.isNotEmpty && alt != subjectId) {
+        clauses.add('(subject_id = ? OR subject_id = ?)');
+        args.add(subjectId);
+        args.add(alt);
+      } else {
+        clauses.add('subject_id = ?');
+        args.add(subjectId);
+      }
     }
 
     // 来源
@@ -813,19 +861,36 @@ class QuestionDao extends SyncTableDao {
     DatabaseExecutor db, {
     required String userId,
     String? subjectId,
+    String? subjectAltId,
     String? knowledgeNodeId,
+    String? knowledgeNodeAltId,
     LocalQuestionSource source = LocalQuestionSource.all,
     bool includeOfficialWhenMine = false,
   }) async {
     final List<String> clauses = <String>['deleted_at IS NULL'];
     final List<Object?> args = <Object?>[];
 
+    // 双 id 匹配：与 listForPractice 同口径（wire id 与本地 local_id 都认）。
     if (knowledgeNodeId != null && knowledgeNodeId.isNotEmpty) {
-      clauses.add('knowledge_node_id = ?');
-      args.add(knowledgeNodeId);
+      final String? alt = knowledgeNodeAltId;
+      if (alt != null && alt.isNotEmpty && alt != knowledgeNodeId) {
+        clauses.add('(knowledge_node_id = ? OR knowledge_node_id = ?)');
+        args.add(knowledgeNodeId);
+        args.add(alt);
+      } else {
+        clauses.add('knowledge_node_id = ?');
+        args.add(knowledgeNodeId);
+      }
     } else if (subjectId != null && subjectId.isNotEmpty) {
-      clauses.add('subject_id = ?');
-      args.add(subjectId);
+      final String? alt = subjectAltId;
+      if (alt != null && alt.isNotEmpty && alt != subjectId) {
+        clauses.add('(subject_id = ? OR subject_id = ?)');
+        args.add(subjectId);
+        args.add(alt);
+      } else {
+        clauses.add('subject_id = ?');
+        args.add(subjectId);
+      }
     }
 
     switch (source) {

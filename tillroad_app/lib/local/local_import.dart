@@ -48,6 +48,7 @@ import 'local_db.dart';
 import 'question_hash.dart';
 import 'write_queue.dart' show newLocalId;
 
+import '../logging/app_logger.dart';
 // ─────────────────────────────────────────────────────────────────────────────
 // 常量
 // ─────────────────────────────────────────────────────────────────────────────
@@ -931,6 +932,10 @@ Future<ImportLocalSubjectMatch> localImportSubjectMatch({
   Map<String, ImportLocalSubjectMatch>? cache,
 }) async {
   if (uniformSubjectId != null && uniformSubjectId.isNotEmpty) {
+    AppLogger.instance.info(
+      'LOCAL',
+      '导入科目「${_trim(name)}」→ 统一指定 $uniformSubjectId',
+    );
     return ImportLocalSubjectMatch(
       subjectId: uniformSubjectId,
       name: _trim(name),
@@ -955,9 +960,17 @@ Future<ImportLocalSubjectMatch> localImportSubjectMatch({
         matched: true,
       );
       cache?[key] = hit;
+      AppLogger.instance.info(
+        'LOCAL',
+        '导入科目「${_trim(name)}」→ 复用本地 ${hit.subjectId}',
+      );
       return hit;
     }
   }
+  AppLogger.instance.info(
+    'LOCAL',
+    '导入科目「${_trim(name)}」→ 未匹配到本地科目（createFallback=$createFallback）',
+  );
 
   if (!createFallback) {
     final ImportLocalSubjectMatch miss = ImportLocalSubjectMatch(
@@ -1154,10 +1167,19 @@ class _NodeResolver {
       if (hit != null) {
         parentLocalId = hit['local_id'] as String?;
         parentServerId = hit['server_id'] as String?;
+        AppLogger.instance.info(
+          'LOCAL',
+          '导入考点「$accumulated」→ 复用 ${parentLocalId ?? parentServerId}',
+        );
         continue;
       }
 
+      // 未命中才新建 —— 已按 parentKeys（local/server 双 id）+ 标题精确匹配。
       final String id = newLocalId();
+      AppLogger.instance.info(
+        'LOCAL',
+        '导入考点「$accumulated」→ 新建 local_id=$id',
+      );
       final String now = nowIso();
       final Map<String, Object?> row = <String, Object?>{
         Col.localId: id,

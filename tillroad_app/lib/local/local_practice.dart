@@ -36,6 +36,7 @@ import 'dao/dao_base.dart';
 import 'dao/question_dao.dart';
 import 'local_db.dart';
 
+import '../logging/app_logger.dart';
 /// 本轮练习里的一道题：本地题 + 它在云端的身份（若有）。
 ///
 /// [question] 是页面直接渲染用的模型，`question.id` 已经按
@@ -230,11 +231,24 @@ Future<LocalPracticePick> pickPracticeQuestions({
     knowledgeNodeId,
   );
 
+  // ★ 双 id 匹配：wire id（下拉给的 server_id ?? local_id）与解析出的本地 id
+  // 都传给 DAO，避免两者 id 空间不同导致 0 命中。
+  AppLogger.instance.info(
+    'LOCAL',
+    '_resolveLocalId(subjects, $subjectId) → $localSubjectId',
+  );
+  AppLogger.instance.info(
+    'LOCAL',
+    '_resolveLocalId(knowledge_nodes, $knowledgeNodeId) → $localNodeId',
+  );
+
   final int available = await dao.countForPractice(
     db,
     userId: userId,
-    subjectId: localSubjectId,
-    knowledgeNodeId: localNodeId,
+    subjectId: subjectId,
+    subjectAltId: localSubjectId,
+    knowledgeNodeId: knowledgeNodeId,
+    knowledgeNodeAltId: localNodeId,
     source: source,
   );
 
@@ -264,8 +278,10 @@ Future<LocalPracticePick> pickPracticeQuestions({
   final List<LocalQuestion> rows = await dao.listForPractice(
     db,
     userId: userId,
-    subjectId: localSubjectId,
-    knowledgeNodeId: localNodeId,
+    subjectId: subjectId,
+    subjectAltId: localSubjectId,
+    knowledgeNodeId: knowledgeNodeId,
+    knowledgeNodeAltId: localNodeId,
     count: take,
     source: source,
   );

@@ -208,6 +208,22 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
       tags: q.tags,
     );
   }
+  /// 判断一道题是本地私有题（server_id 为空）还是云端题。
+  ///
+  /// 返回本地行；本地库里查不到时返回 null（说明这题只存在于云端）。
+  /// 本地题的写（删除/恢复）必须走 QuestionDao 按 local_id 操作，
+  /// 云端题则保留原来的 _api 调用。
+  Future<LocalQuestion?> _localQuestion(BankQuestion question) async {
+    if (!kLocalDbReady) return null;
+    try {
+      final db = await LocalDb.instance.database;
+      return await const QuestionDao().getByIdentity(db, question.id);
+    } catch (e) {
+      debugPrint('[manage] 本地题查询失败：${question.id} $e');
+      return null;
+    }
+  }
+
 
   Future<void> _load() async {
     setState(() {
@@ -930,12 +946,57 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (!ok || !mounted) return;
     setState(() => _busy = true);
     try {
-      final BatchResult result = await _api.deleteQuestionsBatch(_selected.toList());
+      // ★ 按 id 空间分流：本地私有题走 QuestionDao 软删，云端题走 _api。
+      final db = kLocalDbReady
+          ? await LocalDb.instance.database
+          : null;
+      final List<String> localIds = <String>[];
+      final List<String> cloudIds = <String>[];
+      for (final String id in _selected) {
+        LocalQuestion? lq;
+        if (db != null) {
+          lq = await const QuestionDao().getByIdentity(db, id);
+        }
+        if (lq != null && lq.serverId == null) {
+          localIds.add(lq.localId);
+        } else {
+          cloudIds.add(id);
+        }
+      }
+      int localDeleted = 0;
+      int localFailed = 0;
+      if (db != null) {
+        for (final String lid in localIds) {
+          final int rows = await const QuestionDao().archive(db, lid);
+          if (rows > 0) {
+            localDeleted++;
+          } else {
+            localFailed++;
+          }
+        }
+        AppLogger.instance.info(
+          'LOCAL',
+          '批量删除本地题 $localDeleted 成功 / $localFailed 失败',
+        );
+      }
+      int cloudDeleted = 0;
+      int cloudSkipped = 0;
+      if (cloudIds.isNotEmpty) {
+        final BatchResult result =
+            await _api.deleteQuestionsBatch(cloudIds);
+        cloudDeleted = result.deleted;
+        cloudSkipped = result.skipped;
+      }
+      final int totalDeleted = localDeleted + cloudDeleted;
+      final int totalFailed = localFailed + cloudSkipped;
       if (!mounted) return;
-      final String skippedNote = result.skipped > 0
-          ? '\n其中 ${result.skipped} 道没移除（公共题或别人的题不属于你）。'
+      final String failedNote = totalFailed > 0
+          ? '\n其中 $totalFailed 道没能移除（已被移除或不属于你）。'
           : '';
-      await _showMessage('已移除 ${result.deleted} 道题', '移除的是软删，可以随时恢复。$skippedNote');
+      await _showMessage(
+        '已移除 $totalDeleted 道题',
+        '移除的是软删，可以随时恢复。$failedNote',
+      );
       await _load();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -960,10 +1021,52 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (!ok || !mounted) return;
     setState(() => _busy = true);
     try {
-      final BatchResult result = await _api.restoreQuestionsBatch(_selected.toList());
+      // ★ 按 id 空间分流：本地私有题走本地恢复，云端题走 _api。
+      final db = kLocalDbReady ? await LocalDb.instance.database : null;
+      final List<String> localIds = <String>[];
+      final List<String> cloudIds = <String>[];
+      for (final String id in _selected) {
+        LocalQuestion? lq;
+        if (db != null) {
+          lq = await const QuestionDao().getByIdentity(db, id);
+        }
+        if (lq != null && lq.serverId == null) {
+          localIds.add(lq.localId);
+        } else {
+          cloudIds.add(id);
+        }
+      }
+      int localRestored = 0;
+      int localFailed = 0;
+      if (db != null) {
+        for (final String lid in localIds) {
+          final int rows = await const QuestionDao().restore(db, lid);
+          if (rows > 0) {
+            localRestored++;
+          } else {
+            localFailed++;
+          }
+        }
+        AppLogger.instance.info(
+          'LOCAL',
+          '批量恢复本地题 $localRestored 成功 / $localFailed 失败',
+        );
+      }
+      int cloudRestored = 0;
+      int cloudSkipped = 0;
+      if (cloudIds.isNotEmpty) {
+        final BatchResult result =
+            await _api.restoreQuestionsBatch(cloudIds);
+        cloudRestored = result.deleted;
+        cloudSkipped = result.skipped;
+      }
+      final int totalRestored = localRestored + cloudRestored;
+      final int totalFailed = localFailed + cloudSkipped;
       if (!mounted) return;
-      final String skippedNote = result.skipped > 0 ? '\n其中 ${result.skipped} 道没能恢复。' : '';
-      await _showMessage('已恢复 ${result.deleted} 道题', '它们已回到题库列表。$skippedNote');
+      final String note = totalFailed > 0
+          ? '\n其中 $totalFailed 道没能恢复。'
+          : '';
+      await _showMessage('已恢复 $totalRestored 道题', '它们已回到题库列表。$note');
       await _load();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -1088,6 +1191,25 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (!ok || !mounted) return;
     setState(() => _busy = true);
     try {
+      // ★ 本地私有题（serverId 为空）走本地软删，云端题保留原 DELETE。
+      final LocalQuestion? localQ = await _localQuestion(question);
+      if (localQ != null && localQ.serverId == null) {
+        final db = await LocalDb.instance.database;
+        final int rows =
+            await const QuestionDao().archive(db, localQ.localId);
+        AppLogger.instance.info(
+          'LOCAL',
+          '删除本地题 ${localQ.localId} 影响 $rows 行',
+        );
+        if (!mounted) return;
+        if (rows > 0) {
+          await _showMessage('已移除 1 道', '这道题已从本地题库移除，可以随时恢复。');
+        } else {
+          await _showMessage('移除失败', '本地题库里没找到这道题（可能已被移除）。');
+        }
+        await _load();
+        return;
+      }
       final QuestionDetail detail = await _api.fetchQuestion(question.id);
       await _api.deleteQuestion(id: detail.id, version: detail.version);
       if (!mounted) return;
@@ -1119,6 +1241,25 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
+      // ★ 本地私有题走本地恢复，云端题保留原 _api。
+      final LocalQuestion? localQ = await _localQuestion(question);
+      if (localQ != null && localQ.serverId == null) {
+        final db = await LocalDb.instance.database;
+        final int rows =
+            await const QuestionDao().restore(db, localQ.localId);
+        AppLogger.instance.info(
+          'LOCAL',
+          '恢复本地题 ${localQ.localId} 影响 $rows 行',
+        );
+        if (!mounted) return;
+        if (rows > 0) {
+          await _showMessage('已恢复', '这道题已回到本地题库。');
+        } else {
+          await _showMessage('恢复失败', '本地题库里没找到这道题。');
+        }
+        await _load();
+        return;
+      }
       await _api.restoreQuestion(id: question.id);
       if (!mounted) return;
       await _showMessage('已恢复', '这道题已回到题库列表。');

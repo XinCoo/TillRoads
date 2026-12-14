@@ -34,6 +34,7 @@ import 'package:tillroad_app/local/dao/question_dao.dart'
 import 'package:tillroad_app/local/dao/table_daos.dart';
 import 'package:tillroad_app/local/local_db.dart';
 import 'package:tillroad_app/local/local_import.dart';
+import 'package:tillroad_app/local/write_queue.dart' show newLocalId;
 
 void main() {
   setUpAll(() {
@@ -726,6 +727,147 @@ void main() {
         0,
       );
     });
+
+  group('单题/批量删除 + 恢复（A）', () {
+    test('archive / restore 按 localId 精确软删并恢复，影响行数如实返回', () async {
+      await seedProfile();
+      await importQuestionsLocally(
+        filename: 'archive.json',
+        bytes: utf8Bytes(questionsJson()),
+      );
+      final dynamic db = await LocalDb.instance.database;
+      final dao = const QuestionDao();
+      final List<LocalQuestion> all = await dao.listByUser(db, kDemoUserId);
+      expect(all.length, 3);
+      final String lid = all.first.localId;
+
+      expect(await dao.archive(db, lid), 1);
+      expect((await dao.listByUser(db, kDemoUserId)).length, 2);
+      expect((await dao.listDeletedByUser(db, kDemoUserId)).length, 1);
+      // 重复软删同一行 → 0（墓碑已被排除）。
+      expect(await dao.archive(db, lid), 0);
+
+      expect(await dao.restore(db, lid), 1);
+      expect((await dao.listByUser(db, kDemoUserId)).length, 3);
+      expect(await dao.listDeletedByUser(db, kDemoUserId), isEmpty);
+      expect(await dao.restore(db, lid), 0);
+    });
+
+    test('getByIdentity 兼容 local_id 与 server_id 两套 id 空间', () async {
+      await seedProfile();
+      await importQuestionsLocally(
+        filename: 'identity.json',
+        bytes: utf8Bytes(questionsJson()),
+      );
+      final dynamic db = await LocalDb.instance.database;
+      final dao = const QuestionDao();
+      final LocalQuestion q = (await dao.listByUser(db, kDemoUserId)).first;
+      expect((await dao.getByIdentity(db, q.localId))?.localId, q.localId);
+      expect(await dao.getByIdentity(db, 'not-exist'), isNull);
+    });
+  });
+
+  group('练习双 id 匹配（B）', () {
+    test('listForPractice / countForPractice 的 subjectAltId 命中第二套 id', () async {
+      await seedProfile();
+      final dynamic db = await LocalDb.instance.database;
+      final String localSubjectId = newLocalId();
+      final String wireSubjectId = 'cloud-subject-123';
+      await LocalDaos.subjects.insert(db, <String, Object?>{
+        Col.localId: localSubjectId,
+        Col.serverId: wireSubjectId,
+        Col.syncState: SyncState.synced,
+        'exam_profile_id': 'profile-test-1',
+        'name': '双id科目',
+        Col.createdAt: nowIso(),
+        Col.updatedAt: nowIso(),
+        Col.version: 1,
+      });
+      await db.insert('questions', <String, Object?>{
+        Col.localId: newLocalId(),
+        Col.serverId: null,
+        Col.syncState: SyncState.synced,
+        Col.userId: kDemoUserId,
+        'content_hash': 'dual-id-subject-hash',
+        'subject_id': localSubjectId,
+        'type': 'choice',
+        'stem': '双id测试题',
+        Col.createdAt: nowIso(),
+        Col.updatedAt: nowIso(),
+        Col.version: 1,
+      });
+      final dao = const QuestionDao();
+      expect(
+        await dao.countForPractice(
+          db,
+          userId: kDemoUserId,
+          subjectId: localSubjectId,
+          subjectAltId: wireSubjectId,
+        ),
+        1,
+      );
+      expect(
+        (await dao.listForPractice(
+          db,
+          userId: kDemoUserId,
+          subjectId: localSubjectId,
+          subjectAltId: wireSubjectId,
+        )).length,
+        1,
+      );
+    });
+  });
+
+  group('科目/考点去重（C）', () {
+    test('重复导入同科目同考点不新建', () async {
+      await seedProfile();
+      final String json = jsonEncode([
+        <String, Object?>{
+          'type': 'choice',
+          'stem': '去重题A',
+          'options': <String>['A. 1', 'B. 2'],
+          'answer': 'A',
+          'subject': '行测',
+          'node': '数量关系/工程问题',
+        },
+      ]);
+      final first = await importQuestionsLocally(
+        filename: 'dedup.json',
+        bytes: utf8Bytes(json),
+      );
+      expect(first.added, 1);
+      // 通过 JOIN exam_profiles 按 user_id 数科目（subjects 没有 user_id 列）。
+      final dynamic dbCount1 = await LocalDb.instance.database;
+      final List<Map<String, Object?>> subjectRows1 = await dbCount1.rawQuery(
+        'SELECT COUNT(*) AS n FROM subjects s '
+        'JOIN exam_profiles p ON p.local_id = s.exam_profile_id '
+        'WHERE p.user_id = ?',
+        <Object?>[kDemoUserId],
+      );
+      final int subjectCount1 = (subjectRows1.first['n'] as int?) ?? 0;
+      final int nodeCount1 = (await allNodes()).length;
+      final second = await importQuestionsLocally(
+        filename: 'dedup.json',
+        bytes: utf8Bytes(json),
+      );
+      expect(second.duplicated, 1);
+      expect(second.added, 0);
+      // 通过 JOIN exam_profiles 按 user_id 数科目（subjects 没有 user_id 列）。
+      final dynamic dbCount2 = await LocalDb.instance.database;
+      final List<Map<String, Object?>> subjectRows2 = await dbCount2.rawQuery(
+        'SELECT COUNT(*) AS n FROM subjects s '
+        'JOIN exam_profiles p ON p.local_id = s.exam_profile_id '
+        'WHERE p.user_id = ?',
+        <Object?>[kDemoUserId],
+      );
+      final int subjectCount2 = (subjectRows2.first['n'] as int?) ?? 0;
+      expect(
+        subjectCount2,
+        subjectCount1,
+      );
+      expect((await allNodes()).length, nodeCount1);
+    });
+  });
 
   });
 }
