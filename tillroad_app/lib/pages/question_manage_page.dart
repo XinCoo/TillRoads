@@ -39,6 +39,7 @@ import 'question_bank_page.dart';
 import 'question_edit_page.dart' show QuestionEditPage;
 
 import '../config/local_config.dart' show kLocalDbReady;
+import '../logging/app_logger.dart';
 import '../local/local_db.dart' show LocalDb;
 import '../local/dao/question_dao.dart'
     show LocalQuestion, LocalQuestionOption, QuestionDao;
@@ -142,26 +143,34 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     _loadBatches();
   }
 
-  /// ★ m31124：拉导入批次列表（`GET /import-batches`）。
+  /// 批次下拉改读本地聚合（不再请求云端 `GET /import-batches`）。
   ///
-  /// 失败只记日志、保持空列表（下拉只剩「全部批次」），不弹错：
-  /// 批次是辅助信息，不能因为它拉不到就让用户连题都看不了。
+  /// 本地没有 import_batches 表，按 `import_filename` 从 questions 表聚合出
+  /// 虚拟批次（见 QuestionDao.listImportBatchesByUser）。这样后端不可达时
+  /// 批次列表照样秒开，不会像之前那样挂住 12 秒。
+  /// 选中的批次被删了 —— 回落「全部批次」，避免定格在永远查不到题的空列表。
   Future<void> _loadBatches() async {
     try {
-      final List<ImportBatch> list = await _api.fetchImportBatches();
+      if (!kLocalDbReady) {
+        AppLogger.instance.warn('LOCAL', '本地题库未就绪，批次列表为空');
+        if (!mounted) return;
+        setState(() => _batches = const <ImportBatch>[]);
+        return;
+      }
+      final db = await LocalDb.instance.database;
+      final List<ImportBatch> list =
+          await const QuestionDao().listImportBatchesByUser(db, kDemoUserId);
+      AppLogger.instance.info('LOCAL', '读取批次 ${list.length} 条');
       if (!mounted) return;
       setState(() {
         _batches = list;
-        // 选中的批次被删了（或换账号了）—— 回落「全部批次」，否则会定格在一个
-        // 永远查不到题的空列表上。
         if (_batchId != null && !list.any((ImportBatch b) => b.id == _batchId)) {
           _batchId = null;
         }
       });
-    } on ApiException catch (e) {
-      debugPrint('[manage] 批次列表加载失败：${e.message}（status=${e.statusCode}）');
     } catch (e) {
-      debugPrint('[manage] 批次列表加载异常：$e');
+      // 批次是辅助信息，拉不到也不能让用户连题都看不了。
+      debugPrint('[manage] 本地批次聚合失败：$e');
     }
   }
 
@@ -269,9 +278,13 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
               types: _typeSelection.isEmpty
                   ? null
                   : (_typeSelection.toList()..sort()),
-              batchId: _batchId,
+              importFilename: _batchId,
               limit: 100,
             );
+      AppLogger.instance.info(
+        'LOCAL',
+        '读取题库 ${local.length} 条（筛选：$_filter）',
+      );
       List<BankQuestion> list = local.map(_fromLocal).toList(growable: false);
       // 掌握度：本地库没有 question_mastery 表（不改 schema 的硬约束），
       // 本地导入题 mastered 恒 null。已掌握/未掌握两档在本地无数据可依，
@@ -581,7 +594,9 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
         break;
       }
     }
-    final String name = batch?.filename ?? '这个批次';
+    // 本地聚合批次里 id 就是 import_filename。
+    final String filename = batch?.filename ?? batchId;
+    final String name = filename;
 
     final bool ok = await _confirm(
       '删除整批',
@@ -594,22 +609,28 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
 
     setState(() => _batchBusy = true);
     try {
-      final BatchResult result = await _api.deleteQuestionsByBatch(batchId);
+      if (!kLocalDbReady) {
+        _showMessage('删除失败', '本地题库不可用');
+        return;
+      }
+      final db = await LocalDb.instance.database;
+      final int deleted = await const QuestionDao()
+          .archiveBatchByFilename(db, kDemoUserId, filename);
+      AppLogger.instance.info('LOCAL', '删除批次「$filename」软删 $deleted 道');
       if (!mounted) return;
+      // 该批次已无未删除的题，重新聚合后批次下拉自然少一条。
       await _loadBatches();
       if (!mounted) return;
-      // 批次档案还在（账本不随题删），所以仍停在该批次上：列表变空是正确反馈。
       _batchId = null;
       await _load();
       if (!mounted) return;
       _showMessage(
-        result.deleted > 0 ? '已删除整批' : '该批次没有可删的题',
-        '共删除 ${result.deleted} 道题'
-            '${result.skipped > 0 ? '，${result.skipped} 道属于他人已跳过' : ''}。',
+        deleted > 0 ? '已删除整批' : '该批次没有可删的题',
+        '共删除 $deleted 道题。',
       );
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
-      _showMessage('删除失败', e.message);
+      _showMessage('删除失败', '$e');
     } finally {
       if (mounted) setState(() => _batchBusy = false);
     }

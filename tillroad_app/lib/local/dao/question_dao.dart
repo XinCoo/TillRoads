@@ -15,6 +15,7 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../../api/question_api.dart' show ImportBatch;
 import '../question_hash.dart';
 import 'dao_base.dart';
 import 'sync_table_dao.dart';
@@ -541,10 +542,63 @@ class QuestionDao extends SyncTableDao {
     return rows.map(LocalQuestion.fromRow).toList(growable: false);
   }
 
+  /// 题库管理页的「虚拟批次」。
+  ///
+  /// 本地没有 `import_batches` 表（不改表结构的硬约束），所以按
+  /// `import_filename` 从 questions 表聚合出等价的批次列表：
+  ///   · id / filename 都是文件名本身（页面原来的云端 batch id 语义作废）；
+  ///   · questionCount 是**当前未删除**的题数（与云端账本语义不同，但本地口径
+  ///     自洽 —— 删掉整批后这一档自然消失）；
+  ///   · createdAt 取该文件名下最早一道题的 created_at。
+  ///
+  /// 手动建题没有 import_filename，WHERE 已排除，不会混进批次下拉。
+  Future<List<ImportBatch>> listImportBatchesByUser(
+    DatabaseExecutor db,
+    String userId,
+  ) async {
+    final List<Map<String, Object?>> rows = await db.rawQuery(
+      'SELECT import_filename, COUNT(*) AS question_count, '
+      'MIN(created_at) AS first_imported_at '
+      'FROM $table '
+      'WHERE user_id = ? AND deleted_at IS NULL '
+      "AND import_filename IS NOT NULL AND import_filename != '' "
+      'GROUP BY import_filename '
+      'ORDER BY first_imported_at DESC',
+      <Object?>[userId],
+    );
+    return rows
+        .map(
+          (Map<String, Object?> row) => ImportBatch(
+            id: row['import_filename']! as String,
+            filename: row['import_filename']! as String,
+            questionCount: (row['question_count'] as num?)?.toInt() ?? 0,
+            createdAt: DateTime.tryParse(row['first_imported_at'] as String? ?? ''),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  /// 按 `import_filename` 软删某用户的整批题（题库管理页「删除整批」）。
+  ///
+  /// 一次 rawUpdate 完成，返回实际影响行数；已是墓碑的行不会被重复计入。
+  /// `updated_at` 口径与 [archive] 一致（都刷新为 nowIso()）。
+  Future<int> archiveBatchByFilename(
+    DatabaseExecutor db,
+    String userId,
+    String importFilename,
+  ) {
+    final String at = nowIso();
+    return db.rawUpdate(
+      'UPDATE $table SET deleted_at = ?, ${Col.updatedAt} = ? '
+      'WHERE user_id = ? AND import_filename = ? AND deleted_at IS NULL',
+      <Object?>[at, at, userId, importFilename],
+    );
+  }
+
   /// 题库管理页：按用户 + 多维筛选查题（本地 SQLite 版）。
   ///
   /// 与云端 `GET /questions` 对齐的四个维度：
-  ///   · [subjectId] 科目；[types] 题型（多个为「或」）；[batchId] 导入批次；
+  ///   · [subjectId] 科目；[types] 题型（多个为「或」）；[importFilename] 导入批次；
   ///   · [includeDeleted]=false 时只回未删除的题，true 时只回已删除的墓碑。
   ///
   /// 掌握度本地库**没有表**（见 local_schema.dart），所以这里不提供 mastered
@@ -555,7 +609,7 @@ class QuestionDao extends SyncTableDao {
     bool includeDeleted = false,
     String? subjectId,
     List<String>? types,
-    String? batchId,
+    String? importFilename,
     int? limit,
     int? offset,
   }) async {
@@ -570,9 +624,9 @@ class QuestionDao extends SyncTableDao {
       clauses.add('subject_id = ?');
       args.add(subjectId);
     }
-    if (batchId != null && batchId.isNotEmpty) {
-      clauses.add('batch_id = ?');
-      args.add(batchId);
+    if (importFilename != null && importFilename.isNotEmpty) {
+      clauses.add('import_filename = ?');
+      args.add(importFilename);
     }
     if (types != null && types.isNotEmpty) {
       clauses.add('type IN (${List<String>.filled(types.length, '?').join(',')})');

@@ -689,5 +689,43 @@ void main() {
       expect(deleted.first.localId, targetId);
     });
 
+    test('批次聚合：按 import_filename 分组，软删后消失，整批软删生效', () async {
+      await seedProfile();
+      final List<int> bytes = utf8Bytes(questionsJson());
+      await importQuestionsLocally(filename: 'batch-a.json', bytes: bytes);
+
+      final dynamic db = await LocalDb.instance.database;
+      final QuestionDao dao = QuestionDao();
+
+      // 首次导入：一个虚拟批次，id/filename 都是文件名，题数 = 3。
+      final batches = await dao.listImportBatchesByUser(db, kDemoUserId);
+      expect(batches.length, 1);
+      expect(batches.first.id, 'batch-a.json');
+      expect(batches.first.filename, 'batch-a.json');
+      expect(batches.first.questionCount, 3);
+      expect(batches.first.createdAt, isNotNull);
+
+      // 按文件名筛选只回该批次 3 道；不存在的文件名回空。
+      final List<LocalQuestion> inBatch =
+          await dao.listForManage(db, kDemoUserId, importFilename: 'batch-a.json');
+      expect(inBatch.length, 3);
+      expect(
+        (await dao.listForManage(db, kDemoUserId, importFilename: 'nope.json')).isEmpty,
+        isTrue,
+      );
+
+      // 整批软删：返回影响行数 3，聚合后该批次消失、题进「已删除」档。
+      final int affected =
+          await dao.archiveBatchByFilename(db, kDemoUserId, 'batch-a.json');
+      expect(affected, 3);
+      expect(await dao.listImportBatchesByUser(db, kDemoUserId), isEmpty);
+      expect((await dao.listDeletedByUser(db, kDemoUserId)).length, 3);
+      // 重复软删不再影响行（墓碑已被排除）。
+      expect(
+        await dao.archiveBatchByFilename(db, kDemoUserId, 'batch-a.json'),
+        0,
+      );
+    });
+
   });
 }
