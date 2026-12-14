@@ -97,7 +97,7 @@ async function makeQuestion(
     `INSERT INTO questions
        (source, subject_id, knowledge_node_id, type, stem, options, answer, analysis,
         content_hash, owner_user_id, is_subjective, is_official)
-     VALUES ('import', $1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $9 IS NULL)
+     VALUES ('import', $1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $9::uuid IS NULL)
      RETURNING id`,
     [
       subjectId,

@@ -82,7 +82,7 @@ async function makeQuestion(
     `INSERT INTO questions
        (source, subject_id, type, stem, options, answer, content_hash, owner_user_id,
         is_official, batch_id)
-     VALUES ('import', $1, $2, $3, $4::jsonb, 'A', $5, $6, $6 IS NULL, $7)
+     VALUES ('import', $1, $2, $3, $4::jsonb, 'A', $5, $6, $6::uuid IS NULL, $7)
      RETURNING id`,
     [
       subjectId,

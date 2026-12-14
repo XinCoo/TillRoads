@@ -39,3 +39,30 @@ test('m40118：create() 逐列对齐——官方标记/批次档案/答案全部
     await pool.end();
   }
 });
+
+test('42P08 回归：owner_user_id 为 NULL 的 INSERT 必须显式 ::uuid（$n IS NULL 无法推断类型）', async () => {
+  const pool = createPool();
+  try {
+    await pool.query(FULL_SCHEMA_SQL);
+    const c = await pool.connect();
+    try {
+      // 这正是各 makeQuestion 的写法：同一参数既写 owner_user_id 又用于 `$n IS NULL` 推导 is_official。
+      // 不给 `$n::uuid` 时 PG 报 42P08 could not determine data type of parameter。
+      const r = await c.query(
+        `INSERT INTO questions
+           (source, subject_id, type, stem, options, answer, content_hash, owner_user_id, is_official)
+         VALUES ('import', NULL, 'choice', '42P08 回归题', $1::jsonb, 'A', 'align-null-1', $2, $2::uuid IS NULL)
+         RETURNING id, owner_user_id, is_official, options`,
+        [JSON.stringify([{ key: 'A', text: '甲' }]), null],
+      );
+      const row = r.rows[0];
+      assert.equal(row.owner_user_id, null, 'owner_user_id 应落库为 NULL');
+      assert.equal(row.is_official, true, 'owner_user_id 为 NULL 应推导出官方题 is_official=true');
+      assert.deepEqual(row.options, [{ key: 'A', text: '甲' }], 'options jsonb 应正确解析');
+    } finally {
+      c.release();
+    }
+  } finally {
+    await pool.end();
+  }
+});

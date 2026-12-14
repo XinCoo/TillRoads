@@ -79,7 +79,7 @@ async function makeQuestion(c, { subjectId, ownerUserId, source, type, stem }) {
     `INSERT INTO questions
        (source, subject_id, type, stem, options, answer, content_hash, owner_user_id,
         is_official)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $8 IS NULL)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $8::uuid IS NULL)
      RETURNING id`,
     [
       source,

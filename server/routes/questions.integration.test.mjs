@@ -354,11 +354,11 @@ test('m21780：GET /questions 支持 q 与 knowledge_node_id 过滤', skipOpt, a
     await c.query(
       `INSERT INTO questions (source, subject_id, knowledge_node_id, type, stem, content_hash, owner_user_id,
                              is_subjective, is_official)
-       VALUES ('manual', $1, $2, 'choice', '马克思主义哲学的直接理论来源是（ ）', 'hash-q-1', $4, false, $4 IS NULL),
-              ('manual', $1, $2, 'choice', '马克思主义政治经济学的核心是（ ）', 'hash-q-2', $4, false, $4 IS NULL),
-              ('manual', $1, $3, 'choice', '马克思主义中国化的第一次飞跃（ ）', 'hash-q-3', $4, false, $4 IS NULL),
-              ('manual', $1, $3, 'choice', '逻辑填空：望洋兴叹的意思（ ）', 'hash-q-4', $4, false, $4 IS NULL),
-              ('manual', $1, $2, 'choice', '图形推理的对称轴数量（ ）', 'hash-q-5', $4, false, $4 IS NULL)`,
+       VALUES ('manual', $1, $2, 'choice', '马克思主义哲学的直接理论来源是（ ）', 'hash-q-1', $4, false, $4::uuid IS NULL),
+              ('manual', $1, $2, 'choice', '马克思主义政治经济学的核心是（ ）', 'hash-q-2', $4, false, $4::uuid IS NULL),
+              ('manual', $1, $3, 'choice', '马克思主义中国化的第一次飞跃（ ）', 'hash-q-3', $4, false, $4::uuid IS NULL),
+              ('manual', $1, $3, 'choice', '逻辑填空：望洋兴叹的意思（ ）', 'hash-q-4', $4, false, $4::uuid IS NULL),
+              ('manual', $1, $2, 'choice', '图形推理的对称轴数量（ ）', 'hash-q-5', $4, false, $4::uuid IS NULL)`,
       [seed.subjectA, nodeHit, nodeMiss, seed.userA],
     );
   } finally {
