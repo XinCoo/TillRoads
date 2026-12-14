@@ -29,6 +29,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tillroad_app/config/api_config.dart';
 import 'package:tillroad_app/config/local_config.dart';
 import 'package:tillroad_app/local/dao/dao_base.dart';
+import 'package:tillroad_app/local/dao/question_dao.dart'
+    show LocalQuestion, QuestionDao;
 import 'package:tillroad_app/local/dao/table_daos.dart';
 import 'package:tillroad_app/local/local_db.dart';
 import 'package:tillroad_app/local/local_import.dart';
@@ -623,5 +625,69 @@ void main() {
       expect(second.elapsedMs, lessThan(1000),
           reason: '111 题查重花了 ${second.elapsedMs}ms，超过 1s 预算');
     });
+
+    test('111 题覆盖导入：覆盖 111 道（不是 0），失败 0 道', () async {
+      await seedProfile();
+      final List<int> bytes = utf8Bytes(bulkJson(111));
+      await importQuestionsLocally(filename: 'bulk.json', bytes: bytes);
+
+      final ImportLocalResult second = await importQuestionsLocally(
+        filename: 'bulk.json',
+        bytes: bytes,
+        duplicateAction: kImportDuplicateOverwrite,
+      );
+      expect(second.error, isNull);
+      expect(second.added, 0);
+      expect(second.overwritten, 111,
+          reason: '覆盖分支必须真实覆盖 111 道，而不是 0');
+      expect(second.failed, 0,
+          reason: '覆盖没有失败时不应计入 failed');
+      expect(second.overwriteFailures, isEmpty);
+      expect((await allQuestions()).length, 111,
+          reason: '覆盖是原地更新，不该新增行');
+    });
+
+    test('listForManage / listDeletedByUser：按题型、软删精确过滤', () async {
+      await seedProfile();
+      final List<int> bytes = utf8Bytes(questionsJson());
+      await importQuestionsLocally(filename: 'filter.json', bytes: bytes);
+
+      final dynamic db = await LocalDb.instance.database;
+      final QuestionDao dao = QuestionDao();
+
+      // 全部三档：题型过滤只回 choice 那一道。
+      final List<LocalQuestion> choice =
+          await dao.listForManage(db, kDemoUserId, types: <String>['choice']);
+      expect(choice.length, 1, reason: '题型过滤应只回 1 道 choice');
+      expect(choice.first.type, 'choice');
+
+      // 两个题型（或关系）。
+      final List<LocalQuestion> twoTypes = await dao.listForManage(
+        db,
+        kDemoUserId,
+        types: <String>['choice', 'multi'],
+      );
+      expect(twoTypes.length, 2, reason: '题型多选应回 choice + multi 两道');
+
+      // 未删除档不回墓碑；已删除档起初为空。
+      expect((await dao.listForManage(db, kDemoUserId)).length, 3);
+      expect((await dao.listDeletedByUser(db, kDemoUserId)).isEmpty, isTrue);
+
+      // 软删一道（直接写墓碑列，等价于 DAO 的删除语义）。
+      final String targetId = choice.first.localId;
+      await db.rawUpdate(
+        'UPDATE questions SET deleted_at = ? WHERE local_id = ?',
+        <Object?>[nowIso(), targetId],
+      );
+
+      final List<LocalQuestion> afterDelete =
+          await dao.listForManage(db, kDemoUserId);
+      expect(afterDelete.length, 2, reason: '软删后未删除档应少一道');
+      final List<LocalQuestion> deleted =
+          await dao.listDeletedByUser(db, kDemoUserId);
+      expect(deleted.length, 1, reason: '已删除档应回 1 道墓碑');
+      expect(deleted.first.localId, targetId);
+    });
+
   });
 }

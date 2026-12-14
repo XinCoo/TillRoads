@@ -38,6 +38,11 @@ import 'question_bank_page.dart';
 // 导入的同名常量冲突（`ambiguous_import`）。
 import 'question_edit_page.dart' show QuestionEditPage;
 
+import '../config/local_config.dart' show kLocalDbReady;
+import '../local/local_db.dart' show LocalDb;
+import '../local/dao/question_dao.dart'
+    show LocalQuestion, LocalQuestionOption, QuestionDao;
+
 /// 五个筛选档。
 ///
 /// [hidden] 与其它四个档有一点本质不同：它**没有网络请求**，
@@ -165,6 +170,35 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     _api.close();
     super.dispose();
   }
+  /// 本地 SQLite → 展示模型 [BankQuestion] 的字段映射。
+  ///
+  /// options/tags 在 LocalQuestion 里已经是结构化的（DAO 的 fromRow 负责把
+  /// JSON 字符串解析回数组），这里只做展示口径的转换：
+  ///   · options 拼成 `'A. 选项文字'`（有 key 时带 key，与云端一致）；
+  ///   · isMine 恒 true —— 本地导入的题都属于当前用户；
+  ///   · createdAt 解析 ISO 8601 字符串，失败回 null。
+  BankQuestion _fromLocal(LocalQuestion q) {
+    final List<String> options = <String>[
+      for (final LocalQuestionOption o in q.options)
+        o.key.isEmpty ? o.text : '${o.key}. ${o.text}',
+    ];
+    return BankQuestion(
+      id: q.serverId ?? q.localId,
+      stem: q.stem,
+      type: q.type,
+      source: q.importFilename != null && q.importFilename!.isNotEmpty
+          ? 'import'
+          : 'manual',
+      subjectId: q.subjectId ?? '',
+      knowledgeNodeId: q.knowledgeNodeId ?? '',
+      difficulty: q.difficulty,
+      isSubjective: q.isSubjective,
+      isMine: true,
+      createdAt: DateTime.tryParse(q.createdAt),
+      options: options,
+      tags: q.tags,
+    );
+  }
 
   Future<void> _load() async {
     setState(() {
@@ -197,28 +231,58 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     }
 
     try {
-      final List<BankQuestion> list = _filter.isDeleted
-          ? await _api.fetchDeletedQuestions(limit: 100, currentUserId: kDemoUserId)
-          : await _api.fetchQuestions(
+      // 任务 e：题库管理页改读本地 SQLite。
+      // 之前走云端 GET /questions（scope=official），本地导入的题
+      // is_official=false 全被过滤掉，导致「覆盖了 111 道却看不到题」。
+      if (!kLocalDbReady) {
+        if (!mounted) return;
+        setState(() {
+          _questions = const <BankQuestion>[];
+          _error = '本地题库不可用，无法加载题目';
+          _loading = false;
+        });
+        return;
+      }
+      final db = await LocalDb.instance.database;
+      // 科目下拉给的是云端 subject id，而本地导入题的 subject_id 存的是本地
+      // subjects.local_id。直接拿云端 id 去过滤会 0 命中，先做一次 id 解析。
+      String? localSubjectId = _subjectId;
+      if (localSubjectId != null && localSubjectId.isNotEmpty) {
+        final List<Map<String, Object?>> subjectRows = await db.rawQuery(
+          'SELECT local_id FROM subjects WHERE server_id = ? OR local_id = ? LIMIT 1',
+          <Object?>[localSubjectId, localSubjectId],
+        );
+        if (subjectRows.isNotEmpty) {
+          localSubjectId = subjectRows.first['local_id'] as String?;
+        }
+      }
+      final List<LocalQuestion> local = _filter.isDeleted
+          ? await const QuestionDao().listDeletedByUser(
+              db,
+              kDemoUserId,
               limit: 100,
-              mastered: _filter.masteredParam,
-              currentUserId: kDemoUserId,
-              // ★ m31124：已删除档的数据源是 `/questions/deleted`，不支持批次筛选，
-              // 所以只在正常三档把 _batchId 传下去。
+            )
+          : await const QuestionDao().listForManage(
+              db,
+              kDemoUserId,
+              subjectId: localSubjectId,
+              types: _typeSelection.isEmpty
+                  ? null
+                  : (_typeSelection.toList()..sort()),
               batchId: _batchId,
-              // ★ m31635：科目 / 题型两个新维度。三者与 mastered 是 AND 关系，
-              // 都在同一次请求里表达，不在客户端做二次过滤（分页会错）。
-              subjectId: _subjectId,
-              type: _typeParam,
+              limit: 100,
             );
-      setState(() {
-        _questions = list;
-        _loading = false;
-      });
-    } on ApiException catch (e) {
+      List<BankQuestion> list = local.map(_fromLocal).toList(growable: false);
+      // 掌握度：本地库没有 question_mastery 表（不改 schema 的硬约束），
+      // 本地导入题 mastered 恒 null。已掌握/未掌握两档在本地无数据可依，
+      // 如实显示空列表而不是假装过滤成功。
+      if (_filter == _ManageFilter.mastered ||
+          _filter == _ManageFilter.unmastered) {
+        list = const <BankQuestion>[];
+      }
       if (!mounted) return;
       setState(() {
-        _error = e.message;
+        _questions = list;
         _loading = false;
       });
     } catch (e) {
@@ -248,12 +312,6 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     _load();
   }
 
-  /// ★ m31635：题型维度的请求参数（`choice,multi`）。空集合返回 null。
-  String? get _typeParam {
-    if (_typeSelection.isEmpty) return null;
-    final List<String> sorted = _typeSelection.toList()..sort();
-    return sorted.join(',');
-  }
 
   /// 是否已有任何非「掌握状态」的维度被选中。
   bool get _hasExtraFilter =>

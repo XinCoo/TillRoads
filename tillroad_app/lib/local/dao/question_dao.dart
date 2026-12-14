@@ -518,6 +518,83 @@ class QuestionDao extends SyncTableDao {
       offset: offset,
     );
   }
+  /// 某用户的已删除题（题库管理页「已删除」档）。
+  ///
+  /// 与 [listByUser] 相反：只回 `deleted_at IS NOT NULL` 的墓碑，按删除时间倒序。
+  Future<List<LocalQuestion>> listDeletedByUser(
+    DatabaseExecutor db,
+    String userId, {
+    int? limit,
+    int? offset,
+  }) async {
+    final List<Map<String, Object?>> rows = await db.rawQuery(
+      'SELECT * FROM $table WHERE user_id = ? AND deleted_at IS NOT NULL '
+      'ORDER BY deleted_at DESC, local_id DESC'
+      '${limit != null ? ' LIMIT ?' : ''}'
+      '${offset != null && limit != null ? ' OFFSET ?' : ''}',
+      <Object?>[
+        userId,
+        ?limit,
+        ?(offset != null && limit != null ? offset : null),
+      ],
+    );
+    return rows.map(LocalQuestion.fromRow).toList(growable: false);
+  }
+
+  /// 题库管理页：按用户 + 多维筛选查题（本地 SQLite 版）。
+  ///
+  /// 与云端 `GET /questions` 对齐的四个维度：
+  ///   · [subjectId] 科目；[types] 题型（多个为「或」）；[batchId] 导入批次；
+  ///   · [includeDeleted]=false 时只回未删除的题，true 时只回已删除的墓碑。
+  ///
+  /// 掌握度本地库**没有表**（见 local_schema.dart），所以这里不提供 mastered
+  /// 过滤；掌握度档由页面在本地二次筛选（本地题 mastered 恒 null）。
+  Future<List<LocalQuestion>> listForManage(
+    DatabaseExecutor db,
+    String userId, {
+    bool includeDeleted = false,
+    String? subjectId,
+    List<String>? types,
+    String? batchId,
+    int? limit,
+    int? offset,
+  }) async {
+    final List<String> clauses = <String>['user_id = ?'];
+    final List<Object?> args = <Object?>[userId];
+    if (includeDeleted) {
+      clauses.add('deleted_at IS NOT NULL');
+    } else {
+      clauses.add('deleted_at IS NULL');
+    }
+    if (subjectId != null && subjectId.isNotEmpty) {
+      clauses.add('subject_id = ?');
+      args.add(subjectId);
+    }
+    if (batchId != null && batchId.isNotEmpty) {
+      clauses.add('batch_id = ?');
+      args.add(batchId);
+    }
+    if (types != null && types.isNotEmpty) {
+      clauses.add('type IN (${List<String>.filled(types.length, '?').join(',')})');
+      args.addAll(types);
+    }
+    final StringBuffer sql = StringBuffer(
+      'SELECT * FROM $table WHERE ${clauses.join(' AND ')} '
+      'ORDER BY ${includeDeleted ? 'deleted_at' : 'created_at'} DESC, local_id DESC',
+    );
+    if (limit != null) {
+      sql.write(' LIMIT ?');
+      args.add(limit);
+      if (offset != null) {
+        sql.write(' OFFSET ?');
+        args.add(offset);
+      }
+    }
+    final List<Map<String, Object?>> rows =
+        await db.rawQuery(sql.toString(), args);
+    return rows.map(LocalQuestion.fromRow).toList(growable: false);
+  }
+
 
   /// 某科目下的题。
   Future<List<LocalQuestion>> listBySubject(

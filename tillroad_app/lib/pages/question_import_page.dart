@@ -791,10 +791,12 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
           ),
         ),
         const SizedBox(height: 6),
-        // 「新增 N / 重复 M」单独成行放在标题下：这是用户最先要的两个数，
-        // 埋进计数卡里（还要和「已覆盖」「解析失败」抢注意力）就白瞎了。
+        // 标题下第一行给出用户最关心的四件事：新增 / 覆盖 / 跳过 / 解析失败。
+        // 旧版只写「新增 N / 重复 M」，覆盖成功数埋在下面的计数卡里、且
+        // 「重复 0」极易被读成「覆盖 0」（用户实测误读），所以这里直接点名。
         Text(
-          '新增 ${result.added} 道 / 重复 ${result.duplicated} 道',
+          '新增 ${result.added} 道 / 覆盖 ${result.overwritten} 道 / '
+          '跳过 ${result.duplicated} 道 / 解析失败 ${result.failed} 道',
           textAlign: TextAlign.center,
           style: const TextStyle(
             fontFamily: kFontFamily,
@@ -802,7 +804,6 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
             color: AppColors.secondaryLabel,
           ),
         ),
-        const SizedBox(height: 16),
         _CardBox(
           child: Column(
             children: <Widget>[
@@ -812,6 +813,12 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
               _ResultRow(label: '已覆盖', value: '${result.overwritten}'),
               _ResultRow(label: '已存在（跳过）', value: '${result.duplicated}'),
               _ResultRow(label: '解析失败', value: '${result.failed}'),
+              if (result.overwriteFailures.isNotEmpty)
+                _ResultRow(
+                  label: '覆盖失败',
+                  value: '${result.overwriteFailures.length}',
+                  valueColor: AppColors.dueSoon,
+                ),
               // 全程本地的耗时是有用的信任信号：几百道题通常在一秒内，
               // 用户看到这个数就知道「不用等网络」，不会反复点重试。
               Padding(
@@ -1179,11 +1186,10 @@ class _Chip extends StatelessWidget {
 
 /// 结果页里的一行数字。
 class _ResultRow extends StatelessWidget {
-  const _ResultRow({required this.label, required this.value});
-
+  const _ResultRow({required this.label, required this.value, this.valueColor});
   final String label;
   final String value;
-
+  final Color? valueColor;
   @override
   Widget build(BuildContext context) {
     return Padding(
@@ -1201,11 +1207,11 @@ class _ResultRow extends StatelessWidget {
           ),
           Text(
             value,
-            style: const TextStyle(
+            style: TextStyle(
               fontFamily: kFontFamily,
               fontSize: 17,
               fontWeight: FontWeight.w600,
-              color: AppColors.accent,
+              color: valueColor ?? AppColors.accent,
             ),
           ),
         ],

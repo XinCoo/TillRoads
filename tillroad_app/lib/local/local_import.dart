@@ -313,6 +313,7 @@ class ImportLocalResult {
     this.duplicated = 0,
     this.overwritten = 0,
     this.failed = 0,
+    this.overwriteFailures = const <String>[],
     this.error,
     this.duplicates = const <ImportLocalDuplicate>[],
     this.errors = const <String>[],
@@ -335,6 +336,10 @@ class ImportLocalResult {
 
   /// 解析阶段就丢弃的题数（空题干等）。
   final int failed;
+
+  /// 覆盖分支里 UPDATE 影响行数为 0 的目标 local_id（最多保留
+  /// [kImportMaxDuplicateDetails] 条）。这些题既没新增也没覆盖，是真实失败。
+  final List<String> overwriteFailures;
 
   /// 整体失败原因（文件格式错、库不可用…）。非 null 时上面几个计数都不可信。
   final String? error;
@@ -1280,6 +1285,8 @@ Future<ImportLocalResult> importQuestionsLocally({
   final Set<String> seenInFile = <String>{};
   int duplicated = 0;
   int overwritten = 0;
+  int failed = 0;
+  final List<String> overwriteFailures = <String>[];
 
   for (final _ParsedQuestion q in all) {
     final String hash = questionContentHash(
@@ -1399,8 +1406,20 @@ Future<ImportLocalResult> importQuestionsLocally({
 
         final String? target = q.overwriteTargetId;
         if (target != null) {
-          await const QuestionDao().updateQuestion(txn, target, _overwriteValues(row));
-          overwritten++;
+          final int rows = await const QuestionDao().updateQuestion(
+            txn,
+            target,
+            _overwriteValues(row),
+          );
+          if (rows > 0) {
+            overwritten++;
+          } else {
+            // D：影响行数 0 说明目标行没匹配上（被删/被改 id），不能算覆盖成功。
+            failed++;
+            if (overwriteFailures.length < kImportMaxDuplicateDetails) {
+              overwriteFailures.add(target);
+            }
+          }
         } else {
           rows.add(row);
           added++;
@@ -1451,7 +1470,8 @@ Future<ImportLocalResult> importQuestionsLocally({
     added: added,
     duplicated: duplicated,
     overwritten: overwritten,
-    failed: parsed.errors.length,
+    failed: parsed.errors.length + failed,
+    overwriteFailures: overwriteFailures,
     duplicates: duplicates,
     errors: errors,
     subjectMatches: subjectTally.values.toList(growable: false),
