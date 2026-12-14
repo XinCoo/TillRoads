@@ -269,7 +269,6 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
           ? await const QuestionDao().listDeletedByUser(
               db,
               kDemoUserId,
-              limit: 100,
             )
           : await const QuestionDao().listForManage(
               db,
@@ -279,7 +278,6 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
                   ? null
                   : (_typeSelection.toList()..sort()),
               importFilename: _batchId,
-              limit: 100,
             );
       AppLogger.instance.info(
         'LOCAL',

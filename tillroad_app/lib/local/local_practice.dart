@@ -214,11 +214,27 @@ Future<LocalPracticePick> pickPracticeQuestions({
   final Database db = await LocalDb.instance.database;
   const QuestionDao dao = QuestionDao();
 
+  // ★ id 空间对齐：配置页的下拉 id 是 `server_id ?? local_id`（见
+  // loadPracticeSubjects / loadKnowledgeNodes），而本地题的 subject_id /
+  // knowledge_node_id 存的是**本地 local_id**。如果选中的科目/考点有云端
+  // server_id，直接拿去过滤会 0 命中 → 页面回落云端 → 云端也没有本地导入题。
+  // 这里先把 wire id 解析回本地 id；解析不到就原样传（兼容纯本地 id）。
+  final String? localSubjectId = await _resolveLocalId(
+    db,
+    'subjects',
+    subjectId,
+  );
+  final String? localNodeId = await _resolveLocalId(
+    db,
+    'knowledge_nodes',
+    knowledgeNodeId,
+  );
+
   final int available = await dao.countForPractice(
     db,
     userId: userId,
-    subjectId: subjectId,
-    knowledgeNodeId: knowledgeNodeId,
+    subjectId: localSubjectId,
+    knowledgeNodeId: localNodeId,
     source: source,
   );
 
@@ -248,8 +264,8 @@ Future<LocalPracticePick> pickPracticeQuestions({
   final List<LocalQuestion> rows = await dao.listForPractice(
     db,
     userId: userId,
-    subjectId: subjectId,
-    knowledgeNodeId: knowledgeNodeId,
+    subjectId: localSubjectId,
+    knowledgeNodeId: localNodeId,
     count: take,
     source: source,
   );
@@ -259,6 +275,28 @@ Future<LocalPracticePick> pickPracticeQuestions({
     requested: count,
     available: available,
   );
+}
+
+/// 把配置页传来的 wire id（`server_id ?? local_id`）解析回本地 `local_id`。
+///
+/// 两张目录表都有 `server_id` 与 `local_id` 两列，且 QuestionDao 的抽题
+/// WHERE 只认 local_id；这里的解析是两者之间唯一的桥。没匹配到时原样返回，
+/// 兼容调用方本来就传 local_id 的情况。
+Future<String?> _resolveLocalId(
+  Database db,
+  String table,
+  String? wireId,
+) async {
+  if (wireId == null || wireId.isEmpty) return null;
+  final List<Map<String, Object?>> rows = await db.query(
+    table,
+    columns: <String>['local_id'],
+    where: 'server_id = ? OR local_id = ?',
+    whereArgs: <Object?>[wireId, wireId],
+    limit: 1,
+  );
+  if (rows.isEmpty) return wireId;
+  return rows.first['local_id'] as String? ?? wireId;
 }
 
 /// 本地汇总一次练习（不落库、不联网）。

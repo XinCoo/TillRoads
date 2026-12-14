@@ -27,6 +27,7 @@ import '../api/api_client.dart';
 import '../api/defect_api.dart';
 import '../api/practice_api.dart';
 import '../config/api_config.dart';
+import '../logging/app_logger.dart';
 import '../local/local.dart'
     show
         LocalPracticePick,
@@ -144,6 +145,10 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
           knowledgeNodeId: _nodeId,
           count: _count,
           source: _localSource(_source),
+        );
+        AppLogger.instance.info(
+          'LOCAL',
+          '读取练习题 ${pick.items.length} 条（范围：$_subjectId / $_nodeId）',
         );
         // 本地一道都没有时才回落云端：只要本地有题就以本地为准。
         // 否则「本地 3 道 + 云端 40 道」的混合口径会让「题量不足」的

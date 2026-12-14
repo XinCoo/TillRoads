@@ -25,10 +25,14 @@
 import 'package:flutter/cupertino.dart';
 
 import '../api/api_client.dart' show ApiException;
-import '../api/defect_api.dart';
 import '../api/question_api.dart';
 import '../pages/practice_config_page.dart';
 import '../config/api_config.dart';
+import '../config/local_config.dart' show kLocalDbReady;
+import '../local/local_db.dart' show LocalDb;
+import '../local/dao/question_dao.dart'
+    show LocalQuestion, LocalQuestionOption, QuestionDao;
+import '../logging/app_logger.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart' show EmptyState, SectionHeader;
 import 'question_edit_page.dart';
@@ -71,11 +75,26 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
       _error = null;
     });
     try {
-      final List<BankQuestion> list = await _api.fetchQuestions(
-        limit: 50,
-        mastered: _masteryFilter.masteredParam,
-        currentUserId: kDemoUserId,
-      );
+      // 浏览页改读本地全量（本地优先）：云端 GET /questions 默认只返官方题，
+      // 本地导入的题（is_official=false）根本不会出现在这里。
+      if (!kLocalDbReady) {
+        if (!mounted) return;
+        setState(() {
+          _questions = const <BankQuestion>[];
+          _error = '本地题库不可用，无法加载题目';
+          _loading = false;
+        });
+        return;
+      }
+      final db = await LocalDb.instance.database;
+      final List<LocalQuestion> local =
+          await const QuestionDao().listForManage(db, kDemoUserId);
+      AppLogger.instance.info('LOCAL', '浏览页读取题库 ${local.length} 条');
+      // 掌握度本地无表：mastered=true/false 两档如实显示空，不假装过滤成功。
+      final List<BankQuestion> list =
+          _masteryFilter == _MasteryFilter.all
+              ? local.map(_fromLocal).toList(growable: false)
+              : const <BankQuestion>[];
       final Map<String, String> names = await _loadSubjectNames();
       if (!mounted) return;
       setState(() {
@@ -98,25 +117,47 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
     }
   }
 
+  /// 本地题 → 浏览页展示模型。
+  BankQuestion _fromLocal(LocalQuestion q) {
+    final List<String> options = <String>[
+      for (final LocalQuestionOption o in q.options)
+        o.key.isEmpty ? o.text : '${o.key}. ${o.text}',
+    ];
+    return BankQuestion(
+      id: q.serverId ?? q.localId,
+      stem: q.stem,
+      type: q.type,
+      source: q.importFilename != null && q.importFilename!.isNotEmpty
+          ? 'import'
+          : 'manual',
+      subjectId: q.subjectId ?? '',
+      knowledgeNodeId: q.knowledgeNodeId ?? '',
+      difficulty: q.difficulty,
+      isSubjective: q.isSubjective,
+      isMine: true,
+      createdAt: DateTime.tryParse(q.createdAt),
+      options: options,
+      tags: q.tags,
+    );
+  }
+
   /// 拉科目名用于分组。拉不到不影响主流程 —— 分组退化成「未分科」。
   Future<Map<String, String>> _loadSubjectNames() async {
     try {
-      final DefectApi helper = DefectApi();
-      final List<Map<String, Object?>> profiles = await helper.fetchExamProfiles(
-        kDemoUserId,
+      final db = await LocalDb.instance.database;
+      final List<Map<String, Object?>> rows = await db.query(
+        'subjects',
+        columns: <String>['local_id', 'server_id', 'name'],
       );
       final Map<String, String> names = <String, String>{};
-      for (final Map<String, Object?> profile in profiles) {
-        final String profileId = '${profile['id'] ?? ''}';
-        if (profileId.isEmpty) continue;
-        final List<Map<String, Object?>> subjects = await helper.fetchSubjects(
-          profileId,
-        );
-        for (final Map<String, Object?> subject in subjects) {
-          final String id = '${subject['id'] ?? ''}';
-          final String name = '${subject['name'] ?? subject['title'] ?? ''}';
-          if (id.isNotEmpty && name.isNotEmpty) names[id] = name;
-        }
+      // 分组键是题目里的本地 subject_id（= subjects.local_id），也兼容 server_id。
+      for (final Map<String, Object?> subject in rows) {
+        final String name = '${subject['name'] ?? ''}';
+        if (name.isEmpty) continue;
+        final String localId = '${subject['local_id'] ?? ''}';
+        if (localId.isNotEmpty) names[localId] = name;
+        final String serverId = '${subject['server_id'] ?? ''}';
+        if (serverId.isNotEmpty) names[serverId] = name;
       }
       return names;
     } catch (_) {

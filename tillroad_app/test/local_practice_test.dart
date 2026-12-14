@@ -250,6 +250,34 @@ void main() {
       expect(pick.items.length, 6);
     });
 
+    test('subjectId 传云端 server_id 时解析回本地 id 再抽题', () async {
+      await seed();
+      final Database db = await LocalDb.instance.database;
+      // 模拟配置页下拉：科目有 server_id，下拉 id 取 server_id ?? local_id；
+      // 而题的 subject_id 存的是本地 local_id。
+      const String serverSubjectId = 'srv-subject-1';
+      await db.insert('subjects', <String, Object?>{
+        'local_id': kSubject,
+        'server_id': serverSubjectId,
+        'sync_state': 0,
+        'exam_profile_id': 'profile-1',
+        'name': '测试科目',
+        'created_at': nowIso(),
+        'updated_at': nowIso(),
+        'version': 1,
+      });
+
+      final LocalPracticePick pick = await pickPracticeQuestions(
+        userId: kMe,
+        subjectId: serverSubjectId, // 传的是云端 id，不是题里的本地 id
+        count: 10,
+        source: LocalQuestionSource.all,
+      );
+      expect(pick.available, 6,
+          reason: 'server_id 必须解析回 local_id，否则 0 命中回落云端');
+      expect(pick.items.length, 6);
+    });
+
     test('都不给时抽全库（仍按来源筛）', () async {
       await seed();
       final LocalPracticePick pick = await pickPracticeQuestions(
