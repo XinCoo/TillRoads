@@ -28,7 +28,12 @@ export 'package:tillroad_app/config/local_config.dart'
         kLocalDbUnavailableReason,
         kLocalFirstEnabled;
 export 'local_schema.dart'
-    show kLocalIndexNames, kLocalSchemaStatements, kLocalSchemaVersion, kLocalTableNames;
+    show
+        kLocalDefectQuestionsSchemaStatements,
+        kLocalIndexNames,
+        kLocalSchemaStatements,
+        kLocalSchemaVersion,
+        kLocalTableNames;
 
 // v5 第二轮：缺陷单题面快照工具。
 export 'question_snapshot.dart'
@@ -84,6 +89,8 @@ export 'sha256.dart' show Sha256;
 
 export 'dao/question_dao.dart'
     show LocalQuestion, LocalQuestionOption, LocalQuestionSource, QuestionDao;
+export 'dao/defect_questions_dao.dart'
+    show DefectQuestionsDao, LocalDefectQuestion;
 export 'question_hash.dart'
     show
         kFullwidthPunctMap,

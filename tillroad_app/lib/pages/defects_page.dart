@@ -231,7 +231,13 @@ class _DefectsPageState extends State<DefectsPage> {
         } on ApiException catch (e) {
           if (!mounted) return;
           setState(() => _creating = false);
-          _toast('无法获取考试目标：${e.message}');
+          // 本地优先（批次3）：本地目录为空、云端又连不上时，给出可操作提示，
+          // 而不是暴露「无法获取考试目标：xxx」这类底层错误。
+          if (kLocalFirstEnabled && e.isNetworkError) {
+            _toast('首次使用需要联网同步考试目标，请连接网络后重试。');
+          } else {
+            _toast('无法获取考试目标：${e.message}');
+          }
           return;
         }
       }

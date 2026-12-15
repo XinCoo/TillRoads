@@ -1321,7 +1321,7 @@ class _GoalEmptyCard extends StatelessWidget {
           const SizedBox(height: 8),
           Text(
             offline
-                ? '无法连接后端，倒计时暂时显示不出来。'
+                ? '首次使用需要联网同步考试目标，请连接网络后重试。'
                 : '设置考试日期后，这里会显示距离考试还剩多少天。',
             style: const TextStyle(
               fontFamily: kFontFamily,

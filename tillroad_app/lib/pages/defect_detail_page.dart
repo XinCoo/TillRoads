@@ -1,17 +1,16 @@
 import 'dart:async' show unawaited;
-import 'dart:convert' show jsonEncode;
 
-import 'package:sqflite/sqflite.dart' show Database;
+import 'package:sqflite/sqflite.dart' show Database, Transaction;
 import 'package:flutter/cupertino.dart';
 
 import '../api/api_client.dart';
 import '../api/defect_api.dart';
-import '../local/local_queries.dart' show loadTicketQuestionSnapshot, loadLocalQuestion;
 import '../config/api_config.dart';
 import '../logging/app_logger.dart';
 // 只取写队列相关符号：`local.dart` 与 defect_api 都有 forbidden 相关同名函数。
 import '../local/local.dart'
     show
+        DefectQuestionsDao,
         LocalValidationException,
         PushScheduler,
         WriteQueue,
@@ -23,9 +22,7 @@ import '../local/local.dart'
         loadDefectTicketById,
         LocalDb,
         QuestionDao,
-        LocalQuestion,
-        LocalQuestionOption,
-        QuestionSnapshot;
+        LocalQuestion;
 import '../mock/defects_mock.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
@@ -154,20 +151,20 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
 
   // ─────────── 关联题目（任务 C4）───────────
 
-  /// 本地读：详情题目列表优先用缺陷单上的题面快照，
-  /// 快照为空时按 question_local_id / question_id（旧数据 server_id）回落 questions 表。
+  /// 关联题目读取（批次2）：以本地 defect_questions 表为准，
+  /// `loadDefectTicketById` 已把多题列表组装进 [ticket.linkedQuestions]；
+  /// 没有关联行（v5 老单）时由 local_queries 回落 question_local_id / question_id
+  /// 并用题面快照兜底。这里只把结果搬到页面状态，全程不调云端。
   Future<void> _syncQuestionsFromDetail() async {
     if (kUseMock) return;
     if (!mounted) return;
     setState(() => _loadingQuestions = true);
     try {
-      final QuestionSnapshot? snapshot =
-          await loadTicketQuestionSnapshot(widget.ticket.id);
-      final List<DefectLinkedQuestion> list =
-          await _linkedQuestionsFromSnapshot(snapshot);
+      final DefectTicket? found =
+          await loadDefectTicketById(kDemoUserId, widget.ticket.id);
       if (!mounted) return;
       setState(() {
-        _questions = list;
+        _questions = found?.linkedQuestions ?? const <DefectLinkedQuestion>[];
         _loadingQuestions = false;
         _questionsError = null;
       });
@@ -179,60 +176,6 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
       });
     }
   }
-
-  /// 把缺陷单题面快照（或本地 questions 表）转成详情页题目列表。
-  Future<List<DefectLinkedQuestion>> _linkedQuestionsFromSnapshot(
-    QuestionSnapshot? snapshot,
-  ) async {
-    LocalQuestion? localQuestion;
-    if (snapshot != null && snapshot.questionLocalId.isNotEmpty) {
-      localQuestion = await loadLocalQuestion(snapshot.questionLocalId);
-    }
-    // 快照为空 / 无 question_local_id 时按旧 question_id（云端 server_id）回落本地题库。
-    final Database db = await LocalDb.instance.database;
-    final List<Map<String, Object?>> rows = await db.query(
-      'defect_tickets',
-      columns: <String>['question_id'],
-      where: 'local_id = ? OR server_id = ?',
-      whereArgs: <Object?>[widget.ticket.id, widget.ticket.id],
-      limit: 1,
-    );
-    final String? legacyId =
-        rows.isEmpty ? null : rows.first['question_id'] as String?;
-    if (legacyId != null && legacyId.isNotEmpty) {
-      localQuestion ??= await loadLocalQuestion(legacyId);
-    }
-
-    if (localQuestion == null) return const <DefectLinkedQuestion>[];
-    final QuestionSnapshot effective = snapshot ??
-        QuestionSnapshot(
-          questionLocalId: localQuestion.localId,
-          stem: localQuestion.stem,
-          options: localQuestion.options.isEmpty
-              ? '[]'
-              : jsonEncode(
-                  localQuestion.options
-                      .map((LocalQuestionOption o) => o.toJson())
-                      .toList(growable: false),
-                ),
-          answer: localQuestion.answer ?? '',
-          questionType: localQuestion.type,
-        );
-    final String id = localQuestion.serverId ?? localQuestion.localId;
-    return <DefectLinkedQuestion>[
-      DefectLinkedQuestion(
-        id: id,
-        questionId: id,
-        sort: 1,
-        stem: effective.stem,
-        type: effective.questionType,
-        source: localQuestion.isOfficial ? 'official' : 'import',
-        difficulty: localQuestion.difficulty ?? '',
-        createdAt: null,
-      ),
-    ];
-  }
-
 
   /// 题目关联结构随缺陷单本地承载后，写操作在题库页完成；这里只重读本地列表。
   Future<void> _refreshQuestions() async {
@@ -255,60 +198,95 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
         .toList(growable: false);
   }
 
+  /// 把页面展示 id（server_id ?? local_id）解析成本地 questions.local_id。
+  /// 关联表只认 local_id，不能拿 server_id 直接写。
+  Future<String?> _resolveQuestionLocalId(String displayId) async {
+    final Database db = await LocalDb.instance.database;
+    final List<Map<String, Object?>> rows = await db.query(
+      'questions',
+      columns: const <String>['local_id'],
+      where: 'local_id = ? OR server_id = ?',
+      whereArgs: <Object?>[displayId, displayId],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first['local_id'] as String;
+  }
 
+  /// 当前缺陷单的本地主键（关联表外键）。
+  Future<String?> _ticketLocalId() async {
+    final Database db = await LocalDb.instance.database;
+    final List<Map<String, Object?>> rows = await db.query(
+      'defect_tickets',
+      columns: const <String>['local_id'],
+      where: 'local_id = ? OR server_id = ?',
+      whereArgs: <Object?>[widget.ticket.id, widget.ticket.id],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first['local_id'] as String;
+  }
 
-  /// 批量关联题目。后端对重复关联返回 409 `duplicate_defect_question`，
-  /// 这里逐个提交并如实统计「已在列表中」的数量。
+  /// 批量关联题目：本地 defect_questions_dao.insert，重复静默跳过（唯一索引）。
   Future<void> _linkQuestions(List<String> questionIds) async {
     if (questionIds.isEmpty) return;
+    final String? ticketLocalId = await _ticketLocalId();
+    if (ticketLocalId == null) {
+      _toast(context, '关联失败：本地缺陷单不存在');
+      return;
+    }
+    final Database db = await LocalDb.instance.database;
+    const DefectQuestionsDao dao = DefectQuestionsDao();
     int added = 0;
     int skipped = 0;
-    String? failure;
-    for (final String id in questionIds) {
-      try {
-        await _api.linkQuestion(widget.ticket.id, id);
-        added++;
-      } on ApiException catch (e) {
-        final Object? body = e.body;
-        final String code =
-            body is Map && body['error'] != null ? '${body['error']}' : '';
-        if (code == 'duplicate_defect_question') {
+    await db.transaction<void>((Transaction txn) async {
+      int sort = (await dao.listByTicket(txn, ticketLocalId)).length;
+      for (final String displayId in questionIds) {
+        final String? qLocalId = await _resolveQuestionLocalId(displayId);
+        if (qLocalId == null) {
           skipped++;
           continue;
         }
-        failure = e.message;
-        break;
+        final int rows = await dao.insert(txn, ticketLocalId, qLocalId, sort);
+        if (rows > 0) {
+          added++;
+          sort++;
+        } else {
+          skipped++;
+        }
       }
-    }
+    });
     await _refreshQuestions();
     if (!mounted) return;
     final List<String> parts = <String>[];
     if (added > 0) parts.add('已关联 $added 道题');
-    if (skipped > 0) parts.add('$skipped 道已在列表中');
-    if (failure != null) parts.add(failure);
+    if (skipped > 0) parts.add('$skipped 道已在列表中或题不存在');
     _toast(context, parts.isEmpty ? '没有新增关联' : parts.join('，'));
   }
 
-  /// 移除一道关联题目。
+  /// 取消一道题的关联（本地 deleteByTicketAndQuestion）。
   Future<void> _unlinkQuestion(String questionId) async {
-    try {
-      await _api.unlinkQuestion(widget.ticket.id, questionId);
-      await _refreshQuestions();
-      if (!mounted) return;
-      _toast(context, '已移除该题关联。');
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      _toast(context, '移除失败：${e.message}');
+    final String? ticketLocalId = await _ticketLocalId();
+    final String? qLocalId = await _resolveQuestionLocalId(questionId);
+    if (ticketLocalId == null || qLocalId == null) {
+      if (mounted) _toast(context, '移除失败：本地记录不存在');
+      return;
     }
+    final Database db = await LocalDb.instance.database;
+    await const DefectQuestionsDao()
+        .deleteByTicketAndQuestion(db, ticketLocalId, qLocalId);
+    await _refreshQuestions();
+    if (!mounted) return;
+    _toast(context, '已移除该题关联。');
   }
 
-  /// 拖拽排序后提交新顺序（PUT /defect-tickets/:id/questions/sort）。
+  /// 拖拽排序后本地重写 sort（defect_questions_dao.reorder）。
   Future<void> _reorderQuestions(List<String> orderedQuestionIds) async {
+    final String? ticketLocalId = await _ticketLocalId();
+    if (ticketLocalId == null) return;
     final List<String> previous =
         _questions.map((DefectLinkedQuestion q) => q.questionId).toList();
-    // 先本地更新，避免等网络返回时列表“弹回去”。
     setState(() {
-      final Map<String, DefectLinkedQuestion> byId = <String, DefectLinkedQuestion>{
+      final Map<String, DefectLinkedQuestion> byId =
+          <String, DefectLinkedQuestion>{
         for (final DefectLinkedQuestion q in _questions) q.questionId: q,
       };
       _questions = orderedQuestionIds
@@ -316,11 +294,19 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
           .whereType<DefectLinkedQuestion>()
           .toList(growable: false);
     });
+    final Database db = await LocalDb.instance.database;
+    final List<String> localIds = <String>[];
+    for (final String displayId in orderedQuestionIds) {
+      final String? qLocalId = await _resolveQuestionLocalId(displayId);
+      if (qLocalId != null) localIds.add(qLocalId);
+    }
     try {
-      await _api.reorderLinkedQuestions(widget.ticket.id, orderedQuestionIds);
+      await db.transaction<void>((Transaction txn) async {
+        await const DefectQuestionsDao().reorder(txn, ticketLocalId, localIds);
+      });
       if (!mounted) return;
       _toast(context, '顺序已保存。');
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         final Map<String, DefectLinkedQuestion> byId =
@@ -332,9 +318,10 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
             .whereType<DefectLinkedQuestion>()
             .toList(growable: false);
       });
-      _toast(context, '排序保存失败：${e.message}');
+      _toast(context, '排序保存失败：$e');
     }
   }
+
 
   // ─────────── 写操作（FE-03 写操作联调）───────────
 

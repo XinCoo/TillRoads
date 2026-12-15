@@ -149,6 +149,15 @@ class LocalDb {
             );
           }
 
+          // v5 → v6：新增 defect_questions 多对多关联表（第二轮补漏）。
+          // 纯增量、全部 CREATE ... IF NOT EXISTS，重复执行安全。
+          if (from < 6) {
+            for (final String statement
+                in kLocalDefectQuestionsSchemaStatements) {
+              await db.execute(statement);
+            }
+          }
+
           assert(from < to, 'onUpgrade 只在版本上升时触发');
         },
       ),

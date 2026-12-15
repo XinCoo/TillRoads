@@ -4333,3 +4333,20 @@ schema、导入管线的其他部分（subject / node / needs_review 内容标�
 
 > 文档 v2.2 结束（缺陷单本地化第二轮归档）
 
+
+
+## §67 断网建单失败 + 关联题目 404 + 第二轮本地化补漏（m58051 · 3 批）
+
+**任务书**：用户三批任务书（权威原文存临时解压块；总目标「修复断网建单失败 + 关联题目 404 + 补全第二轮遗漏的本地化路径」，按 3 批实施，每批验收后进下一批）。硬约束：不改 `schema.sql` / `core/` / `server/`、不引新依赖、不截图 / 不跑 adb、不执行 git 命令。已确认决策：①exam_profiles 离线首次必须联网一次，本地空 + 断网 fallback 提示改用户可读文案，本地新建考试目标入口留第三轮；②关联题目纯本地、不入队不补推；③同意 schema v6 + `defect_questions` 本地表；④QuestionPickerPage 改本地 `QuestionDao`；⑤首页 / 缺陷单页 fallback 错误提示改用户可读。
+
+**批次 1 地基 · schema v6**：`local_schema.dart` 版本 5→6；新建 `defect_tickets_defect_questions`（`defect_questions` 关联表：local_id / ticket_local_id / question_local_id / sort_order / created_at）+ 索引；`local_db.dart` `from<6` 建表；`lib/local/dao/defect_questions_dao.dart`（insert / listByTicket / reorder / deleteByTicketAndQuestion / deleteByTicket / deleteByQuestionLocalId / listQuestionLocalIdsByTicket）；barrel `local.dart` 导出；`test/defect_questions_dao_test.dart` 覆盖 DAO 全方法与 sort_order 连续性。
+
+**批次 2 写 / 读路径本地化**：①`mock/defects_mock.dart` 的 `DefectTicket` 加 `linkedQuestions` 字段；②`local_queries.dart` 的 `loadDefectTicketById` 新增 `_loadLinkedQuestions`：以 `DefectQuestionsDao.listByTicket` 为准、旧 `question_local_id` 单列为回落、题被删时用快照兜底；③`defect_detail_page.dart` 关联题目五方法全改本地（_linkQuestions / _unlinkQuestion / _reorderQuestions / _syncQuestionsFromDetail / 选择本地题目），`_resolveQuestionLocalId` 兼容 server_id；④`defect_cascade.dart` 用 UNION 合并两处关联路径（旧单列 + 新多对多表），删题时连关联行物理删；⑤`write_queue.dart` `enqueueCreateDefect` 建单同事务写一行 `defect_questions`；⑥`test/defect_local_e2e_test.dart` 新增 3 用例（建单写关联 + 读回、多题关联 / 重排 / 取消、删题级联走新表）。
+
+**批次 3 建单页 / 选择器 / fallback 本地化**：①`defect_create_page.dart` 的 `_loadQuestionTypes` 改本地 `SELECT type, COUNT(*) FROM questions GROUP BY type`（空表回落固定 9 题型常量）、`_loadCustomReasons` 改本地 `SELECT DISTINCT custom_reason FROM defect_tickets WHERE user_id=? AND exam_profile_id=?`、`_loadNodes` 在 `kLocalFirstEnabled` 时只读本地 `loadKnowledgeNodes` 并不再回落云端；②`question_picker_page.dart` 全量改本地 `QuestionDao.listByUser` + 本地关键字 contains 过滤（题干 + 选项），删除分页 / 云端路径 / `_api.close()`，补 `LocalQuestion → BankQuestion` 映射；③`defects_page.dart:234` 与 `home_page.dart` 离线 fallback 改「首次使用需要联网同步考试目标，请连接网络后重试。」，不暴露底层错误。
+
+**验证**：`flutter analyze --no-fatal-infos --no-fatal-warnings` 过滤 `^\s*(error|warning)\s` 后 **0 条**（105 info 为既有 Cupertino 弃用）；`flutter test` **281/281 All tests passed**；`npm test` **467 tests / 227 pass / 0 fail / 240 skipped**（server 层未动，本机无 PG 集成全 skip）。静态核验：建单页 / 选题页源码零 `fetchQuestionTypes` / `fetchCustomReasons` / `fetchQuestions` 调用（方法定义仍在 API 层，属其它页面潜在复用，本轮未删）。
+
+**关键决策与教训**：`_loadQuestionTypes` 不使用 `QuestionDao.countGrouped`（它按 subject/node 分组而非 type），直接用 rawQuery `GROUP BY type`；题型空表固定回落 9 常量避免空下拉卡住建单；选择器改本地后终止条件从「原始条数 >= 50」变成「一次全量本地读」，分页 / `_loadingMore` / `_hasMore` 一并删除；`BankQuestion` 映射中 `isMine` 恒 true（本地题都是自己的）、`createdAt` 用 `DateTime.tryParse`；`defects_page.dart` 的 fallback 仅在 `kLocalFirstEnabled && e.isNetworkError` 时改文案，非网络错误保留原提示。
+
+> 文档 v2.3 结束（断网建单 / 关联题目 / 本地化补漏 3 批归档）

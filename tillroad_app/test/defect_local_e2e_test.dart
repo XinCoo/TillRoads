@@ -392,7 +392,15 @@ void main() {
         userId: kDemoUserId, examProfileId: profileId, qType: 'single',
         errorCause: '公式记错', errorLayer: '记忆', questionId: q1,
       );
-      // 建单时已归因（status=ANALYZED），无需再 enqueueAnalyze。\n      // 找一条动作行拿 actionId 验证子表也会被级联清理。\n      final List<Map<String, Object?>> actionRows =\n          await LocalDaos.actions.listByTicket(db, a.ticketLocalId);\n      expect(actionRows, isNotEmpty, reason: '建单应落一条动作行');\n      final String actionId = actionRows.first[Col.localId] as String;\n      await WriteQueue.enqueueMarkAction(\n        ticketId: a.ticketLocalId, actionId: actionId, baseVersion: 0,\n      );\n
+      // 建单时已归因（status=ANALYZED），无需再 enqueueAnalyze。
+      // 找一条动作行拿 actionId 验证子表也会被级联清理。
+      final List<Map<String, Object?>> actionRows =
+          await LocalDaos.actions.listByTicket(db, a.ticketLocalId);
+      expect(actionRows, isNotEmpty, reason: '建单应落一条动作行');
+      final String actionId = actionRows.first[Col.localId] as String;
+      await WriteQueue.enqueueMarkAction(
+        ticketId: a.ticketLocalId, actionId: actionId, done: true,
+      );
       final Map<String, int> counts =
           await countLinkedTickets(db, <String>[q1, q2]);
       expect(counts[q1], 2, reason: 'q1 关联两张缺陷单');
@@ -424,4 +432,117 @@ void main() {
       await expectFullyLocal(db);
     });
   });
+
+  group('批次2：多对多关联题目', () {
+    test('建单写 defect_questions 一行 + loadDefectTicketById 读回 linkedQuestions', () async {
+      final Database db = await openDb();
+      final String profileId = await seedProfile(db);
+      await seedQuestion(db, localId: 'link-q-1', serverId: 'link-q-1-srv');
+
+      final WriteQueueResult created = await WriteQueue.enqueueCreateDefect(
+        userId: kDemoUserId, examProfileId: profileId, qType: 'single',
+        errorCause: '关联题验证', questionId: 'link-q-1-srv',
+      );
+
+      // 批次2d：建单时同步写一行关联表（走 server_id 解析成 local_id）。
+      final List<LocalDefectQuestion> links =
+          await const DefectQuestionsDao().listByTicket(db, created.ticketLocalId);
+      expect(links, hasLength(1), reason: '建单应写一行 defect_questions');
+      expect(links.first.questionLocalId, 'link-q-1');
+      expect(links.first.sort, 0);
+
+      // 读路径：按 server_id 取详情也能拿到关联题。
+      final DefectTicket? ticket =
+          await loadDefectTicketById(kDemoUserId, created.ticketLocalId);
+      expect(ticket, isNotNull);
+      expect(ticket!.linkedQuestions, hasLength(1));
+      expect(ticket.linkedQuestions.first.stem, contains('充分条件'));
+      expect(ticket.linkedQuestions.first.type, 'choice');
+      await expectFullyLocal(db);
+    });
+
+    test('多题关联：insert 3 道 → reorder → 取消一道 → 剩 2 道且 sort 连续', () async {
+      final Database db = await openDb();
+      final String profileId = await seedProfile(db);
+      for (int i = 1; i <= 3; i++) {
+        await seedQuestion(db, localId: 'multi-q-$i', stem: '第 $i 题', answer: '$i');
+      }
+      final WriteQueueResult created = await WriteQueue.enqueueCreateDefect(
+        userId: kDemoUserId, examProfileId: profileId, qType: 'single',
+        errorCause: '多题关联',
+      );
+      const DefectQuestionsDao dao = DefectQuestionsDao();
+
+      // 建单没传题 → 关联表为空；手动插 3 道。
+      expect(await dao.listByTicket(db, created.ticketLocalId), isEmpty);
+      for (int i = 0; i < 3; i++) {
+        expect(
+          await dao.insert(db, created.ticketLocalId, 'multi-q-${i + 1}', i),
+          1,
+        );
+      }
+      expect(await dao.listByTicket(db, created.ticketLocalId), hasLength(3));
+
+      // 重排：按 3→1→2 顺序写回。
+      await dao.reorder(db, created.ticketLocalId,
+          <String>['multi-q-3', 'multi-q-1', 'multi-q-2']);
+      List<LocalDefectQuestion> ordered =
+          await dao.listByTicket(db, created.ticketLocalId);
+      expect(ordered.map((LocalDefectQuestion l) => l.questionLocalId).toList(),
+          <String>['multi-q-3', 'multi-q-1', 'multi-q-2']);
+      expect(ordered.map((LocalDefectQuestion l) => l.sort).toList(),
+          <int>[0, 1, 2]);
+
+      // 取消一道后剩 2 道。
+      expect(
+        await dao.deleteByTicketAndQuestion(db, created.ticketLocalId, 'multi-q-1'),
+        1,
+      );
+      ordered = await dao.listByTicket(db, created.ticketLocalId);
+      expect(ordered, hasLength(2));
+      expect(ordered.map((LocalDefectQuestion l) => l.questionLocalId),
+          isNot(contains('multi-q-1')));
+      await expectFullyLocal(db);
+    });
+
+    test('删题级联走 defect_questions 路径：老单无 question_local_id 列也能删关联单', () async {
+      final Database db = await openDb();
+      final String profileId = await seedProfile(db);
+      const String q = 'linkpath-q';
+      await seedQuestion(db, localId: q);
+
+      // 建单不带题 → question_local_id 为空，随后手动建关联行。
+      final WriteQueueResult created = await WriteQueue.enqueueCreateDefect(
+        userId: kDemoUserId, examProfileId: profileId, qType: 'single',
+        errorCause: '删题走关联表',
+      );
+      await const DefectQuestionsDao().insert(db, created.ticketLocalId, q, 0);
+
+      final Map<String, int> counts = await countLinkedTickets(db, <String>[q]);
+      expect(counts[q], 1, reason: '关联表路径也应计入统计');
+
+      final int cascaded = await db.transaction<int>((DatabaseExecutor txn) async {
+        return deleteQuestionsWithTickets(
+          txn,
+          <String>[q],
+          archiveQuestion: (String id) async {
+            await const QuestionDao().archive(txn, id);
+          },
+        );
+      });
+      expect(cascaded, 1);
+      expect(
+        await const DefectQuestionsDao().listByTicket(db, created.ticketLocalId),
+        isEmpty,
+        reason: '关联行应被删除',
+      );
+      expect(
+        await LocalDaos.defectTickets.getByLocalId(db, created.ticketLocalId),
+        isNull,
+        reason: '缺陷单应被物理删除',
+      );
+      await expectFullyLocal(db);
+    });
+  });
+
 }

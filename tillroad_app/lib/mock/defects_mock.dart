@@ -1,5 +1,10 @@
 import 'package:flutter/foundation.dart';
 
+// 第二轮补漏：关联题目改为本地多对多后，缺陷单模型直接携带关联列表。
+// 刻意只 show 一个符号：defect_api.dart 反过来 import 本文件，Dart 允许循环 import，
+// 但缩小可见面能避免两个库里同名 top-level 函数（如 questionTypeLabel）互相干扰。
+import '../api/defect_api.dart' show DefectLinkedQuestion;
+
 /// 缺陷单状态（与后端 `defect_status` 枚举一一对应）
 ///
 /// 状态机不变量（来自开发文档与 schema.sql 触发器，UI 层也要体现）：
@@ -153,6 +158,9 @@ class DefectTicket {
     required this.v3,
     required this.statusHistory,
     this.version = 1,
+    // 第二轮补漏（批次2）：本地 defect_questions 表承载的多题关联；
+    // 老构造点（云端映射 / mock / 练习结果页）不传，默认空列表。
+    this.linkedQuestions = const <DefectLinkedQuestion>[],
   });
 
   final String id;
@@ -198,7 +206,10 @@ class DefectTicket {
   /// 后端 0 行命中即返回 409 + 服务端当前行，前端提示用户刷新。
   /// mock 数据里没有版本概念，故默认 1 且不参与 mock 构造参数。
   final int version;
-  /// 已完成动作数
+
+  /// 关联题目（本地 defect_questions 表，按 sort ASC）。
+  /// 云端映射与 mock 数据里为空；详情页从本地库读取后填入。
+  final List<DefectLinkedQuestion> linkedQuestions;
   int get doneActionCount => actions.where((DefectAction a) => a.done).length;
 
   /// 当前处于哪个验证阶段（不在验证阶段时返回 null）

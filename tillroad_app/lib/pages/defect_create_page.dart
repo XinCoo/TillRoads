@@ -15,7 +15,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:sqflite/sqflite.dart';
 
 // 题型下拉的选项来源（GET /question-types）与中文标签口径。
-// 题型下拉的选项来源（GET /question-types）与中文标签口径。
 import '../../api/api_client.dart';
 import '../../api/defect_api.dart'
     show
@@ -159,23 +158,22 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
       setState(() => _loadingNodes = false);
       return;
     }
-    // R4a：本地优先时先读本地目录，离线也能建单（考点列表不是写操作的前置
-    // 校验，选不到考点时后端 `knowledge_node_id` 本来就是可空的）。
+    // 本地优先（批次3）：考点列表只读本地，断网也绝不发云端请求。
+    // 本地为空就保持空列表（考点可选项，允许不选直接提交）。
     if (kLocalFirstEnabled) {
       try {
         final List<Map<String, Object?>> local =
             await loadKnowledgeNodes(widget.subjectId);
-        if (local.isNotEmpty) {
-          if (!mounted) return;
-          setState(() {
-            _nodes = local;
-            _loadingNodes = false;
-          });
-          return;
-        }
+        if (!mounted) return;
+        setState(() {
+          _nodes = local;
+          _loadingNodes = false;
+        });
       } catch (e) {
         debugPrint('[create] 本地考点读取失败：$e');
+        if (mounted) setState(() => _loadingNodes = false);
       }
+      return;
     }
     try {
       final nodes = await _api.fetchKnowledgeNodes(widget.subjectId);
@@ -210,9 +208,33 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
       setState(() => _loadingTypes = false);
       return;
     }
+    // 本地优先（批次3）：题型直接从本地 questions 表 DISTINCT 统计，
+    // 断网也能加载；不再调云端 GET /question-types。
     try {
-      final List<QuestionTypeCount> types =
-          await _api.fetchQuestionTypes(scope: 'imported');
+      final Database db = await LocalDb.instance.database;
+      final List<Map<String, Object?>> rows = await db.rawQuery(
+        'SELECT type, COUNT(*) AS n FROM questions '
+        'WHERE user_id = ? AND deleted_at IS NULL AND type IS NOT NULL '
+        'GROUP BY type ORDER BY n DESC, type ASC',
+        <Object?>[kDemoUserId],
+      );
+      final List<QuestionTypeCount> types = <QuestionTypeCount>[
+        for (final Map<String, Object?> r in rows)
+          QuestionTypeCount(
+            type: r['type'] as String,
+            count: (r['n'] as int?) ?? 0,
+          ),
+      ];
+      // 固定兜底：本地题库为空时仍给出常见题型，避免空下拉卡住建单。
+      if (types.isEmpty) {
+        types.addAll(<QuestionTypeCount>[
+          for (final String t in const <String>[
+            'choice', 'multi', 'judge', 'fill', 'calculation',
+            'short_answer', 'subjective', 'essay', 'material',
+          ])
+          QuestionTypeCount(type: t, count: 0),
+        ]);
+      }
       if (!mounted) return;
       setState(() {
         _questionTypes = types;
@@ -220,11 +242,11 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
         _typesError = null;
       });
       _matchPrefilledQuestionType();
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loadingTypes = false;
-        _typesError = e.message;
+        _typesError = '题型读取失败：$e';
       });
     }
   }
@@ -360,13 +382,24 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
   Future<void> _loadCustomReasons() async {
     if (kUseMock) return;
     try {
-      final List<String> reasons = await _api.fetchCustomReasons(
-        examProfileId: widget.examProfileId,
+      // 本地优先（批次3）：历史自定义错因从本地 defect_tickets 读取，
+      // 按 user_id + exam_profile_id 过滤，不再调云端 GET /defect-tickets/custom-reasons。
+      final Database db = await LocalDb.instance.database;
+      final List<Map<String, Object?>> rows = await db.rawQuery(
+        'SELECT DISTINCT custom_reason FROM defect_tickets '
+        'WHERE user_id = ? AND exam_profile_id = ? '
+        '  AND custom_reason IS NOT NULL AND custom_reason != \'\' '
+        'ORDER BY custom_reason ASC LIMIT 5',
+        <Object?>[kDemoUserId, widget.examProfileId],
       );
+      final List<String> reasons = <String>[
+        for (final Map<String, Object?> r in rows)
+          r['custom_reason'] as String,
+      ];
       if (!mounted) return;
-      setState(() => _customReasons = reasons.take(5).toList(growable: false));
-    } on ApiException catch (e) {
-      debugPrint('[create] 历史自定义错因读取失败：${e.message}');
+      setState(() => _customReasons = reasons);
+    } catch (e) {
+      debugPrint('[create] 历史自定义错因读取失败：$e');
     }
   }
 

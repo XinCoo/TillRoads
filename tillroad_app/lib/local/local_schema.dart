@@ -29,7 +29,7 @@
 //   · 枚举一律 TEXT，取值与 schema.sql 的 enum 逐字一致。
 
 /// 本地库 schema 版本。改表结构必须 +1 并在 [LocalSchema.onUpgrade] 里加迁移。
-const int kLocalSchemaVersion = 5;
+const int kLocalSchemaVersion = 6;
 
 /// 建表语句：顺序即执行顺序（无外键约束，故顺序只影响可读性）。
 ///
@@ -409,6 +409,27 @@ CREATE TABLE IF NOT EXISTS mock_reports (
   'CREATE INDEX IF NOT EXISTS idx_local_meq_q ON mock_exam_questions(question_local_id)',
 ];
 
+/// v6 新增：缺陷单 ↔ 题目 多对多关联表（第二轮补漏）。
+///
+/// 第二轮本地化时缺陷单只靠 `defect_tickets.question_local_id` 与题目 1:1 关联；
+/// 云端 `defect_questions` 本就是一对多（带 sort），本表把该能力补回本地。
+/// 加本地表不加外键：删题/删单的级联由 `defect_cascade.dart` 显式执行。
+const List<String> kLocalDefectQuestionsSchemaStatements = <String>[
+  '''
+CREATE TABLE IF NOT EXISTS defect_questions (
+  local_id                TEXT PRIMARY KEY,
+  defect_ticket_local_id  TEXT NOT NULL,
+  question_local_id       TEXT NOT NULL,
+  sort                    INTEGER NOT NULL DEFAULT 0,
+  created_at              TEXT NOT NULL,
+  updated_at              TEXT NOT NULL,
+  version                 INTEGER NOT NULL DEFAULT 1
+)''',
+  'CREATE UNIQUE INDEX IF NOT EXISTS ux_dq_ticket_question ON defect_questions(defect_ticket_local_id, question_local_id)',
+  'CREATE INDEX IF NOT EXISTS idx_dq_ticket ON defect_questions(defect_ticket_local_id, sort)',
+  'CREATE INDEX IF NOT EXISTS idx_dq_question ON defect_questions(question_local_id)',
+];
+
 /// 全量建库脚本：`onCreate` 一次跑完（v1/v2 基线 + v3 questions + v4 模考）。
 ///
 /// 为什么保留 `kLocalSchemaStatements` 这个名字：`local_db.dart` 的 onCreate
@@ -418,8 +439,9 @@ const List<String> kLocalSchemaStatements = <String>[
   ..._kBaseSchemaStatements,
   ...kLocalQuestionsSchemaStatements,
   ...kLocalMockSchemaStatements,
+  ...kLocalDefectQuestionsSchemaStatements,
 ];
-/// `CREATE TABLE` 的表名清单：供测试断言「14 张表都在」，也供 [LocalDb] 的自检日志用。
+/// `CREATE TABLE` 的表名清单：供测试断言「15 张表都在」，也供 [LocalDb] 的自检日志用。
 const List<String> kLocalTableNames = <String>[
   'local_meta',
   'exam_profiles',
@@ -437,6 +459,7 @@ const List<String> kLocalTableNames = <String>[
   'mock_exam_local',
   'mock_exam_questions',
   'mock_reports',
+  'defect_questions',
 ];
 
 /// 索引名清单：供测试断言索引数量与命名。
@@ -476,4 +499,8 @@ const List<String> kLocalIndexNames = <String>[
   'idx_local_me_profile',
   'idx_local_meq_exam',
   'idx_local_meq_q',
+  // v6 缺陷单 ↔ 题目 多对多
+  'ux_dq_ticket_question',
+  'idx_dq_ticket',
+  'idx_dq_question',
 ];

@@ -27,10 +27,15 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
+import 'package:sqflite/sqflite.dart' show Database;
 
-import '../api/api_client.dart' show ApiException;
-import '../api/question_api.dart';
+import '../api/question_api.dart' show BankQuestion;
+
 import '../config/api_config.dart';
+import '../config/local_config.dart' show kLocalDbReady;
+import '../local/local_db.dart' show LocalDb;
+import '../local/dao/question_dao.dart'
+    show LocalQuestion, LocalQuestionOption, QuestionDao;
 import '../theme/app_theme.dart';
 
 /// 选择器返回给调用方的结果。
@@ -114,10 +119,7 @@ class QuestionPickerPage extends StatefulWidget {
 }
 
 class _QuestionPickerPageState extends State<QuestionPickerPage> {
-  static const int _pageSize = 50;
   static const Duration _debounce = Duration(milliseconds: 300);
-
-  final QuestionApi _api = QuestionApi();
 
   final TextEditingController _search = TextEditingController();
   Timer? _debounceTimer;
@@ -126,8 +128,6 @@ class _QuestionPickerPageState extends State<QuestionPickerPage> {
   List<BankQuestion> _items = const <BankQuestion>[];
 
   bool _loading = true;
-  bool _loadingMore = false;
-  bool _hasMore = true;
   String? _error;
 
   _SourceFilter _source = _SourceFilter.all;
@@ -139,7 +139,6 @@ class _QuestionPickerPageState extends State<QuestionPickerPage> {
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(_onScroll);
     _load(reset: true);
   }
 
@@ -148,17 +147,10 @@ class _QuestionPickerPageState extends State<QuestionPickerPage> {
     // 顺序要紧：先停 Timer，再 dispose controller 与 ScrollController。
     _debounceTimer?.cancel();
     _search.dispose();
-    _scroll.removeListener(_onScroll);
     _scroll.dispose();
-    _api.close();
     super.dispose();
   }
 
-  void _onScroll() {
-    if (!_scroll.hasClients) return;
-    final double remaining = _scroll.position.maxScrollExtent - _scroll.position.pixels;
-    if (remaining < 400) _loadMore();
-  }
 
   void _onSearchChanged(String _) {
     _debounceTimer?.cancel();
@@ -168,76 +160,70 @@ class _QuestionPickerPageState extends State<QuestionPickerPage> {
     });
   }
 
+  /// 本地优先（批次3）：题库全部来自本地 SQLite，断网可用。
+  /// 搜索关键字在本地对题干/选项做 contains 过滤；不再调云端 GET /questions。
   Future<void> _load({required bool reset}) async {
-    if (reset) {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    if (!kLocalDbReady) {
+      if (!mounted) return;
       setState(() {
-        _loading = true;
-        _error = null;
+        _error = '本地题库尚未就绪，请稍后重试';
+        _loading = false;
       });
+      return;
     }
     try {
-      final List<BankQuestion> page = await _api.fetchQuestions(
-        q: _search.text,
-        limit: _pageSize,
-        offset: 0,
-        currentUserId: kDemoUserId,
-      );
+      final Database db = await LocalDb.instance.database;
+      final List<LocalQuestion> rows =
+          await const QuestionDao().listByUser(db, kDemoUserId);
+      final String kw = _search.text.trim();
+      final List<LocalQuestion> matched = kw.isEmpty
+          ? rows
+          : rows
+              .where((LocalQuestion q) =>
+                  q.stem.contains(kw) ||
+                  q.options.any((LocalQuestionOption o) => o.text.contains(kw)))
+              .toList(growable: false);
       if (!mounted) return;
       setState(() {
-        _items = page;
-        // 终止条件只能看**原始条数**，不能看过滤后的条数。
-        _hasMore = page.length >= _pageSize;
+        _items = <BankQuestion>[for (final LocalQuestion q in matched) _fromLocal(q)];
         _loading = false;
-        _loadingMore = false;
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.isNetworkError ? '无法连接后端，请检查网络' : '加载题目失败（HTTP ${e.statusCode}）';
-        _loading = false;
-        _loadingMore = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = '加载题目失败：$e';
+        _error = '读取本地题库失败：$e';
         _loading = false;
-        _loadingMore = false;
       });
     }
   }
 
-  Future<void> _loadMore() async {
-    if (_loading || _loadingMore || !_hasMore) return;
-    setState(() => _loadingMore = true);
-    try {
-      final List<BankQuestion> page = await _api.fetchQuestions(
-        q: _search.text,
-        limit: _pageSize,
-        offset: _items.length,
-        currentUserId: kDemoUserId,
-      );
-      if (!mounted) return;
-      setState(() {
-        // 去重：后端按 created_at DESC 排序，翻页期间若有新题插入，
-        // 同一条可能出现在两页里，按 id 去重避免列表出现重复卡片。
-        final Set<String> seen = _items.map((BankQuestion q) => q.id).toSet();
-        _items = <BankQuestion>[
-          ..._items,
-          ...page.where((BankQuestion q) => !seen.contains(q.id)),
-        ];
-        _hasMore = page.length >= _pageSize;
-        _loadingMore = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      // 翻页失败不打断已有列表，只停掉「还有更多」避免无限重试。
-      setState(() {
-        _loadingMore = false;
-        _hasMore = false;
-      });
-    }
+  /// LocalQuestion → BankQuestion（与题库管理页同口径）。
+  BankQuestion _fromLocal(LocalQuestion q) {
+    return BankQuestion(
+      id: q.serverId ?? q.localId,
+      stem: q.stem,
+      type: q.type,
+      source: q.importFilename != null && q.importFilename!.isNotEmpty
+          ? 'import'
+          : 'manual',
+      subjectId: q.subjectId ?? '',
+      knowledgeNodeId: q.knowledgeNodeId ?? '',
+      difficulty: q.difficulty,
+      isSubjective: q.isSubjective,
+      isMine: true,
+      createdAt: DateTime.tryParse(q.createdAt),
+      options: <String>[
+        for (final LocalQuestionOption o in q.options)
+          o.key.isEmpty ? o.text : '${o.key}. ${o.text}',
+      ],
+      tags: q.tags,
+    );
   }
+
 
   List<BankQuestion> get _visible {
     final DateTime now = DateTime.now();
@@ -304,14 +290,14 @@ class _QuestionPickerPageState extends State<QuestionPickerPage> {
           ),
           SliverToBoxAdapter(child: _buildSearchBar()),
           SliverToBoxAdapter(child: _buildFilters()),
-          // 搜索/翻页时的细进度条。
+          // 搜索时的细进度条。
           // 纯 Cupertino 工程里没有 Material 的 LinearProgressIndicator，也不为
           // 一条进度条去引动画控制器 —— 用一条 3px 实色线做「正在加载」的信号，
           // 高度固定（不加载时是透明占位），避免内容上下跳动。
           SliverToBoxAdapter(
             child: SizedBox(
               height: 3,
-              child: _loading || _loadingMore
+              child: _loading
                   ? ColoredBox(
                       color: AppColors.accent.withValues(alpha: 0.55),
                     )
@@ -444,21 +430,14 @@ class _QuestionPickerPageState extends State<QuestionPickerPage> {
           ],
         ),
       ),
-      if (_loadingMore)
+      if (visible.isNotEmpty)
         const SliverToBoxAdapter(
           child: Padding(
-            padding: EdgeInsets.symmetric(vertical: 16),
-            child: Center(child: CupertinoActivityIndicator(radius: 10)),
-          ),
-        ),
-      if (!_hasMore && visible.isNotEmpty)
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.only(top: 4, bottom: 24),
+            padding: EdgeInsets.only(top: 4, bottom: 24),
             child: Center(
               child: Text(
-                '没有更多了',
-                style: const TextStyle(
+                '已显示全部题目',
+                style: TextStyle(
                   fontFamily: kFontFamily,
                   fontSize: 12,
                   color: AppColors.tertiaryLabel,

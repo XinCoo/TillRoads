@@ -14,6 +14,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../logging/app_logger.dart';
 import 'dao/dao_base.dart';
+import 'dao/defect_questions_dao.dart' show DefectQuestionsDao;
 import 'dao/table_daos.dart';
 import 'local_db.dart';
 import 'local_state_machine.dart';
@@ -167,6 +168,9 @@ abstract final class WriteQueue {
           );
         }
 
+        // 批次2：多对多关联表同步写一行，让详情页 listByTicket 能直接读到。
+        await const DefectQuestionsDao()
+            .insert(txn, ticketLocalId, resolvedQuestionLocalId, 0);
       }
 
       // 第二轮：处理动作随建单一并落到本地 actions 表。

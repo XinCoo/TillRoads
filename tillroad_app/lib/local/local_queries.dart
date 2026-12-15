@@ -24,6 +24,8 @@ import 'first_fill.dart';
 import 'local_db.dart';
 import 'verify_window.dart';
 import 'dao/question_dao.dart' show LocalQuestion, QuestionDao;
+import 'dao/defect_questions_dao.dart' show DefectQuestionsDao, LocalDefectQuestion;
+import '../api/defect_api.dart' show DefectLinkedQuestion;
 
 import 'question_snapshot.dart';
 /// 本地是否已经有可展示的数据（任一业务表非空）。
@@ -185,6 +187,8 @@ Future<List<DefectTicket>> loadDefectTickets(
             r,
             verifications[r['local_id']] ?? const <Map<String, Object?>>[],
             actions[r['local_id']] ?? const <Map<String, Object?>>[],
+            // 列表页不展示关联题目，传空即可；详情页走 loadDefectTicketById。
+            const <DefectLinkedQuestion>[],
           ))
       .toList(growable: false);
 }
@@ -224,12 +228,86 @@ Future<DefectTicket?> loadDefectTicketById(String userId, String id) async {
   final Map<String, List<Map<String, Object?>>> actions =
       await _groupBy(db, 'actions', <String>[localId]);
 
+  // 第二轮补漏（批次2）：关联题目以 defect_questions 多对多表为准；
+  // 老单没有关联行时回落旧 question_local_id 列（首题兼容），这样详情页
+  // 离线/联网都能看到题目，不再依赖云端 GET /defect-tickets/:id/questions。
+  final List<DefectLinkedQuestion> linkedQuestions =
+      await _loadLinkedQuestions(db, rows.first);
+
   return _ticketFromRow(
     rows.first,
     verifications[localId] ?? const <Map<String, Object?>>[],
     actions[localId] ?? const <Map<String, Object?>>[],
+    linkedQuestions,
   );
 }
+
+/// 读某张缺陷单的关联题目（本地 defect_questions 表，按 sort ASC）。
+///
+/// 关联行为空时回落旧 `question_local_id` 列（第二轮 1:1 老数据），
+/// 题面从本地 questions 表取；找不到题时不伪造，返回空列表。
+Future<List<DefectLinkedQuestion>> _loadLinkedQuestions(
+  Database db,
+  Map<String, Object?> ticketRow,
+) async {
+  final String ticketLocalId = ticketRow[Col.localId]! as String;
+  final List<LocalDefectQuestion> links =
+      await const DefectQuestionsDao().listByTicket(db, ticketLocalId);
+
+  List<String> questionIds =
+      links.map((LocalDefectQuestion l) => l.questionLocalId).toList(growable: false);
+  // 关联表为空时回落两类老数据：①defect_tickets.question_local_id（第二轮 1:1）；
+  // ②question_id（更早的云端 server_id）。题面优先用缺陷单快照，题目被删也能显示。
+  if (questionIds.isEmpty) {
+    final Object? legacy = ticketRow['question_local_id'];
+    if (legacy is String && legacy.isNotEmpty) questionIds = <String>[legacy];
+    if (questionIds.isEmpty) {
+      final Object? serverId = ticketRow['question_id'];
+      if (serverId is String && serverId.isNotEmpty) {
+        questionIds = <String>[serverId];
+      }
+    }
+  }
+  if (questionIds.isEmpty) return const <DefectLinkedQuestion>[];
+
+  final QuestionDao qDao = const QuestionDao();
+  final List<DefectLinkedQuestion> out = <DefectLinkedQuestion>[];
+  for (int i = 0; i < questionIds.length; i++) {
+    final LocalQuestion? q = await qDao.getByIdentity(db, questionIds[i]);
+    // 题目已删（软删/物理删）时用缺陷单快照兜底——`write_queue` 建单时写入的
+    // stem/options/answer/type 冗余列，让级联删题后详情仍能看到当时的题面。
+    if (q == null && i == 0) {
+      final QuestionSnapshotRow? snap =
+          await LocalDaos.defectTickets.readSnapshot(db, ticketLocalId);
+      if (snap != null && snap.hasSnapshot && (snap.stem ?? '').isNotEmpty) {
+        out.add(DefectLinkedQuestion(
+          id: snap.questionLocalId ?? ticketLocalId,
+          questionId: snap.questionLocalId ?? questionIds[i],
+          sort: links.isEmpty ? i : links[i].sort,
+          stem: snap.stem ?? '',
+          type: snap.questionType ?? '',
+          source: 'import',
+          difficulty: '',
+          createdAt: null,
+        ));
+        continue;
+      }
+    }
+    if (q == null) continue;
+    out.add(DefectLinkedQuestion(
+      id: links.isEmpty ? q.localId : links[i].localId,
+      questionId: q.serverId ?? q.localId,
+      sort: links.isEmpty ? i : links[i].sort,
+      stem: q.stem,
+      type: q.type,
+      source: q.isOfficial ? 'official' : 'import',
+      difficulty: q.difficulty ?? '',
+      createdAt: null,
+    ));
+  }
+  return out;
+}
+
 
 /// 按缺陷单本地 id 取题面快照（读路径批次3：详情展示优先用快照）。
 ///
@@ -283,6 +361,7 @@ DefectTicket _ticketFromRow(
   Map<String, Object?> row,
   List<Map<String, Object?>> verifications,
   List<Map<String, Object?>> actions,
+  List<DefectLinkedQuestion> linkedQuestions,
 ) {
   final String? nodeId = text(row['knowledge_node_id']);
   final String title = text(row['knowledge_node_title']) ??
@@ -334,6 +413,7 @@ DefectTicket _ticketFromRow(
       ),
     ],
     version: asInt(row['version'], 1) ?? 1,
+    linkedQuestions: linkedQuestions,
   );
 }
 
