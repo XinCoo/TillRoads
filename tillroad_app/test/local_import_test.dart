@@ -866,6 +866,181 @@ void main() {
         subjectCount1,
       );
       expect((await allNodes()).length, nodeCount1);
+
+    });
+
+    // m59429 批次2（问题4）：from_file 模式下界面所选科目作为兜底。
+    test('from_file + 文件里科目名为空 → 兜底到所选科目（不是 null）', () async {
+      final String profileId = await seedProfile();
+      // 本地新建科目的形态：server_id 为 null，local_id 是随机串。
+      await seedSubject(profileId, '英语', localId: 'subject-en-local');
+
+      final ImportLocalResult result = await importQuestionsLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '')),
+        subjectId: 'subject-en-local',
+      );
+      expect(result.added, 3);
+      for (final Map<String, Object?> row in await allQuestions()) {
+        expect(row['subject_id'], 'subject-en-local',
+            reason: '文件里没写科目名时应兜底到界面所选科目');
+      }
+      expect(result.subjectMatches.single.subjectId, 'subject-en-local');
+      expect(result.subjectMatches.single.name, '英语');
+      expect(result.unmatchedSubjects, isEmpty);
+      expect(result.subjectMatch, isNull, reason: 'from_file 不算 uniform');
+    });
+
+    test('from_file + 文件里科目名匹配不到 → 兜底到所选科目，不建「未分类」', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '行测', localId: 'subject-xc-local');
+
+      final ImportLocalResult result = await importQuestionsLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '时政')),
+        subjectId: 'subject-xc-local',
+      );
+      expect(result.added, 3);
+      for (final Map<String, Object?> row in await allQuestions()) {
+        expect(row['subject_id'], 'subject-xc-local');
+      }
+      final dynamic db = await LocalDb.instance.database;
+      final List<Map<String, Object?>> fallback = await db.query(
+        'subjects',
+        where: 'name = ?',
+        whereArgs: <Object?>[kImportFallbackSubjectName],
+      );
+      expect(fallback, isEmpty, reason: '有界面所选科目兜底，不该再造「未分类」');
+      expect(result.unmatchedSubjects, isEmpty);
+      expect(result.subjectMatches.single.subjectId, 'subject-xc-local');
+    });
+
+    test('from_file + 所选 subjectId 是 wire 形态（server_id）也能解析到 local_id', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '英语', localId: 'subject-en-local');
+      // 模拟云端同步下来的科目：local_id=server_id=云端 id（或不同 local）。
+      await LocalDaos.subjects.update(
+        await LocalDb.instance.database,
+        'subject-en-local',
+        <String, Object?>{'server_id': 'cloud-subject-en'},
+      );
+
+      final ImportLocalResult result = await importQuestionsLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '')),
+        subjectId: 'cloud-subject-en',
+      );
+      expect(result.added, 3);
+      for (final Map<String, Object?> row in await allQuestions()) {
+        expect(row['subject_id'], 'subject-en-local',
+            reason: 'questions.subject_id 必须写 subjects.local_id，不是 wire id');
+      }
+      expect(result.subjectMatches.single.subjectId, 'subject-en-local');
+    });
+
+    test('from_file + 所选科目没有传入 → 旧行为不变（未匹配到 → 未分类）', () async {
+      await seedProfile();
+      final ImportLocalResult result = await importQuestionsLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '不存在')),
+      );
+      expect(result.added, 3);
+      final dynamic db = await LocalDb.instance.database;
+      final List<Map<String, Object?>> fallback = await db.query(
+        'subjects',
+        where: 'name = ?',
+        whereArgs: <Object?>[kImportFallbackSubjectName],
+      );
+      expect(fallback.length, 1);
+    });
+
+    test('from_file + 文件里名字能匹配到别的科目 → 仍按文件（所选科目只是兜底）', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '数学', localId: 'subject-math');
+      await seedSubject(profileId, '英语', localId: 'subject-en');
+
+      final ImportLocalResult result = await importQuestionsLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '数学')),
+        subjectId: 'subject-en',
+      );
+      expect(result.added, 3);
+      for (final Map<String, Object?> row in await allQuestions()) {
+        expect(row['subject_id'], 'subject-math');
+      }
+    });
+
+    test('from_file + subjectId 指向不存在的科目 → 不崩，old fallback', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '数学', localId: 'subject-math');
+
+      final ImportLocalResult result = await importQuestionsLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '')),
+        subjectId: 'not-exist-id',
+      );
+      // subjectId 解析不到 → 与旧行为一致：空名 → subject_id null。
+      expect(result.added, 3);
+      for (final Map<String, Object?> row in await allQuestions()) {
+        expect(row['subject_id'], isNull);
+      }
+    });
+
+    test('previewImportLocally 与正式导入口径一致（空名兜底）', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '英语', localId: 'subject-en');
+      final String json = questionsJson(subject: '');
+
+      final ImportLocalPreview preview = await previewImportLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(json),
+        subjectId: 'subject-en',
+      );
+      final ImportLocalResult result = await importQuestionsLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(json),
+        subjectId: 'subject-en',
+      );
+      expect(preview.newCount, 3);
+      expect(preview.subjectCounts.length, result.subjectMatches.length);
+      expect(preview.subjectCounts.single.subjectId, 'subject-en');
+      expect(preview.subjectCounts.single.count, 3);
+      expect(preview.unmatchedSubjects, isEmpty);
+      expect(preview.unmatchedSubjects.length, result.unmatchedSubjects.length);
+    });
+
+    test('preview 不写库：兜底科目在预检阶段不产生副作用', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '行测', localId: 'subject-xc');
+      final dynamic db = await LocalDb.instance.database;
+      final int before =
+          (await db.query('subjects') as List<Map<String, Object?>>).length;
+
+      final ImportLocalPreview preview = await previewImportLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '时政')),
+        subjectId: 'subject-xc',
+      );
+      expect(preview.newCount, 3);
+      expect(preview.subjectCounts.single.name, '行测');
+      expect(preview.unmatchedSubjects, isEmpty);
+      final int after =
+          (await db.query('subjects') as List<Map<String, Object?>>).length;
+      expect(after, before);
+      expect(await allQuestions(), isEmpty);
+    });
+
+    test('preview + subjectId 解析不到 → 不崩溃，未匹配仍如实上报', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '行测', localId: 'subject-xc');
+      final ImportLocalPreview preview = await previewImportLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '时政')),
+        subjectId: 'not-exist-id',
+      );
+      expect(preview.newCount, 3);
+      expect(preview.subjectCounts.single.name, '时政');
+      expect(preview.unmatchedSubjects, <String>['时政']);
     });
   });
 

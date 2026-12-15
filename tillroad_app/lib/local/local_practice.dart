@@ -362,10 +362,15 @@ Future<LocalPracticeSubmit> submitPracticeLocally({
 /// 本文件与三个页面），放这里一样能复用，且语义上它只服务练习配置页。
 Future<List<Map<String, Object?>>> loadPracticeSubjects(String examProfileId) async {
   final Database db = await LocalDb.instance.database;
+  // m59429 批次2：调用方拿到的考试档案 id 是云端 wire id（`server_id ?? local_id`），
+  // 而本地 `subjects.exam_profile_id` 存的是 `exam_profiles.local_id`。
+  // 本地新建的档案两者不同 → 不解析就查 0 行，页面回落云端并一直转圈。
+  final String? localProfileId =
+      await _resolveLocalId(db, 'exam_profiles', examProfileId);
   final List<Map<String, Object?>> rows = await db.query(
     'subjects',
     where: 'exam_profile_id = ?',
-    whereArgs: <Object?>[examProfileId],
+    whereArgs: <Object?>[localProfileId ?? examProfileId],
     orderBy: 'created_at ASC, local_id ASC',
   );
   return rows

@@ -4349,4 +4349,25 @@ schema、导入管线的其他部分（subject / node / needs_review 内容标�
 
 **关键决策与教训**：`_loadQuestionTypes` 不使用 `QuestionDao.countGrouped`（它按 subject/node 分组而非 type），直接用 rawQuery `GROUP BY type`；题型空表固定回落 9 常量避免空下拉卡住建单；选择器改本地后终止条件从「原始条数 >= 50」变成「一次全量本地读」，分页 / `_loadingMore` / `_hasMore` 一并删除；`BankQuestion` 映射中 `isMine` 恒 true（本地题都是自己的）、`createdAt` 用 `DateTime.tryParse`；`defects_page.dart` 的 fallback 仅在 `kLocalFirstEnabled && e.isNetworkError` 时改文案，非网络错误保留原提示。
 
-> 文档 v2.3 结束（断网建单 / 关联题目 / 本地化补漏 3 批归档）
+
+
+## §68 状态死锁 + id 空间错位 + 关联题目可诊断（m59429 · 3 批）
+
+**任务书**：用户 m59429 三批任务书（权威原文 `.tmp-task-b168.txt`）：修复 4 个 bug — 状态死锁（P0）+ id 空间错位（P1，问题 3 与 4 同源）+ 关联题目无响应（P1，先加日志）。硬约束：不改 `schema.sql` / `core/` / `server/`、不引新依赖、不截图 / 不跑 adb、不执行 git 命令。
+
+**诊断结论（已确认）**：①`enqueueMarkAction` 只改 `actions.done=1` 不写 `ACTION_DONE`，ANALYZED 永远进不了 V1（状态死锁）；②`loadPracticeSubjects` / `loadKnowledgeNodes` / `loadFirstSubject` 拿 wire id（`server_id ?? local_id`）直接去查存父级 `local_id` 的列 → 0 行 → 练习配置页回落云端转圈；③`from_file` 模式忽略 UI 所选科目，未写科目名的题 `subject_id` 全 null；④关联题目链路没有日志无法取证。
+
+**批次 1｜问题 2 · 状态死锁**：`lib/local/write_queue.dart` 的 `enqueueMarkAction` 在同一事务里更新 action 行后，读该单全部 actions：凡 `content.trim()` 非空的动作 `done==1` 且列表非空，且当前 `status=='ANALYZED'` → 更新 `defect_tickets.status='ACTION_DONE'`（只刷新 `updated_at`，version 不变），返回 `nextStatus`，并记 `AppLogger.instance.info('LOCAL', 'markAction done, ticket status -> ACTION_DONE')`；有未完成动作时保持 ANALYZED。`enqueueBeginVerification` 的口径不变（只认 `ACTION_DONE`，`assertCanBeginVerification` 再拦 NO_ACTIONS / ACTIONS_NOT_DONE）。`lib/pages/defect_detail_page.dart` 的 `_onPrimaryAction` 在 analyzed 分支改为检查所有动作全 done → `_enterVerification`，否则 toast『请先完成处理动作…』；`_toggleAction` 走 `WriteQueue.enqueueMarkAction` 后 `PushScheduler.schedule()` + `_refreshDetail()`。
+**验证**：`test/write_queue_test.dart` 新增「全部动作完成 → 状态推进 ACTION_DONE、随后可 enqueueBeginVerification 到 V1」「部分完成保持 ANALYZED」；`test/defect_local_e2e_test.dart` 去掉手工 UPDATE 状态，全链路走真实写队列。
+
+**批次 2｜问题 3+4 · id 空间错位**：`lib/local/local_practice.dart` 新增 `_resolveLocalId(db, table, wireId)`（`server_id = ? OR local_id = ?`，查不到回原值），`loadPracticeSubjects` 先解析 `exam_profiles` 再查 `subjects.exam_profile_id = local_id`；`lib/local/local_queries.dart` 的 `loadKnowledgeNodes` 同样先把传进来的 `subjectId`（wire id）解析成 `subjects.local_id`，`loadFirstSubject` 先把 `exam_profile_id` 解析成 `exam_profiles.local_id`——返回形状仍是 wire `id = server_id ?? local_id`，页面无需区分来源。`lib/pages/practice_config_page.dart` 的 `_localOrCloud` 给云端请求加 5 秒超时，超时/失败回落本地数据并置 `_bannerError='云端数据加载失败，使用本地数据（…）'`。`lib/local/local_import.dart` 问题 4：`localImportSubjectMatch` 新增 `selectedSubjectId` 兜底 —— 文件里没写科目名或名字匹配不到任何本地科目时，只要 UI 选了科目就落到该科目（`ImportLocalSubjectMatch.selectedFallback`，`describe` 标『兜底到所选科目：X』），**预览与导入同一套逻辑**（`previewImportLocally` 用 `_resolveSelectedSubjectHit` + `_listUserSubjects`）；匹配到名字的仍按名字（`from_file` 的语义），`uniform` 模式不变。
+**验证**：`test/local_import_test.dart` 新增 from_file 兜底/按名匹配/uniform 等用例；`test/local_practice_test.dart` 新增「科目/考点：wire id → local_id 解析」7 条（archived profile wire id 能查到科目、local id 也能、不存在的档案空列表、wire/local 科目 id 查考点、`loadFirstSubject` 两种 id、本地新建档案 server_id 为 null 用 local_id）；`test/defect_question_list_test.dart` 保持通过。
+
+**批次 3｜问题 1 · 关联题目可诊断**：`defect_detail_page.dart` 的 `_linkQuestions` / `_unlinkQuestion` / `_reorderQuestions` / `_resolveQuestionLocalId` 全链路加 `[LOCAL] linkQuestion …` 日志（start / ticket localId / existing / incoming / resolved displayId → localId / resolve failed / skipped（已关联或冲突）/ done added, skipped；unlink / reorder 同）；`lib/local/dao/defect_questions_dao.dart` 的 `insert` 在成功后记 `[LOCAL] defect_questions insert: ticket=… question=… result=…`。`lib/widgets/defect_question_list.dart`：选择器 `_openPicker` 选完为空 → `showAppToast(context,'没有可新增关联的题')` 不静默；「关联」按钮在 `_loading || _items.isEmpty` 时 `onPressed: null`。重复关联的 toast 拆为三种可辨文案：`已关联 N 道题` / `M 道已在关联列表中，跳过` / `K 道题不存在或已删除，跳过`（`_resolveFailedIds` 区分「解析不到本地题」与「唯一索引冲突」）。候选项与已关联项 id 统一 `q.serverId ?? q.localId`，DAO 层再解析回 `questions.local_id`。
+**验证**：`test/defect_question_list_test.dart`（新，100 行）测空选择 toast 与 `onLink` 回调 / 按钮禁用；`test/defect_questions_dao_test.dart` 补 insert 日志路径用例；`flutter analyze --no-fatal-infos --no-fatal-warnings` 过滤 `^\s*(error|warning)\s` 后 **0 条**（122 info 既有 + 新增测试若干），`flutter test` **302/302 All tests passed**，`npm test` **467 tests / 225 pass / 0 fail / 242 skipped**（后端未动，本机无 PG 集成全 skip）。
+
+**关键决策与教训**：①**`sqflite_common` 的 `Database.transaction` 回调里只能用回调参数 `txn` 访问数据库**——`Database` 的 `txnSynchronized` 在事务内再取 `_rawLock` 是非重入锁，回调里写 `db.query(...)` 会自锁到超时（`_[PROBE] HEAD-style db.query inside transaction -> TIMEOUT after 2004ms`_）；修复是把 `_resolveQuestionLocalId` 的入参类型改为 `DatabaseExecutor`，事务内传 `txn`、事务外传 `db`；②`markAction` 推进状态时**不要改 `version`**，`begin-verification` 的乐观锁版本由现有 `enqueueBeginVerification` 口径决定；③「全 done」判定必须排除空动作列表（`active.isNotEmpty`），否则没有动作的单会被误推进；④`from_file` 的兜底科目要在文件**完全没写科目**或**名字匹配不到**两种情况下都生效，且预览与导入共用同一函数，否则用户看到的预判和结果不一致；⑤`flutter analyze --no-fatal-infos --no-fatal-warnings` 退出码即使 0 error 也可能是 1，判据必须过滤 `^\s*(error|warning)\s`；`flutter test` 以 `All tests passed` 为准。
+
+**边界**：`from_file` 下「名字匹配到别的科目」仍按名字归属，不套 UI 所选科目；id 解析只在练习配置页 / 建单页 / 首页三条读路径，写路径（`push_engine`）的 id 口径未改；本机无 PG，后端集成测试跳过。
+
+> 文档 v2.4 结束（m59429 归档）

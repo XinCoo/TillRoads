@@ -248,6 +248,7 @@ class ImportLocalSubjectMatch {
     this.matched = false,
     this.created = false,
     this.uniform = false,
+    this.selectedFallback = false,
     this.fallback = false,
     this.missing = false,
   });
@@ -267,6 +268,9 @@ class ImportLocalSubjectMatch {
   /// 来自用户「统一指定」而不是文件。
   final bool uniform;
 
+  /// m59429 批次2：文件里没写科目名（或写的名字在本地对不上），
+  /// 落到了用户在界面上显式选的「兜底科目」。
+  final bool selectedFallback;
   /// 是兜底的「未分类」。
   final bool fallback;
 
@@ -276,6 +280,7 @@ class ImportLocalSubjectMatch {
   /// 结果页一句话描述。
   String get describe {
     if (uniform) return '统一指定为所选科目';
+    if (selectedFallback) return '兜底到所选科目：$name';
     if (created) return '「$name」→ 新建科目（$name）';
     if (missing) return '「$name」未匹配到本地科目';
     return '「$name」→ 已有科目';
@@ -881,6 +886,34 @@ Future<List<Map<String, Object?>>> _listUserSubjects(
   );
 }
 
+/// 把界面传来的「所选科目 id」解析成 [ImportLocalSubjectMatch]。
+///
+/// 界面下拉给的是 `loadPracticeSubjects` 返回的 wire id（`server_id ?? local_id`），
+/// 而本地新建科目的 local_id 是随机串；本地导入行的 `questions.subject_id` 写的是
+/// `subjects.local_id` → 必须先按 server_id 或 local_id 解析成 local_id。
+/// 没选 / 选了库里不存在的 id → 返回 null（调用方走原有逻辑）。
+Future<ImportLocalSubjectMatch?> _resolveSelectedSubjectHit(
+  DatabaseExecutor db,
+  String userId,
+  String? selectedSubjectId,
+) async {
+  if (selectedSubjectId == null || selectedSubjectId.isEmpty) return null;
+  final List<Map<String, Object?>> rows = await db.rawQuery(
+    'SELECT s.local_id AS local_id, s.name AS name '
+    'FROM subjects s JOIN exam_profiles p ON p.local_id = s.exam_profile_id '
+    'WHERE p.user_id = ? AND (s.server_id = ? OR s.local_id = ?) '
+    'LIMIT 1',
+    <Object?>[userId, selectedSubjectId, selectedSubjectId],
+  );
+  if (rows.isEmpty) return null;
+  return ImportLocalSubjectMatch(
+    subjectId: rows.first['local_id'] as String?,
+    name: _trim(rows.first['name']),
+    matched: true,
+    selectedFallback: true,
+  );
+}
+
 /// 找该用户的第一份 exam_profile；没有就建一份兜底档案。
 ///
 /// 为什么必须兜底：`subjects.exam_profile_id` 是 NOT NULL，没有档案就连
@@ -920,6 +953,20 @@ Future<String?> _ensureExamProfile(DatabaseExecutor db, String userId) async {
 ///      没写科目 ≠ 写了个匹配不上的科目）；
 ///   3. 与本地某科目 name 归一后相等 → 复用；
 ///   4. 都不中 → [createFallback] 为 true 时用/建「未分类」，否则 missing。
+/// 解析顺序（m59429 批次2 起支持「界面所选科目」兜底）：
+///   1. [uniformSubjectId] 非空（用户选了「统一指定」）→ 直接用它，**不看**文件；
+///   2. [selectedSubjectId] 非空（界面选了科目，from_file 模式）且文件里名字为空
+///      或匹配不到 → 兜底到用户选的那个科目（不建「未分类」）；
+///   3. 文件里名字为空且没有 [selectedSubjectId] → [ImportLocalSubjectMatch.missing]
+///      （不建「未分类」：没写科目 ≠ 写了个匹配不上的科目）；
+///   4. 与本地某科目 name 归一后相等 → 复用；
+///   5. 都不中 → [createFallback] 为 true 时用/建「未分类」，否则 missing。
+///
+/// 为什么要有 [selectedSubjectId]：界面上的科目选择器本来就是让用户指定
+/// 「这些题归到哪」。旧实现只在 uniform 模式才看它，from_file 模式下 JSON 里的
+/// `subject: ""` 或 `subject: "时政"`（界面选的是同一科但库里名字不同）
+/// 会落到 null / 未分类 → 题目在练习配置页按科目筛时抽不到。
+/// 现在界面所选科目是兜底，文件里能按名精确匹配到别的科目时仍尊重文件。
 ///
 /// [cache] 是给批量导入用的：111 道题通常只有 1~5 个不同科目名，
 /// 每次不同名去查一次库即可，同名的直接命中缓存（含刚建出来的「未分类」）。
@@ -930,6 +977,7 @@ Future<ImportLocalSubjectMatch> localImportSubjectMatch({
   String? uniformSubjectId,
   bool createFallback = true,
   Map<String, ImportLocalSubjectMatch>? cache,
+  String? selectedSubjectId,
 }) async {
   if (uniformSubjectId != null && uniformSubjectId.isNotEmpty) {
     AppLogger.instance.info(
@@ -944,8 +992,20 @@ Future<ImportLocalSubjectMatch> localImportSubjectMatch({
     );
   }
 
+  // 界面所选科目（from_file 模式的兜底）：解析一次。
+  final ImportLocalSubjectMatch? selectedHit =
+      await _resolveSelectedSubjectHit(db, userId, selectedSubjectId);
+
   final String key = _normalizeSubjectKey(name);
   if (key.isEmpty) {
+    // 文件里没写科目名 → 兜底到界面所选科目；连所选科目都没有才 missing。
+    if (selectedHit != null) {
+      AppLogger.instance.info(
+        'LOCAL',
+        '导入科目「(空)」→ 兜底到所选科目 ${selectedHit.name}',
+      );
+      return selectedHit;
+    }
     return const ImportLocalSubjectMatch(missing: true);
   }
   final ImportLocalSubjectMatch? cached = cache?[key];
@@ -971,6 +1031,19 @@ Future<ImportLocalSubjectMatch> localImportSubjectMatch({
     'LOCAL',
     '导入科目「${_trim(name)}」→ 未匹配到本地科目（createFallback=$createFallback）',
   );
+
+
+  // 文件里的科目名在库里匹配不到 → 兜底到界面所选科目（不建「未分类」）。
+  // 放在 `!createFallback` 之前：预览与正式导入都会返回同一个 selectedHit，
+  // 两边的 unmatched 口径因此一致（都为 0）。
+  if (selectedHit != null) {
+    AppLogger.instance.info(
+      'LOCAL',
+      '导入科目「${_trim(name)}」未匹配到本地科目 → 兜底到所选科目 ${selectedHit.name}',
+    );
+    cache?[key] = selectedHit;
+    return selectedHit;
+  }
 
   if (!createFallback) {
     final ImportLocalSubjectMatch miss = ImportLocalSubjectMatch(
@@ -1382,11 +1455,15 @@ Future<ImportLocalResult> importQuestionsLocally({
             uniformSubjectId: subjectId,
           );
         } else {
+          // 批次2（m59429 问题4）：界面所选科目作为 from_file 的兜底。
+          //   - 文件里科目名为空 / 匹配不到 → selectedSubjectId 解析出的科目；
+          //   - 没有所选科目（旧调用方）→ 保持原行为（空名 missing、未匹配走未分类）。
           match = await localImportSubjectMatch(
             db: txn,
             userId: userId,
             name: q.subjectName,
             cache: subjectCache,
+            selectedSubjectId: subjectId,
           );
           if (match.missing && !match.uniform && (q.subjectName ?? '').isNotEmpty) {
             if (!unmatched.contains(q.subjectName)) unmatched.add(q.subjectName!);
@@ -1448,12 +1525,20 @@ Future<ImportLocalResult> importQuestionsLocally({
         }
 
         // 科目分布统计（按归一后的名字聚合，避免「数学」与「数学 」两组）。
-        final String tallyKey = uniform
-            ? (match.subjectId ?? '')
-            : _normalizeSubjectKey(q.subjectName);
-        final String tallyName = uniform
-            ? (match.name.isEmpty ? '所选科目' : match.name)
-            : (q.subjectName ?? kImportFallbackSubjectName);
+        final String tallyKey;
+        final String tallyName;
+        if (uniform) {
+          tallyKey = match.subjectId ?? '';
+          tallyName = match.name.isEmpty ? '所选科目' : match.name;
+        } else if (match.selectedFallback) {
+          // 批次2：兜底到界面所选科目 → 按所选科目聚合，不把空名/匹配不上的
+          // 文件内名字当成单独一组（否则结果页会出现「未分类」+ 原文件名两组）。
+          tallyKey = 'selected:${match.subjectId ?? ''}';
+          tallyName = match.name.isEmpty ? kImportFallbackSubjectName : match.name;
+        } else {
+          tallyKey = _normalizeSubjectKey(q.subjectName);
+          tallyName = q.subjectName ?? kImportFallbackSubjectName;
+        }
         final ImportLocalSubjectCount? prev = subjectTally[tallyKey];
         subjectTally[tallyKey] = ImportLocalSubjectCount(
           subjectId: match.subjectId,
@@ -1567,13 +1652,40 @@ Future<ImportLocalPreview> previewImportLocally({
   final List<String> unmatched = <String>[];
   int newCount = 0;
 
+  // 界面所选科目（from_file 模式的兜底）：与正式导入口径一致 —— 解析成
+  // subjects.local_id，解析不到则 selectedHit 为 null、走原有逻辑。
+  final Database previewDb = await LocalDb.instance.database;
+  final ImportLocalSubjectMatch? selectedHit =
+      await _resolveSelectedSubjectHit(previewDb, userId, subjectId);
+  // 与正式导入一致：文件里的名字能匹配到本地已有科目时，优先用那个科目；
+  // 只有名称为空或匹配不到时才兜底到界面所选科目。
+  final Set<String> previewSubjectKeys = selectedHit == null
+      ? const <String>{}
+      : (await _listUserSubjects(previewDb, userId))
+          .map((Map<String, Object?> r) => _normalizeSubjectKey(r['name']))
+          .where((String k) => k.isNotEmpty)
+          .toSet();
+
   void countSubject(String? name) {
     if (uniform) return;
+    final ImportLocalSubjectMatch? hit = selectedHit;
     final String key = _normalizeSubjectKey(name);
+    final String displayName = _trim(name);
+    if (hit != null && (key.isEmpty || !previewSubjectKeys.contains(key))) {
+      // 兜底到界面所选科目：无论文件里名字是什么，统计都按所选科目聚合。
+      final String selKey = 'selected:${hit.subjectId ?? ''}';
+      final ImportLocalSubjectCount? prev = tally[selKey];
+      tally[selKey] = ImportLocalSubjectCount(
+        subjectId: hit.subjectId,
+        name: (prev != null && prev.name.isNotEmpty) ? prev.name : hit.name,
+        count: (prev?.count ?? 0) + 1,
+      );
+      return;
+    }
     if (key.isEmpty) return;
     final ImportLocalSubjectCount? prev = tally[key];
     tally[key] = ImportLocalSubjectCount(
-      name: _trim(name),
+      name: displayName,
       count: (prev?.count ?? 0) + 1,
     );
   }
@@ -1618,14 +1730,17 @@ Future<ImportLocalPreview> previewImportLocally({
   // 预览阶段的科目匹配只做「库里有没有这个名字」的只读判断，不建兜底科目：
   // 预检不该产生副作用，否则用户取消导入后会留下一个空的「未分类」。
   if (!uniform) {
-    for (final String key in tally.keys) {
+    for (final MapEntry<String, ImportLocalSubjectCount> entry
+        in tally.entries) {
+      if (entry.key.startsWith('selected:')) continue;
       final ImportLocalSubjectMatch m = await localImportSubjectMatch(
-        db: await LocalDb.instance.database,
+        db: previewDb,
         userId: userId,
-        name: tally[key]!.name,
+        name: entry.value.name,
         createFallback: false,
+        selectedSubjectId: subjectId,
       );
-      if (m.missing) unmatched.add(tally[key]!.name);
+      if (m.missing) unmatched.add(entry.value.name);
     }
   }
 

@@ -8,9 +8,11 @@
 //
 // 第二轮：缺陷单写操作全部本地落库，不再写 pending_operations；
 // markAction 只改 actions 行（done + sync_state=synced），不推进 ticket.status；
+// markAction 只改 actions 行（done + sync_state=synced），不推进 ticket.version；
+// 批次 1 起：当该单全部动作都 done 且 status 仍为 ANALYZED 时，同一事务内
+// 自动推进 ticket.status → ACTION_DONE（修复 ANALYZED 永远进不了 V1 的死锁）。
 // beginVerification 由 ACTION_DONE → V1；WriteQueueStatus 的同步/冲突接口
 // 只保留兼容签名，恒返回 0 / 空。本文件按这一口径断言。
-
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -203,6 +205,52 @@ void main() {
         reason: '纯本地写没有待推送状态，本地一致即 synced。',
       );
     });
+    test('全部动作 done 时同一事务推进 status → ACTION_DONE', () async {
+      await seedTicket(localId: 'dt-20');
+      await seedAction('dt-20', actionId: 'ac-20a');
+      await seedAction('dt-20', actionId: 'ac-20b');
+
+      final WriteQueueResult first = await WriteQueue.enqueueMarkAction(
+        ticketId: 'dt-20',
+        actionId: 'ac-20a',
+        done: true,
+      );
+      expect(first.status, 'ANALYZED', reason: '还有动作未完成，状态不动');
+      expect((await ticketRow('dt-20'))!['status'], 'ANALYZED');
+
+      final WriteQueueResult second = await WriteQueue.enqueueMarkAction(
+        ticketId: 'dt-20',
+        actionId: 'ac-20b',
+        done: true,
+      );
+      expect(second.status, 'ACTION_DONE');
+      final Map<String, Object?>? ticket = await ticketRow('dt-20');
+      expect(ticket!['status'], 'ACTION_DONE');
+      expect(ticket[Col.version], 1, reason: '本地推进不改 version');
+      expect(await pendingRows(), isEmpty);
+
+      // 随后进入验证应能到 V1。
+      final WriteQueueResult begun = await WriteQueue.enqueueBeginVerification(
+        ticketId: 'dt-20',
+        baseVersion: 1,
+      );
+      expect(begun.status, 'V1');
+      expect((await ticketRow('dt-20'))!['status'], 'V1');
+    });
+
+    test('部分动作 done 时 status 保持 ANALYZED', () async {
+      await seedTicket(localId: 'dt-21');
+      await seedAction('dt-21', actionId: 'ac-21a');
+      await seedAction('dt-21', actionId: 'ac-21b');
+
+      final WriteQueueResult r = await WriteQueue.enqueueMarkAction(
+        ticketId: 'dt-21',
+        actionId: 'ac-21a',
+        done: true,
+      );
+      expect(r.status, 'ANALYZED');
+      expect((await ticketRow('dt-21'))!['status'], 'ANALYZED');
+    });
 
     test('找不到动作时抛 LocalValidationException（ACTION_NOT_FOUND）', () async {
       await seedTicket(localId: 'dt-5');
@@ -307,7 +355,7 @@ void main() {
       final Database db = await LocalDb.instance.database;
       await seedTicket(localId: 'dt-8', version: 4);
       await seedAction('dt-8', actionId: 'ac-4', done: true);
-      // markAction 不自动推进 ticket.status，页面需显式推进。
+      // 显式把状态推到 ACTION_DONE（模拟已由 markAction 自动推进后的快照）。
       await LocalDaos.defectTickets.update(db, 'dt-8', <String, Object?>{
         'status': 'ACTION_DONE',
       });

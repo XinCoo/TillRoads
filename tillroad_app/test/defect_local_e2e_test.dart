@@ -164,18 +164,14 @@ void main() {
       final List<Map<String, Object?>> doneActions =
           await LocalDaos.actions.listByTicket(db, ticketId);
       expect(doneActions.every((Map<String, Object?> a) => a['done'] == 1), isTrue);
-      await expectFullyLocal(db);
-
-      // 第二轮口径：markAction 只勾动作，不自动推进 ticket.status；
-      // 页面在最后一条动作完成后显式推进到 ACTION_DONE 再进验证。
-      await LocalDaos.defectTickets.update(db, ticketId, <String, Object?>{
-        'status': 'ACTION_DONE',
-        Col.updatedAt: nowIso(),
-      });
+      // 批次 1（问题 2）：全部动作 done 后，markAction 在同一事务内把状态从
+      // ANALYZED 推到 ACTION_DONE，页面不再需要手动写状态。
       expect(
         (await LocalDaos.defectTickets.getByLocalId(db, ticketId))!['status'],
         'ACTION_DONE',
       );
+      await expectFullyLocal(db);
+
 
       // ③ 进入验证 → V1。
       final WriteQueueResult begun = await WriteQueue.enqueueBeginVerification(

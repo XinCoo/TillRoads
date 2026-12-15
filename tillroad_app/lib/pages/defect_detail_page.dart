@@ -1,6 +1,6 @@
 import 'dart:async' show unawaited;
 
-import 'package:sqflite/sqflite.dart' show Database, Transaction;
+import 'package:sqflite/sqflite.dart' show Database, DatabaseExecutor, Transaction;
 import 'package:flutter/cupertino.dart';
 
 import '../api/api_client.dart';
@@ -200,8 +200,7 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
 
   /// 把页面展示 id（server_id ?? local_id）解析成本地 questions.local_id。
   /// 关联表只认 local_id，不能拿 server_id 直接写。
-  Future<String?> _resolveQuestionLocalId(String displayId) async {
-    final Database db = await LocalDb.instance.database;
+  Future<String?> _resolveQuestionLocalId(DatabaseExecutor db, String displayId) async {
     final List<Map<String, Object?>> rows = await db.query(
       'questions',
       columns: const <String>['local_id'],
@@ -209,7 +208,12 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
       whereArgs: <Object?>[displayId, displayId],
       limit: 1,
     );
-    return rows.isEmpty ? null : rows.first['local_id'] as String;
+    if (rows.isEmpty) {
+      AppLogger.instance.warn('LOCAL', 'linkQuestion resolve failed: id=$displayId');
+      _resolveFailedIds.add(displayId);
+      return null;
+    }
+    return rows.first['local_id'] as String;
   }
 
   /// 当前缺陷单的本地主键（关联表外键）。
@@ -225,9 +229,20 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
     return rows.isEmpty ? null : rows.first['local_id'] as String;
   }
 
+  /// 本次 [_linkQuestions] 调用中「解析不到本地题」的 displayId（题不存在/已删）。
+  /// 用来把 toast 里的「已被关联」与「题不存在」区分开。
+  final List<String> _resolveFailedIds = <String>[];
+
   /// 批量关联题目：本地 defect_questions_dao.insert，重复静默跳过（唯一索引）。
   Future<void> _linkQuestions(List<String> questionIds) async {
-    if (questionIds.isEmpty) return;
+    AppLogger.instance.info(
+      'LOCAL',
+      'linkQuestion start: ticketId=${widget.ticket.id}, picked=${questionIds.length}',
+    );
+    if (questionIds.isEmpty) {
+      AppLogger.instance.info('LOCAL', 'linkQuestion skip: empty picked list');
+      return;
+    }
     final String? ticketLocalId = await _ticketLocalId();
     if (ticketLocalId == null) {
       _toast(context, '关联失败：本地缺陷单不存在');
@@ -235,44 +250,82 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
     }
     final Database db = await LocalDb.instance.database;
     const DefectQuestionsDao dao = DefectQuestionsDao();
+    _resolveFailedIds.clear();
     int added = 0;
     int skipped = 0;
     await db.transaction<void>((Transaction txn) async {
       int sort = (await dao.listByTicket(txn, ticketLocalId)).length;
+      AppLogger.instance.info(
+        'LOCAL',
+        'linkQuestion ticket localId=$ticketLocalId, existing=$sort, incoming=${questionIds.length}',
+      );
       for (final String displayId in questionIds) {
-        final String? qLocalId = await _resolveQuestionLocalId(displayId);
+        final String? qLocalId = await _resolveQuestionLocalId(txn, displayId);
         if (qLocalId == null) {
           skipped++;
           continue;
         }
+        AppLogger.instance.info(
+          'LOCAL',
+          'linkQuestion resolved: displayId=$displayId -> localId=$qLocalId',
+        );
         final int rows = await dao.insert(txn, ticketLocalId, qLocalId, sort);
         if (rows > 0) {
           added++;
           sort++;
         } else {
           skipped++;
+          AppLogger.instance.info(
+            'LOCAL',
+            'linkQuestion skipped (already linked or conflict): displayId=$displayId',
+          );
         }
       }
     });
     await _refreshQuestions();
+    AppLogger.instance.info(
+      'LOCAL',
+      'linkQuestion done: ticketId=${widget.ticket.id}, added=$added, skipped=$skipped',
+    );
     if (!mounted) return;
+    final int alreadyLinked = skipped - _resolveFailedIds.length;
+    final int missing = _resolveFailedIds.length;
     final List<String> parts = <String>[];
     if (added > 0) parts.add('已关联 $added 道题');
-    if (skipped > 0) parts.add('$skipped 道已在列表中或题不存在');
+    if (alreadyLinked > 0) parts.add('$alreadyLinked 道已在关联列表中，跳过');
+    if (missing > 0) parts.add('$missing 道题不存在或已删除，跳过');
     _toast(context, parts.isEmpty ? '没有新增关联' : parts.join('，'));
+    if (skipped > 0) {
+      AppLogger.instance.info(
+        'LOCAL',
+        'linkQuestion skipped detail: alreadyLinked=$alreadyLinked, missing=$missing',
+      );
+    }
   }
 
   /// 取消一道题的关联（本地 deleteByTicketAndQuestion）。
   Future<void> _unlinkQuestion(String questionId) async {
+    AppLogger.instance.info(
+      'LOCAL',
+      'unlinkQuestion start: ticketId=${widget.ticket.id}, questionId=$questionId',
+    );
     final String? ticketLocalId = await _ticketLocalId();
-    final String? qLocalId = await _resolveQuestionLocalId(questionId);
+    final Database db = await LocalDb.instance.database;
+    final String? qLocalId = await _resolveQuestionLocalId(db, questionId);
     if (ticketLocalId == null || qLocalId == null) {
+      AppLogger.instance.warn(
+        'LOCAL',
+        'unlinkQuestion resolve failed: ticket=${ticketLocalId ?? 'null'} question=$questionId',
+      );
       if (mounted) _toast(context, '移除失败：本地记录不存在');
       return;
     }
-    final Database db = await LocalDb.instance.database;
-    await const DefectQuestionsDao()
+    final int deleted = await const DefectQuestionsDao()
         .deleteByTicketAndQuestion(db, ticketLocalId, qLocalId);
+    AppLogger.instance.info(
+      'LOCAL',
+      'unlinkQuestion done: ticket=$ticketLocalId question=$qLocalId deleted=$deleted',
+    );
     await _refreshQuestions();
     if (!mounted) return;
     _toast(context, '已移除该题关联。');
@@ -280,8 +333,15 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
 
   /// 拖拽排序后本地重写 sort（defect_questions_dao.reorder）。
   Future<void> _reorderQuestions(List<String> orderedQuestionIds) async {
+    AppLogger.instance.info(
+      'LOCAL',
+      'reorderQuestions start: ticketId=${widget.ticket.id}, order=$orderedQuestionIds',
+    );
     final String? ticketLocalId = await _ticketLocalId();
-    if (ticketLocalId == null) return;
+    if (ticketLocalId == null) {
+      AppLogger.instance.warn('LOCAL', 'reorderQuestions: ticket localId not found');
+      return;
+    }
     final List<String> previous =
         _questions.map((DefectLinkedQuestion q) => q.questionId).toList();
     setState(() {
@@ -297,16 +357,33 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
     final Database db = await LocalDb.instance.database;
     final List<String> localIds = <String>[];
     for (final String displayId in orderedQuestionIds) {
-      final String? qLocalId = await _resolveQuestionLocalId(displayId);
-      if (qLocalId != null) localIds.add(qLocalId);
+      final String? qLocalId = await _resolveQuestionLocalId(db, displayId);
+      if (qLocalId != null) {
+        localIds.add(qLocalId);
+      } else {
+        AppLogger.instance.warn(
+          'LOCAL',
+          'reorderQuestions resolve failed: questionId=$displayId',
+        );
+      }
     }
     try {
+      int written = 0;
       await db.transaction<void>((Transaction txn) async {
-        await const DefectQuestionsDao().reorder(txn, ticketLocalId, localIds);
+        written = await const DefectQuestionsDao()
+            .reorder(txn, ticketLocalId, localIds);
       });
+      AppLogger.instance.info(
+        'LOCAL',
+        'reorderQuestions done: ticket=$ticketLocalId written=$written of ${orderedQuestionIds.length}',
+      );
       if (!mounted) return;
       _toast(context, '顺序已保存。');
     } catch (e) {
+      AppLogger.instance.error(
+        'LOCAL',
+        'reorderQuestions failed: ticket=$ticketLocalId error=$e',
+      );
       if (!mounted) return;
       setState(() {
         final Map<String, DefectLinkedQuestion> byId =
@@ -492,9 +569,16 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
       case DefectStatus.reopened:
         await _openAnalyze();
       case DefectStatus.analyzed:
-        // ANALYZED 不能直接进入验证：必须先添加并勾选全部处理动作，
-        // 由本地写队列推进到 ACTION_DONE 后才能进入 V1。
-        _toast(context, '请先完成处理动作（勾选全部动作）后再进入验证');
+        // 批次 1（问题 2）：状态可能尚未刷新（动作已全部勾选但 ticket 快照仍是
+        // ANALYZED）。这里按当前动作完成情况决定：全 done 直接进入验证，
+        // 否则提示先完成处理动作。
+        final bool allDone = ticket.actions.isNotEmpty &&
+            ticket.actions.every((DefectAction a) => a.done);
+        if (!allDone) {
+          _toast(context, '请先完成处理动作（勾选全部动作）后再进入验证');
+          return;
+        }
+        await _enterVerification();
         return;
       case DefectStatus.actionDone:
         await _enterVerification();

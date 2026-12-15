@@ -28,6 +28,7 @@ import 'package:tillroad_app/local/dao/dao_base.dart';
 import 'package:tillroad_app/local/dao/question_dao.dart';
 import 'package:tillroad_app/local/local_db.dart';
 import 'package:tillroad_app/local/local_practice.dart';
+import 'package:tillroad_app/local/local_queries.dart';
 
 void main() {
   setUpAll(() {
@@ -509,5 +510,118 @@ void main() {
       expect(b, startsWith('local-'));
       expect(a, isNot(b));
     });
-  });
+
+  // ── m59429 批次2：wire id → local_id 解析回归 ─────────────────────────────
+  // 同步下来的考试档案 `server_id` 与 `local_id` 不同，页面拿到的 wire id
+  // 是 `server_id ?? local_id`，而 `subjects.exam_profile_id` 存的是父档案的
+  // local_id、`knowledge_nodes.subject_id` 存的是科目的 local_id。
+  // 不解析 → 查 0 行 → 练习配置页「科目为空」并回落云端（慢/超时）。
+  group('科目/考点：wire id → local_id 解析', () {
+    const String kProfileLocal = 'ep-local';
+    const String kProfileWire = 'ep-wire';
+    const String kSubjectLocal = 'sub-local';
+    const String kSubjectWire = 'sub-wire';
+    const String kNodeLocal = 'kn-local';
+    const String kNodeWire = 'kn-wire';
+
+    Future<Database> seedHierarchy() async {
+      final Database db = await LocalDb.instance.database;
+      await db.insert('exam_profiles', <String, Object?>{
+        'local_id': kProfileLocal,
+        'server_id': kProfileWire,
+        'sync_state': 1,
+        'user_id': kMe,
+        'exam_type': 'custom',
+        'target_label': '省考 · 行测',
+        'status': 'active',
+        'version': 2,
+      });
+      await db.insert('subjects', <String, Object?>{
+        'local_id': kSubjectLocal,
+        'server_id': kSubjectWire,
+        'sync_state': 1,
+        'exam_profile_id': kProfileLocal,
+        'name': '判断推理',
+        'kind': 'main',
+        'version': 1,
+      });
+      await db.insert('knowledge_nodes', <String, Object?>{
+        'local_id': kNodeLocal,
+        'server_id': kNodeWire,
+        'sync_state': 1,
+        'subject_id': kSubjectLocal,
+        'title': '充分必要条件',
+        'freq_tag': 'high',
+        'version': 1,
+      });
+      return db;
+    }
+
+    test('loadPracticeSubjects：传档案 server_id（wire id）能查到科目', () async {
+      await seedHierarchy();
+      final List<Map<String, Object?>> subjects =
+          await loadPracticeSubjects(kProfileWire);
+      expect(subjects, hasLength(1));
+      expect(subjects.first['id'], kSubjectWire);
+      expect(subjects.first['name'], '判断推理');
+    });
+
+    test('loadPracticeSubjects：传档案 local_id 同样能查到科目', () async {
+      await seedHierarchy();
+      final List<Map<String, Object?>> subjects =
+          await loadPracticeSubjects(kProfileLocal);
+      expect(subjects, hasLength(1));
+      expect(subjects.first['name'], '判断推理');
+    });
+
+    test('loadPracticeSubjects：不存在的档案 id → 空列表（不抛）', () async {
+      await seedHierarchy();
+      expect(await loadPracticeSubjects('ep-missing'), isEmpty);
+    });
+
+    test('loadKnowledgeNodes：传科目 server_id（wire id）能查到考点', () async {
+      await seedHierarchy();
+      final List<Map<String, Object?>> nodes = await loadKnowledgeNodes(kSubjectWire);
+      expect(nodes, hasLength(1));
+      expect(nodes.first['id'], kNodeWire);
+      expect(nodes.first['title'], '充分必要条件');
+      expect(nodes.first['freq_tag'], 'high');
+    });
+
+    test('loadKnowledgeNodes：传科目 local_id 同样能查到考点', () async {
+      await seedHierarchy();
+      final List<Map<String, Object?>> nodes = await loadKnowledgeNodes(kSubjectLocal);
+      expect(nodes, hasLength(1));
+      expect(nodes.first['title'], '充分必要条件');
+    });
+
+    test('loadFirstSubject：传档案 wire id → 返回第一门科目的 wire id', () async {
+      await seedHierarchy();
+      final Map<String, Object?>? subject = await loadFirstSubject(kProfileWire);
+      expect(subject, isNotNull);
+      expect(subject!['id'], kSubjectWire);
+      expect(subject['name'], '判断推理');
+    });
+
+    test('loadFirstSubject：本地新建档案（server_id 为空）用 local_id 也能查到', () async {
+      final Database db = await LocalDb.instance.database;
+      await db.insert('exam_profiles', <String, Object?>{
+        'local_id': 'ep-local-only',
+        'user_id': kMe,
+        'target_label': '自定义',
+        'status': 'active',
+        'version': 1,
+      });
+      await db.insert('subjects', <String, Object?>{
+        'local_id': 'sub-local-only',
+        'exam_profile_id': 'ep-local-only',
+        'name': '数量关系',
+        'version': 1,
+      });
+      final Map<String, Object?>? subject = await loadFirstSubject('ep-local-only');
+      expect(subject, isNotNull);
+      expect(subject!['id'], 'sub-local-only');
+      expect(subject['name'], '数量关系');
+    });
+  });  });
 }

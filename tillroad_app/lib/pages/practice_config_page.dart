@@ -231,7 +231,20 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
         debugPrint('[practice-config] 本地$what读取失败：$e');
       }
     }
-    return cloud();
+    // m59429 批次2：云端回落必须有上限（5s），否则断网/云端慢时页面永远转圈。
+    // 超时或失败时展示 banner，并返回空列表让调用方收掉 loading 状态。
+    try {
+      return await cloud().timeout(const Duration(seconds: 5));
+    } catch (e) {
+      final String msg = e is TimeoutException
+          ? '云端$what加载超时'
+          : '$what加载失败：${e is ApiException ? e.message : e}';
+      debugPrint('[practice-config] 云端$what停顿：$msg');
+      if (mounted) {
+        setState(() => _bannerError = '云端数据加载失败，使用本地数据（$msg）');
+      }
+      return const <Map<String, Object?>>[];
+    }
   }
 
   /// 抽题：本地优先，云端兜底。

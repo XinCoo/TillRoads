@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:tillroad_app/logging/app_logger.dart';
 import 'package:tillroad_app/local/local.dart';
 
 void main() {
@@ -138,6 +139,25 @@ void main() {
       expect(await dao.insert(db, 'ticket-1', 'q-a', 0), 1);
       expect(await dao.insert(db, 'ticket-1', 'q-a', 1), 0);
       expect((await dao.listByTicket(db, 'ticket-1')).length, 1);
+    });
+  });
+
+  group('批次3：关联链路日志', () {
+    test('insert 成功/重复均在 AppLogger 留下 LOCAL 日志', () async {
+      final Database db = await openDb();
+      final int before = AppLogger.instance.entries.length;
+      expect(await dao.insert(db, 't-inc-1', 'q-inc-a', 0), 1);
+      expect(await dao.insert(db, 't-inc-1', 'q-inc-a', 1), 0);
+      final List<String> newLines = AppLogger.instance.entries
+          .skip(before)
+          .map((LogEntry e) => '${e.tag}|${e.message}')
+          .where((String s) => s.startsWith('LOCAL|defect_questions insert'))
+          .toList();
+      expect(newLines.length, 2);
+      expect(newLines[0], contains('ticket=t-inc-1'));
+      expect(newLines[0], contains('question=q-inc-a'));
+      expect(newLines[0], contains('result=1'));
+      expect(newLines[1], contains('result=0'));
     });
   });
 }

@@ -283,13 +283,39 @@ abstract final class WriteQueue {
       await _ticketDao.update(txn, localId, <String, Object?>{
         Col.updatedAt: nowIso(),
       });
-      // (markAction enqueue block removed — pure local write)
+
+      // 批次 1（问题 2 状态死锁）：ANALYZED → ACTION_DONE 原来只在云端
+      // beginVerification 里做（后端同事务两跳），本地化后没有任何写路径写
+      // ACTION_DONE，导致 ANALYZED 永远进不了 V1。这里在标记动作完成的
+      // 同一事务里检查该单动作是否全部完成，全 done 且仍为 ANALYZED 时推进。
+      String nextStatus = row['status']! as String;
+      if (nextStatus == 'ANALYZED') {
+        final List<Map<String, Object?>> rowsAfter =
+            await _actionDao.listByTicket(txn, localId);
+        final List<Map<String, Object?>> active = rowsAfter
+            .where((Map<String, Object?> a) =>
+                ((a['content'] as String?) ?? '').trim().isNotEmpty)
+            .toList(growable: false);
+        final bool allDone = active.isNotEmpty &&
+            active.every((Map<String, Object?> a) => (a['done'] as int?) == 1);
+        if (allDone) {
+          await _ticketDao.update(txn, localId, <String, Object?>{
+            'status': 'ACTION_DONE',
+            Col.updatedAt: nowIso(),
+          });
+          nextStatus = 'ACTION_DONE';
+          AppLogger.instance.info(
+            'LOCAL',
+            'markAction done, ticket status -> ACTION_DONE',
+          );
+        }
+      }
 
       AppLogger.instance.info('LOCAL', 'markAction on local=$localId (local only)');
       return WriteQueueResult(
         ticketLocalId: localId,
         opId: 0,
-        status: row['status']! as String,
+        status: nextStatus,
       );
     });
   }

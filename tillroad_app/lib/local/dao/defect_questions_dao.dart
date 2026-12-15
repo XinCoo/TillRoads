@@ -12,6 +12,7 @@ import 'dart:math';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../../logging/app_logger.dart';
 import 'dao_base.dart';
 
 /// 生成一个 v4 形状的本地主键（与 `write_queue.dart` 的 `newLocalId()` 同算法）。
@@ -107,7 +108,12 @@ class DefectQuestionsDao {
       conflictAlgorithm: ConflictAlgorithm.ignore,
     );
     // sqflite 成功时返回 rowid、被 IGNORE 时返回 0；归一成 1/0 便于调用方计数。
-    return rowId > 0 ? 1 : 0;
+    final int rows = rowId > 0 ? 1 : 0;
+    AppLogger.instance.info(
+      'LOCAL',
+      'defect_questions insert: ticket=$ticketLocalId question=$questionLocalId result=$rows',
+    );
+    return rows;
   }
 
   /// 取消一道题的关联，返回删除行数（0 表示本来就没关联）。

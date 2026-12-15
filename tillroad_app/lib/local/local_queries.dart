@@ -108,10 +108,22 @@ Map<String, Object?> _profileToWire(Map<String, Object?> row) => <String, Object
 /// `loadSubjects` 全量接口 —— 等真的要做科目选择器时再加。
 Future<Map<String, Object?>?> loadFirstSubject(String examProfileId) async {
   final Database db = await LocalDb.instance.database;
+  // m59429 批次2：与 loadPracticeSubjects 同源 —— 档案 id 可能是云端 wire id，
+  // 而 subjects.exam_profile_id 存的是本地 local_id，不解析就查不到科目。
+  final List<Map<String, Object?>> profileRows = await db.query(
+    'exam_profiles',
+    columns: <String>['local_id'],
+    where: 'server_id = ? OR local_id = ?',
+    whereArgs: <Object?>[examProfileId, examProfileId],
+    limit: 1,
+  );
+  final String localProfileId = profileRows.isEmpty
+      ? examProfileId
+      : (profileRows.first['local_id'] as String? ?? examProfileId);
   final List<Map<String, Object?>> rows = await db.query(
     'subjects',
     where: 'exam_profile_id = ?',
-    whereArgs: <Object?>[examProfileId],
+    whereArgs: <Object?>[localProfileId],
     orderBy: 'created_at ASC, local_id ASC',
     limit: 1,
   );
@@ -129,10 +141,23 @@ Future<Map<String, Object?>?> loadFirstSubject(String examProfileId) async {
 /// `{id, title, freq_tag, parent_id}`，这样页面不必区分来源。
 Future<List<Map<String, Object?>>> loadKnowledgeNodes(String subjectId) async {
   final Database db = await LocalDb.instance.database;
+  // m59429 批次2：`subjectId` 可能是 wire id（`server_id ?? local_id`），
+  // 而 `knowledge_nodes.subject_id` 存的是 `subjects.local_id`。
+  // 本地新建的科目两者不同 → 先解析，查不到再按原值兜底。
+  final List<Map<String, Object?>> subjectRows = await db.query(
+    'subjects',
+    columns: <String>['local_id'],
+    where: 'server_id = ? OR local_id = ?',
+    whereArgs: <Object?>[subjectId, subjectId],
+    limit: 1,
+  );
+  final String localSubjectId = subjectRows.isEmpty
+      ? subjectId
+      : (subjectRows.first['local_id'] as String? ?? subjectId);
   final List<Map<String, Object?>> rows = await db.query(
     'knowledge_nodes',
     where: 'subject_id = ?',
-    whereArgs: <Object?>[subjectId],
+    whereArgs: <Object?>[localSubjectId],
     orderBy: 'created_at ASC, local_id ASC',
   );
   return rows

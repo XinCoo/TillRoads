@@ -15,6 +15,7 @@ import 'package:flutter/cupertino.dart';
 
 import '../api/defect_api.dart';
 import '../theme/app_theme.dart';
+import 'toast_overlay.dart';
 
 /// 缺陷单关联的题目列表。
 class DefectQuestionList extends StatelessWidget {
@@ -145,7 +146,13 @@ class DefectQuestionList extends StatelessWidget {
             .toList(growable: false),
       ),
     );
-    if (picked == null || picked.isEmpty) return;
+    if (picked == null) return;
+    if (picked.isEmpty) {
+      // 用户在弹层里点了「关联」但没有任何可新增的题（全部已在列表中或未选中）：
+      // 不能静默 return，否则看起来像点了没反应。给一条明确的轻提示。
+      if (context.mounted) showAppToast(context, '没有可新增关联的题');
+      return;
+    }
     onLink(picked);
   }
 }
@@ -252,7 +259,10 @@ class _QuestionPickerSheetState extends State<_QuestionPickerSheet> {
                 CupertinoButton(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   minSize: 32,
-                  onPressed: _selected.isEmpty
+                  // 只要候选题已加载就允许点：没勾选任何题时也 pop 一个空列表，
+                  // 由页面 toast「没有可新增关联的题」。之前 _selected 为空就
+                  // 禁用按钮，用户点了没反应，看起来像「关联题目无响应」。
+                  onPressed: (_loading || _items.isEmpty)
                       ? null
                       : () => Navigator.of(context).pop(
                             _selected
@@ -264,7 +274,7 @@ class _QuestionPickerSheetState extends State<_QuestionPickerSheet> {
                     style: TextStyle(
                       fontFamily: kFontFamily,
                       fontSize: 15,
-                      color: _selected.isEmpty
+                      color: (_loading || _items.isEmpty)
                           ? AppColors.tertiaryLabel
                           : AppColors.accent,
                     ),
