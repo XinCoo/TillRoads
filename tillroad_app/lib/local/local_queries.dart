@@ -23,7 +23,9 @@ import 'dao/table_daos.dart';
 import 'first_fill.dart';
 import 'local_db.dart';
 import 'verify_window.dart';
+import 'dao/question_dao.dart' show LocalQuestion, QuestionDao;
 
+import 'question_snapshot.dart';
 /// 本地是否已经有可展示的数据（任一业务表非空）。
 ///
 /// 页面在「false 且首次填充未完成」时显示加载态，而不是「暂无缺陷单」——
@@ -227,6 +229,31 @@ Future<DefectTicket?> loadDefectTicketById(String userId, String id) async {
     verifications[localId] ?? const <Map<String, Object?>>[],
     actions[localId] ?? const <Map<String, Object?>>[],
   );
+}
+
+/// 按缺陷单本地 id 取题面快照（读路径批次3：详情展示优先用快照）。
+///
+/// 快照为空（v4 老单 / 建单时题目已删）返回 null，调用方再回落本地 questions 表。
+Future<QuestionSnapshot?> loadTicketQuestionSnapshot(String ticketId) async {
+  final Database db = await LocalDb.instance.database;
+  // write_queue 用 server_id ?? local_id 作为 ticket.id；这里两个列都认。
+  final List<Map<String, Object?>> rows = await db.query(
+    'defect_tickets',
+    columns: <String>['local_id'],
+    where: 'local_id = ? OR server_id = ?',
+    whereArgs: <Object?>[ticketId, ticketId],
+    limit: 1,
+  );
+  if (rows.isEmpty) return null;
+  final QuestionSnapshotRow? snap =
+      await LocalDaos.defectTickets.readSnapshot(db, rows.first['local_id']! as String);
+  return snapshotFromRow(snap);
+}
+
+/// 从本地 questions 表按展示 id（server_id ?? local_id）取一道题。
+Future<LocalQuestion?> loadLocalQuestion(String questionId) async {
+  final Database db = await LocalDb.instance.database;
+  return const QuestionDao().getByIdentity(db, questionId);
 }
 
 Future<Map<String, List<Map<String, Object?>>>> _groupBy(

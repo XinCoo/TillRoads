@@ -29,7 +29,7 @@
 //   · 枚举一律 TEXT，取值与 schema.sql 的 enum 逐字一致。
 
 /// 本地库 schema 版本。改表结构必须 +1 并在 [LocalSchema.onUpgrade] 里加迁移。
-const int kLocalSchemaVersion = 4;
+const int kLocalSchemaVersion = 5;
 
 /// 建表语句：顺序即执行顺序（无外键约束，故顺序只影响可读性）。
 ///
@@ -121,6 +121,14 @@ CREATE TABLE defect_tickets (
   exam_profile_id   TEXT,
   knowledge_node_id TEXT,
   question_id       TEXT,
+  -- v5 第二轮：缺陷单本地化。question_local_id 指向本地 questions.local_id，
+  -- 与旧 question_id（云端 server_id）并存；读取优先本地 id，为空回落旧列。
+  question_local_id       TEXT,
+  -- 题目快照（Q2）：建单时把题面写进缺陷单，脱题后仍能显示。
+  stem_snapshot           TEXT,
+  options_snapshot        TEXT,
+  answer_snapshot         TEXT,
+  question_type_snapshot  TEXT,
   q_type            TEXT,
   error_layer       TEXT,
   error_cause       TEXT,
@@ -256,6 +264,8 @@ CREATE TABLE pending_operations (
   'CREATE INDEX IF NOT EXISTS idx_dt_created ON defect_tickets(created_at ASC, local_id ASC)',
   'CREATE INDEX IF NOT EXISTS idx_dt_node ON defect_tickets(knowledge_node_id)',
   'CREATE INDEX IF NOT EXISTS idx_dt_sync ON defect_tickets(sync_state)',
+  // v5：删题级联删缺陷单要按本地题 id 反查（Q3）。
+  'CREATE INDEX IF NOT EXISTS idx_dt_question_local ON defect_tickets(question_local_id)',
 
   // T5
   'CREATE UNIQUE INDEX IF NOT EXISTS uq_act_server ON actions(server_id) WHERE server_id IS NOT NULL',
@@ -443,6 +453,8 @@ const List<String> kLocalIndexNames = <String>[
   'idx_dt_created',
   'idx_dt_node',
   'idx_dt_sync',
+  // v5
+  'idx_dt_question_local',
   'uq_act_server',
   'idx_act_ticket',
   'uq_ver_server',

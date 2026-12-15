@@ -122,15 +122,15 @@ void main() {
       );
     });
 
-    // 口径与 core 不同，必须与*云端端点*对齐：`PATCH /:id/begin-verification`
-    // 要求当前是 ANALYZED（它自己在一个事务里做 ANALYZED→ACTION_DONE→V1 两跳）。
-    test('beginVerification：仅 ANALYZED->V1（云端端点口径，非 core 的 ACTION_DONE）', () {
-      expect(() => assertBeginVerification('ANALYZED'), returnsNormally);
+    // 第二轮本地化后口径与 core 对齐：`ACTION_DONE` → V1 两步分离（标记动作完成
+    // 先把状态推到 ACTION_DONE，进入验证再推到 V1），云端两跳端点已不再被调用。
+    test('beginVerification：仅 ACTION_DONE->V1（与 core 一致，本地化口径）', () {
+      expect(() => assertBeginVerification('ACTION_DONE'), returnsNormally);
       expectCode(() => assertBeginVerification('DRAFT'), 'ILLEGAL_DEFECT_TRANSITION');
-      // 云端端点自己把 ANALYZED 推进到 ACTION_DONE，所以本地不许再收 ACTION_DONE。
-      expectCode(() => assertBeginVerification('ACTION_DONE'), 'ILLEGAL_DEFECT_TRANSITION');
+      // ANALYZED 必须先标记动作完成（ACTION_DONE），不能直接进入验证。
+      expectCode(() => assertBeginVerification('ANALYZED'), 'ILLEGAL_DEFECT_TRANSITION');
       // 非 V1 阶段一律拒绝。
-      expectCode(() => assertBeginVerification('ANALYZED', stage: 'V2'), 'INVALID_VERIFICATION_STAGE');
+      expectCode(() => assertBeginVerification('ACTION_DONE', stage: 'V2'), 'INVALID_VERIFICATION_STAGE');
     });
 
     test('reanalyze：REOPENED->ANALYZED 且 verification_round+1（P0-2 轮次）', () {

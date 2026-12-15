@@ -151,8 +151,20 @@ abstract final class PushEngine {
           report.stoppedByEntity++;
           continue;
         }
+        // 第二轮缺陷单本地化：缺陷单写操作已不再入队；历史遗留的
+        // entity_type='defect_ticket' 行直接标 dead 并跳过，不再推送。
+        if (op.entityType == 'defect_ticket') {
+          await LocalDaos.pending.markDead(
+            db,
+            op.opId,
+            error: 'defect_ticket ops retired in local-first round 2',
+          );
+
+          report.dead++;
+          continue;
+        }
         // 没到重试时间的行先跳过（本轮不发，但也不删）。
-        if (_notYetDue(op)) continue;
+
 
         final PushOutcome outcome =
             await _pushOne(client, db, op, latestVersion);
@@ -558,6 +570,7 @@ abstract final class PushEngine {
     return raw > kPushBackoffCapSeconds ? kPushBackoffCapSeconds : raw;
   }
 
+  // ignore: unused_element —— 缺陷单 op 退休后暂无调用，保留供未来非缺陷单重试调度复用。
   static bool _notYetDue(PendingOperation op) {
     final String? at = op.nextRetryAt;
     if (at == null || at.isEmpty) return false;

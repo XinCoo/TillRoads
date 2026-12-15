@@ -12,9 +12,18 @@
 
 import 'package:flutter/cupertino.dart';
 
-import '../../api/api_client.dart';
-import '../../api/defect_api.dart';
+import 'package:sqflite/sqflite.dart';
+
 // 题型下拉的选项来源（GET /question-types）与中文标签口径。
+// 题型下拉的选项来源（GET /question-types）与中文标签口径。
+import '../../api/api_client.dart';
+import '../../api/defect_api.dart'
+    show
+        DefectApi,
+        findForbiddenPhrases,
+        kErrorLayerOptions,
+        kCustomErrorLayerValue,
+        kPracticeDefaultErrorLayer;
 import '../../api/question_api.dart';
 import '../../config/api_config.dart';
 import '../../logging/app_logger.dart';
@@ -26,10 +35,12 @@ import '../../local/local.dart'
         kLocalDbReady,
         kLocalFirstEnabled,
         loadKnowledgeNodes,
+        LocalDb,
         LocalValidationException,
         PushScheduler,
         WriteQueue,
         WriteQueueResult;
+import '../../local/local_db.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/form_field.dart';
 // 题型空态里的「去题库导入题目」入口。
@@ -501,6 +512,24 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
       if (kLocalDbReady) {
         // 本地优先（R4a）：写本地库 + 入队，用户立刻看到新单；推送由后台完成。
         // 校验已在 WriteQueue 内部跑过一遍状态机，非法操作在这里抛出，不会落库。
+        // 练习模式带进来的题目 id 可能是 server_id，这里先解析成本地
+        // questions.local_id，让 WriteQueue 能直接写四快照；解析不到就不传，
+        // WriteQueue 内部还会再按 questionId 尝试一次。
+        String? resolvedQuestionLocalId;
+        final String? initialId = widget.initialQuestionId;
+        if (initialId != null && initialId.isNotEmpty) {
+          final Database db = await LocalDb.instance.database;
+          final List<Map<String, Object?>> rows = await db.query(
+            'questions',
+            columns: const <String>['local_id'],
+            where: 'local_id = ? OR server_id = ?',
+            whereArgs: <Object?>[initialId, initialId],
+            limit: 1,
+          );
+          if (rows.isNotEmpty) {
+            resolvedQuestionLocalId = '${rows.first['local_id']}';
+          }
+        }
         final WriteQueueResult queued = await WriteQueue.enqueueCreateDefect(
           userId: kDemoUserId,
           examProfileId: widget.examProfileId,
@@ -512,6 +541,7 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
           knowledgeNodeId: _knowledgeNodeId,
           priority: _priority,
           questionId: widget.initialQuestionId,
+          questionLocalId: resolvedQuestionLocalId,
           actions: actions,
         );
         AppLogger.instance.info(
@@ -526,23 +556,14 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
         Navigator.of(context).pop(true);
         return;
       }
-
-      await _api.createDefectTicket(
-        userId: kDemoUserId,
-        examProfileId: widget.examProfileId,
-        qType: _submitQType,
-        errorCause: _errorCause.text.trim(),
-        errorLayer: _submitErrorLayer,
-        customReason: _submitCustomReason,
-        knowledgeNodeId: _knowledgeNodeId,
-        priority: _priority,
-        questionId: widget.initialQuestionId,
-        actions: actions,
+      // 第二轮本地化后缺陷单写路径完全本地：本地库不可用时不做云端回退，
+      // 直接抛异常走下面的 catch，给用户明确提示。
+      throw LocalValidationException(
+        'LOCAL_DB_UNAVAILABLE',
+        '本地数据库不可用，请重启 App 后重试',
       );
-      if (!mounted) return;
-      // 成功：把 true 传回列表页，由它决定刷新时机（避免 create 页自己
-      // 再发一次列表请求，两处刷新容易产生闪烁）。
-      Navigator.of(context).pop(true);
+
+
     } on LocalValidationException catch (e) {
       // 本地校验拦截（如归因写了禁用语）：留在本页，把错误映射到对应字段。
       if (!mounted) return;

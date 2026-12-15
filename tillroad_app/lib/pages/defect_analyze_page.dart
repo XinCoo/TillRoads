@@ -1,22 +1,13 @@
-// 归因页（FE-03 写操作联调 · 任务 C）。
+// 归因页（第二轮缺陷单本地化后：纯本地 DAO）。
 //
 // 两个入口共用一个页面：
-//   * status == DRAFT     → 底部「去归因」→ PATCH /defect-tickets/:id/analyze
-//   * status == REOPENED  → 底部「重新归因」→ PATCH /defect-tickets/:id/analyze
-//     **带 `status: 'REOPENED'`**，后端据此走 `reanalyze`
-//     （校验当前必须是 REOPENED，并由 DB 触发器把 verification_round +1）。
+//   * status == DRAFT     → 底部「去归因」→ WriteQueue.enqueueAnalyze
+//   * status == REOPENED  → 底部「重新归因」→ WriteQueue.enqueueAnalyze（自动 round+1）
 //
-// 乐观锁：提交必带 `version`。后端 0 行命中 → 409 + `{error:'conflict',
-// current, incoming, resolution:'client_merge'}`。任务书 C4 要求提示
-// 「该单已被修改，请刷新后重试」并提供刷新入口 —— 这里用顶部条的「刷新」动作，
-// 点它会重新拉详情并把表单回填成服务端最新值。
-
-import 'dart:async';
-
+// 乐观锁仍带 baseVersion；写队列在本地校验状态机，非法操作抛 LocalValidationException。
+// 云端归因端点已废弃，本地库不可用时不作云端回退。
 import 'package:flutter/cupertino.dart';
 
-import '../../api/api_client.dart';
-import '../../api/defect_api.dart';
 import '../../config/api_config.dart';
 import '../../logging/app_logger.dart';
 // 只取写队列相关符号：`local.dart` 也导出 `findForbiddenPhrases`，与 defect_api 冲突。
@@ -27,9 +18,16 @@ import '../../local/local.dart'
         WriteQueue,
         WriteQueueResult,
         kLocalDataRevision,
-        kLocalDbReady;
+        kLocalDbReady,
+        findForbiddenPhrases,
+        loadDefectTicketById;
+import '../../api/defect_api.dart'
+    show
+        DefectApi,
+        kErrorLayerOptions,
+        kCustomErrorLayerValue,
+        kPracticeDefaultErrorLayer;
 import '../../theme/app_theme.dart';
-// CardShell / InfoRow 等卡片壳复用 FE-03 列表页的组件，保证圆角/阴影一致
 import '../../widgets/defect_badges.dart';
 import '../../widgets/form_field.dart';
 import '../mock/defects_mock.dart';
@@ -88,8 +86,8 @@ class _DefectAnalyzePageState extends State<DefectAnalyzePage> {
     }
     // 后端还可能存着历史自定义错因（custom_reason）：回填时选中「自定义」
     // 并把文本填回输入框。
-    unawaited(_loadCustomReason());
-    unawaited(_loadCustomReasons());
+    _loadCustomReason();
+
   }
 
 
@@ -102,37 +100,19 @@ class _DefectAnalyzePageState extends State<DefectAnalyzePage> {
   }
   // ── 自定义错因（任务 C3）─────────────────────────────────────────────
 
-  /// 拉本单的历史自定义错因（后端 `custom_reason`），回填到输入框。
-  Future<void> _loadCustomReason() async {
-    if (kUseMock) return;
-    try {
-      final String? reason = await _api.fetchTicketCustomReason(widget.ticket.id);
-      if (!mounted) return;
-      if (reason == null || reason.isEmpty) return;
-      setState(() {
-        _customReason.text = reason;
-        // 选了「自定义」就把层级也切过去，否则文本无处安放。
-        // 但如果用户已经自己选过层级，就不要覆盖他的选择。
-        if (_errorLayer == null) {
-          _errorLayer = kCustomErrorLayerValue;
-        }
-      });
-    } on ApiException catch (e) {
-      debugPrint('[analyze] 历史自定义错因读取失败：${e.message}');
-    }
+  /// 回填本单的历史自定义错因（本地 ticket.customReason）。
+  void _loadCustomReason() {
+    final String reason = widget.ticket.customReason;
+    if (reason.isEmpty) return;
+    _customReason.text = reason;
+    // 选了「自定义」就把层级也切过去，否则文本无处安放。
+    // 但如果用户已经自己选过层级，就不要覆盖他的选择。
+    if (_errorLayer == null) _errorLayer = kCustomErrorLayerValue;
   }
 
-  /// 拉可复用的历史自定义错因（最近 5 条）。
-  Future<void> _loadCustomReasons() async {
-    if (kUseMock) return;
-    try {
-      final List<String> reasons = await _api.fetchCustomReasons();
-      if (!mounted) return;
-      setState(() => _customReasons = reasons.take(5).toList(growable: false));
-    } on ApiException catch (e) {
-      debugPrint('[analyze] 历史自定义错因列表读取失败：${e.message}');
-    }
-  }
+
+  /// 回填可复用的历史自定义错因最近 5 条。
+  /// 第二轮本地化后不再走云端 custom-reasons 端点。
 
   /// 提交时真正发给后端的 `error_layer`。
   ///
@@ -184,63 +164,21 @@ class _DefectAnalyzePageState extends State<DefectAnalyzePage> {
     return errors.isEmpty;
   }
 
-  void _applyBackendError(ApiException e) {
-    final Object? body = e.body;
-    final String code =
-        body is Map && body['error'] != null ? '${body['error']}' : '';
 
-    if (code == 'conflict' || e.statusCode == 409) {
-      setState(() {
-        _staleConflict = true;
-        _bannerError = '该单已被修改，请刷新后重试';
-      });
-      return;
-    }
-    if (code == 'forbidden_phrase' ||
-        code == 'FORBIDDEN_PHRASE_IN_ERROR_CAUSE') {
-      setState(() {
-        _errors['errorCause'] =
-            '请写出具体哪一步算错或记错，不要写粗心 / 没掌握 / 大意这类词';
-      });
-      return;
-    }
-    if (code == 'missing_error_layer_or_cause' ||
-        code == 'MISSING_ERROR_LAYER' ||
-        code == 'MISSING_ERROR_CAUSE') {
-      setState(() {
-        if (_errorLayer == null) _errors['errorLayer'] = '请选择错因层级';
-        if (_errorCause.text.trim().isEmpty) {
-          _errors['errorCause'] = '请填写具体错因';
-        }
-      });
-      return;
-    }
-    if (code == 'ILLEGAL_DEFECT_TRANSITION' || code == 'INVALID_BASE_VERSION') {
-      setState(() {
-        _staleConflict = true;
-        _bannerError = '当前状态不支持归因（可能已被验证/关闭），请刷新后查看';
-      });
-      return;
-    }
-    if (code == 'INVALID_CUSTOM_REASON') {
-      setState(() {
-        _errors['customReason'] = '自定义错因不合法（最多 30 字）';
-      });
-      return;
-    }
-
-    setState(() {
-      _bannerError = e.isNetworkError
-          ? '${e.message}\n请确认后端在运行，然后重试。'
-          : e.message;
-    });
-  }
-
+  /// 冲突后的「刷新」：重新从本地库读这张单的最新值回填。
   Future<void> _refreshFromServer() async {
     setState(() => _busy = true);
     try {
-      final DefectTicket fresh = await _api.fetchDefectDetail(widget.ticket.id);
+      final DefectTicket? fresh =
+          await loadDefectTicketById(kDemoUserId, widget.ticket.id);
       if (!mounted) return;
+      if (fresh == null) {
+        setState(() {
+          _busy = false;
+          _bannerError = '本地找不到这张单，请返回列表刷新后重试';
+        });
+        return;
+      }
       setState(() {
         _version = fresh.version;
         _busy = false;
@@ -254,17 +192,17 @@ class _DefectAnalyzePageState extends State<DefectAnalyzePage> {
                 fresh.errorCause == '未归因')
             ? ''
             : fresh.errorCause;
+        _customReason.text = fresh.customReason;
       });
-      // 自定义错因也回填（后端 custom_reason）。
-      unawaited(_loadCustomReason());
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _bannerError = e.message;
+        _bannerError = '刷新失败：$e';
       });
     }
   }
+
 
   Future<void> _submit() async {
     if (_busy) return;
@@ -297,17 +235,11 @@ class _DefectAnalyzePageState extends State<DefectAnalyzePage> {
         return;
       }
 
-      await _api.analyzeDefectTicket(
-        widget.ticket.id,
-        errorLayer: _submitErrorLayer,
-        customReason: _submitCustomReason,
-        errorCause: _errorCause.text.trim(),
-        version: _version,
-        reopened: _isReopened,
+      // 第二轮本地化后缺陷单写路径完全本地：本地库不可用时不做云端回退。
+      throw LocalValidationException(
+        'LOCAL_DB_UNAVAILABLE',
+        '本地数据库不可用，请重启 App 后重试',
       );
-      if (!mounted) return;
-      // true 让详情页知道「归因成功，需要重新拉详情」。
-      Navigator.of(context).pop(true);
     } on LocalValidationException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -325,10 +257,10 @@ class _DefectAnalyzePageState extends State<DefectAnalyzePage> {
             _bannerError = e.message;
         }
       });
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
-      _applyBackendError(e);
+      _bannerError = '归因失败：$e';
     }
   }
 

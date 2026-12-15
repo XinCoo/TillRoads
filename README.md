@@ -1387,7 +1387,24 @@ UPDATE users SET license_expires_at = now() + interval '1 year'
 
 **说明与边界**：`user_devices.device_id` 是客户端生成的 uuid（prefs `device_id`，卸载重装会变新设备）；`403 license_expired` 是账号级许可过期，与 token 失效区分；网络失败且许可未过期时允许离线进入（5 天内不弹验证页），提示条显示许可到期日；本地题/模考/缺陷单等业务数据仍全在 SQLite，本轮未改数据存储与 `core/`；清空脚本按任务书不自动执行，需手动跑。
 
-### App 私有目录与通知权限（m32036）
+### ### 缺陷单本地化【第二轮】（云端端点全废弃 · 4 批）
+
+> 目标：云端缺陷单端点全部废弃，缺陷单五操作（建单 → 归因 → 标记动作 → 进入验证 → 提交验证）与读路径全部改为纯本地 SQLite，App 使用中**零云端 API 调用**；题目与缺陷单通过 `question_local_id` + 四项题面快照关联，删题级联物理删缺陷单。硬约束：不改云端 `schema.sql` / `core/` / `server/`、不引新依赖、不截图 / 不跑 adb、不执行 git。
+
+| 批次 | 落地 |
+| --- | --- |
+| 1 地基 · schema v5 | `local_schema.dart` 版本 4→5：`defect_tickets` 加 `question_local_id` + `stem_snapshot` / `options_snapshot` / `answer_snapshot` / `question_type_snapshot` 五列与 `idx_dt_question_local` 索引；`local_db.dart` `from<5` 幂等 ALTER（PRAGMA 探列后再 ALTER）+ 建索引；`table_daos.dart` 加 `listByQuestionLocalId` / `writeSnapshots` / `readSnapshot` 与子表 `deleteByTicketLocalId`；新建 `lib/local/question_snapshot.dart`（`buildQuestionSnapshot` 从本地 `questions` 读题干 / 选项 / 答案 / 题型） |
+| 2 写路径本地化 | `local_state_machine.dart` `assertBeginVerification` 改回要求 `ACTION_DONE`（与 core 一致）；`write_queue.dart` 五方法改纯本地 DAO 写（`sync_state=synced`、不入队不推送、`opId` 恒 0、保留 `WriteQueueResult` 签名使四个调用方零改动）、状态机校验前置；`push_engine.dart` 历史缺陷单 op 标 skipped 不推送；四个写页去掉云端回退，`defect_detail_page`「进入验证」按钮仅 `ACTION_DONE` 显示、ANALYZED 提示「请先完成处理动作」；建单写 `question_local_id` + 四快照 |
+| 3 读路径本地化 + 删题级联 | `local_queries.dart` `loadDefectTicketById` 题目内容优先读快照、回落本地 `questions`（按 `question_local_id`）、再回落旧 `question_id`；关联题列表本地读；`defect_detail_page` `_syncQuestionsFromDetail` / 题目选择器改本地（复用 `question_dao.listForManage`）、去掉云端刷新；`defects_page` 去后台云端刷新；`question_manage_page` 单题 / 批量 / 删批次三处接 `lib/local/defect_cascade.dart`（`countLinkedTickets` 统计、`deleteQuestionsWithTickets` 连 `actions`/`verifications` 子表物理删），删前弹确认、删批次汇总提醒 |
+| 4 清理收尾 | `first_fill.dart` 停拉云端 `defect_tickets`/`actions`/`verifications`（保留 exam_profiles / subjects / knowledge_nodes / questions_official）；`local_refresh.dart` 不再拉缺陷单；`push_engine.dart` 历史缺陷单 op 标 dead 不推送；缺陷单写路径零云端 API 调用 |
+
+**验证**：`flutter analyze --no-fatal-infos --no-fatal-warnings` 0 error / 0 warning（119 infos 均为既有 Cupertino 弃用）；`flutter test` **274/274 All tests passed**（新增 `test/defect_local_v5_test.dart` v5 迁移幂等 / 快照读写，`test/defect_local_e2e_test.dart` 5 用例：离线五操作零云端、状态机前置拦截、快照兜底、删题级联 ×2）；`npm test` **467 tests / 227 pass / 0 fail / 240 skipped**（server 层未动）。本轮按任务书**未截图、未跑 adb、未执行 git 命令**。
+
+**边界**：复盘页暂不可用（依赖云端统计，第三轮改）；删题为物理删缺陷单，题面靠快照保留显示；旧云端缺陷单数据不再拉取，本地 SQLite 为唯一真源。
+
+
+
+App 私有目录与通知权限（m32036）
 
 **背景**：m32036 之前日志落在 `Directory.systemTemp/tillroad/logs`。Android 上 `systemTemp` 是应用私有**缓存**目录（`/data/user/0/<包名>/cache`），系统存储吃紧时会整个清掉——用户报障时常发现日志目录是空的。
 

@@ -18,7 +18,8 @@ export 'dao/table_daos.dart'
         MockExamsDao,
         ReviewCyclesDao,
         SubjectsDao,
-        VerificationsDao;
+        VerificationsDao,
+        QuestionSnapshotRow;
 export 'local_db.dart' show LocalDb, LocalDbInventory;
 export 'package:tillroad_app/config/local_config.dart'
     show
@@ -28,6 +29,10 @@ export 'package:tillroad_app/config/local_config.dart'
         kLocalFirstEnabled;
 export 'local_schema.dart'
     show kLocalIndexNames, kLocalSchemaStatements, kLocalSchemaVersion, kLocalTableNames;
+
+// v5 第二轮：缺陷单题面快照工具。
+export 'question_snapshot.dart'
+    show QuestionSnapshot, buildQuestionSnapshot, snapshotFromRow, writeQuestionSnapshot;
 export 'verify_window.dart'
     show
         Urgency,
@@ -56,8 +61,6 @@ export 'local_refresh.dart'
         checkLocalStatusConsistency,
         clearLocalCache,
         isRefreshingFromCloud,
-        kChildRefreshStatuses,
-        kMaxChildRefresh,
         kRefreshMaxPages,
         kRefreshPageSize,
         refreshLocalFromCloud;

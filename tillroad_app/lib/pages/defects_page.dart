@@ -104,7 +104,7 @@ class _DefectsPageState extends State<DefectsPage> {
 
     await _readLocal(firstPaint: true);
     unawaited(_readSyncStates());
-    unawaited(_refreshFromCloud());
+    // 第二轮缺陷单本地化：列表只读本地库。
   }
 
   /// 旧路径：直接请求云端（一次拉全量，筛选仍在内存做）。
@@ -147,11 +147,6 @@ class _DefectsPageState extends State<DefectsPage> {
       debugPrint('[defects] 本地读取失败：$e');
       if (firstPaint && mounted) setState(() => _all = <DefectTicket>[]);
     }
-  }
-
-  /// 后台刷新：失败只记日志，本地列表继续可用（不弹错、不变错误页）。
-  Future<void> _refreshFromCloud() async {
-    await refreshLocalFromCloud();
   }
 
   List<DefectTicket> get _visible {

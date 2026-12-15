@@ -173,6 +173,99 @@ class DefectTicketsDao extends SyncTableDao {
       <Object?>[userId],
     );
   }
+
+  /// v5 第二轮：按本地题目 id 反查关联缺陷单（删题级联 Q3 用）。
+  Future<List<Map<String, Object?>>> listByQuestionLocalId(
+    DatabaseExecutor db,
+    String questionLocalId,
+  ) {
+    return db.query(
+      table,
+      where: 'question_local_id = ?',
+      whereArgs: <Object?>[questionLocalId],
+      orderBy: 'created_at ASC, local_id ASC',
+    );
+  }
+
+  /// v5 第二轮：一次性写入本地题 id + 四列题面快照。
+  ///
+  /// 用 `update(where: local_id)` 而不是 [SyncTableDao.update]：后者按主键更新，
+  /// 但这里的列集合是固定的 5 列，直接写 SQL 更直观。返回受影响行数。
+  Future<int> writeSnapshots(
+    DatabaseExecutor db,
+    String localId, {
+    required String questionLocalId,
+    required String stemSnapshot,
+    required String optionsSnapshot,
+    required String answerSnapshot,
+    required String questionTypeSnapshot,
+  }) {
+    return db.update(
+      table,
+      <String, Object?>{
+        'question_local_id': questionLocalId,
+        'stem_snapshot': stemSnapshot,
+        'options_snapshot': optionsSnapshot,
+        'answer_snapshot': answerSnapshot,
+        'question_type_snapshot': questionTypeSnapshot,
+      },
+      where: '${Col.localId} = ?',
+      whereArgs: <Object?>[localId],
+    );
+  }
+
+  /// v5 第二轮：读取题面快照（缺列时按空处理，兼容 v4 老行）。
+  Future<QuestionSnapshotRow?> readSnapshot(
+    DatabaseExecutor db,
+    String localId,
+  ) async {
+    final List<Map<String, Object?>> rows = await db.query(
+      table,
+      columns: <String>[
+        'question_local_id',
+        'stem_snapshot',
+        'options_snapshot',
+        'answer_snapshot',
+        'question_type_snapshot',
+        'question_id',
+      ],
+      where: '${Col.localId} = ?',
+      whereArgs: <Object?>[localId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final Map<String, Object?> row = rows.first;
+    return QuestionSnapshotRow(
+      questionLocalId: row['question_local_id'] as String?,
+      stem: row['stem_snapshot'] as String?,
+      options: row['options_snapshot'] as String?,
+      answer: row['answer_snapshot'] as String?,
+      questionType: row['question_type_snapshot'] as String?,
+      legacyQuestionId: row['question_id'] as String?,
+    );
+  }
+}
+
+/// v5 第二轮：缺陷单的题面快照（四列 + 本地题 id + 旧云端 id 回落）。
+class QuestionSnapshotRow {
+  const QuestionSnapshotRow({
+    this.questionLocalId,
+    this.stem,
+    this.options,
+    this.answer,
+    this.questionType,
+    this.legacyQuestionId,
+  });
+
+  final String? questionLocalId;
+  final String? stem;
+  final String? options;
+  final String? answer;
+  final String? questionType;
+  final String? legacyQuestionId;
+
+  /// 四列快照是否至少写了题面（快照存在判定）。
+  bool get hasSnapshot => stem != null && stem!.isNotEmpty;
 }
 
 /// T5 `actions`。
@@ -193,6 +286,18 @@ class ActionsDao extends SyncTableDao {
         where: <String, Object?>{Col.defectTicketLocalId: defectTicketLocalId},
         orderBy: 'created_at ASC, local_id ASC',
       ),
+    );
+  }
+
+  /// v5 第二轮：级联删除某张缺陷单名下的全部动作（Q3）。
+  Future<int> deleteByTicketLocalId(
+    DatabaseExecutor db,
+    String defectTicketLocalId,
+  ) {
+    return db.delete(
+      table,
+      where: '${Col.defectTicketLocalId} = ?',
+      whereArgs: <Object?>[defectTicketLocalId],
     );
   }
 }
@@ -234,6 +339,18 @@ class VerificationsDao extends SyncTableDao {
       limit: 1,
     );
     return rows.isEmpty ? null : rows.first;
+  }
+
+  /// v5 第二轮：级联删除某张缺陷单名下的全部验证记录（Q3）。
+  Future<int> deleteByTicketLocalId(
+    DatabaseExecutor db,
+    String defectTicketLocalId,
+  ) {
+    return db.delete(
+      table,
+      where: '${Col.defectTicketLocalId} = ?',
+      whereArgs: <Object?>[defectTicketLocalId],
+    );
   }
 }
 

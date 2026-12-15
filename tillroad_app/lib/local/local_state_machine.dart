@@ -331,20 +331,12 @@ VerificationDecision applyVerification(
   );
 }
 
-/// 进入验证：只允许 **ANALYZED** → V1（对应用户点「进入验证」的真实入口）。
+/// 进入验证：只允许 **ACTION_DONE** → V1（与 core 一致；第二轮本地化后口径）。
 ///
-/// 这里刻意与 core 的 `beginVerification(ticket, stage='V1')` **不同口径**，原因是
-/// 后端的 `beginVerification`（`server/repositories/defect_tickets.mjs`）是「一次请求
-/// 写两步」：先 `C.assertTransition(cur.status, 'ACTION_DONE')`（要求当前是
-/// ANALYZED），在同一事务里写 ANALYZED→ACTION_DONE，再用第一跳返回的 version
-/// 写 ACTION_DONE→V1。所以端点的入参状态是 ANALYZED，不是 ACTION_DONE。
-///
-/// 实机验证踩到过：写成 `assertTransition(status,'V1')`（只认 ACTION_DONE）会让
-/// 所有正常单子在离线入队时被本地拦住，且即使入了队也会被服务端 400
-/// ILLEGAL_DEFECT_TRANSITION 判死。
-///
-/// 因此本地只检查「当前是 ANALYZED」+「动作全完成」，**不预测 version**：
-/// 云端两跳 version +2，推送前重新 GET 拿最新 version（任务书 C3）。
+/// 历史口径（第一轮）刻意与 core 不同：后端 `beginVerification` 端点一次请求写两步
+/// （ANALYZED→ACTION_DONE→V1），因此入参是 ANALYZED。第二轮缺陷单完全本地化后，
+/// 写路径改为纯本地 DAO：标记动作完成 → ACTION_DONE，进入验证 → V1 两步分离，
+/// 本地直接按 core 口径校验；云端端点不再被调用（server 层保留不动）。
 void assertBeginVerification(String status, {String stage = 'V1'}) {
   if (stage != 'V1') {
     throw LocalValidationException(
@@ -353,8 +345,7 @@ void assertBeginVerification(String status, {String stage = 'V1'}) {
       details: <String, Object?>{'stage': stage},
     );
   }
-  // 云端端点要求当前是 ANALYZED（它自己两跳）；本地不许用 ACTION_DONE。
-  assertTransition(status, 'ACTION_DONE');
+  assertTransition(status, 'V1');
 }
 
 /// 重开后的再归因：只允许 REOPENED → ANALYZED，且 verification_round +1。

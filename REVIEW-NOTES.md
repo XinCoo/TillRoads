@@ -4312,3 +4312,24 @@ schema、导入管线的其他部分（subject / node / needs_review 内容标�
 - 遗留/边界：`device_id` 卸载重装会重新生成，旧登记需在设备管理页手动删除；同一账号 3 台已满时新设备只能在验证页的 409 设备列表里删一台（或另一台设备进设置→设备管理删除）；`POST /auth/verify` 的 `device_name` 仅展示用、不参与唯一性；许可为账号级（不是设备级），到期由管理员在库里改 `license_expires_at`；后台静默续验 409 时不弹窗（等下次启动或主动验证处理）；未做定时器在 App 长时间前台运行时每 5 天自动弹验证（5 天判断只在启动/进入门禁时做）。
 
 > 文档 v2.1 结束（m53225 归档）
+
+## §66 缺陷单本地化【第二轮】（云端端点全废弃 · 4 批）
+
+**任务书**：用户第二轮 4 批任务书（权威原文 `C:\Users\guosu\.dsh\profiles\desktop\.tmp-b120.txt:2134–2253`）。目标：云端缺陷单端点全部废弃，缺陷单五操作与读路径全部改纯本地 SQLite，App 使用中零云端 API 调用。硬约束：不改云端 `schema.sql` / `core/` / `server/`、不引新依赖、不截图 / 不跑 adb、不执行 git 命令。
+
+**批次 1 地基 · schema v5**：`local_schema.dart` 版本 4→5；`defect_tickets` 加 `question_local_id` + 四项题面快照列（`stem_snapshot` / `options_snapshot` / `answer_snapshot` / `question_type_snapshot`）与 `idx_dt_question_local`；`local_db.dart` `from<5` 幂等 ALTER（先 PRAGMA table_info 探列）+ 建索引；`table_daos.dart` 加 `listByQuestionLocalId` / `writeSnapshots` / `readSnapshot` 与子表 `deleteByTicketLocalId`；新建 `lib/local/question_snapshot.dart`。
+
+**批次 2 写路径本地化**：`local_state_machine.dart` `assertBeginVerification` 改回要求 `ACTION_DONE`（与 core 一致，影响详情页按钮口径：ANALYZED 时提示「请先完成处理动作」、仅 ACTION_DONE 显示「进入验证」）；`write_queue.dart` 五方法（createDefect/analyze/markAction/beginVerification/submitVerification）改纯本地 DAO 写、`sync_state=synced`、不入队不推送、`opId` 恒 0、`WriteQueueResult` 签名不变使四个调用方零改动；`push_engine.dart` 历史缺陷单 op 标 dead 不推送；四写页去掉云端回退。
+
+**批次 3 读路径本地化 + 删题级联**：`local_queries.dart` `loadDefectTicketById` 题目内容快照优先 → 本地 `questions`（按 `question_local_id`） → 旧 `question_id` 三级回落；关联题列表本地读；`defect_detail_page` 题目选择器改本地 `question_dao.listForManage`、去云端刷新；`defects_page` 去后台云端刷新；`question_manage_page` 单题 / 批量 / 删批次三处接 `lib/local/defect_cascade.dart`（`countLinkedTickets` 统计 + `deleteQuestionsWithTickets` 连 `actions`/`verifications` 物理删），删前弹确认。
+
+**批次 4 清理收尾**：`first_fill.dart` / `local_refresh.dart` 停拉云端缺陷单（保留 exam_profiles / subjects / knowledge_nodes / questions_official）；`push_engine.dart` 历史缺陷单 op 标 dead；**补写路径日志**：`write_queue.dart` 五方法加 `AppLogger.instance.info('LOCAL', …)`，与读路径 `defects_page.dart:137` / `defect_detail_page.dart:148` 的 `[LOCAL]` 日志贯通，缺陷单全链路日志均有 `[LOCAL]` 前缀、零云端调用。
+
+**验证**：`flutter analyze --no-fatal-infos --no-fatal-warnings` 过滤 `^\s*(error|warning)\s` 后 **0 条**（119 info 为既有 Cupertino 弃用 + 1 条 `test/local_first_e2e_test.dart:139` unnecessary braces）；`flutter test` **274/274 All tests passed**（新增 `test/defect_local_v5_test.dart` v5 迁移幂等 / 快照读写、`test/defect_local_e2e_test.dart` 5 用例：离线五操作零云端、状态机前置拦截、快照兜底、删题级联 ×2）；`npm test` **467 tests / 227 pass / 0 fail / 240 skipped**（server 层未动，本机无 PG 集成全 skip）。
+
+**关键决策与教训**：`beginVerification` 口径从「ANALYZED 可进入」改回「ACTION_DONE 方可进入」与 core 状态机一致，按钮提示同步改；删题为物理删缺陷单（非软删），题面靠四快照列保留显示，故快照写入必须与建单同事务；本地 SQLite 是缺陷单唯一真源，旧云端数据不再拉取，不会被首填覆盖；PowerShell 写 Dart 源码时双引号内 `$var` 须用反引号 `` `$var `` 转义，否则被插值为空；UTF-8 无 BOM 的 .ps1 含中文会被 PowerShell 5.1 按 GBK 解码成 ParserError，脚本本体须纯 ASCII、中文内容走 UTF-8 片段文件读取。
+
+**边界**：复盘页暂不可用（依赖云端统计，第三轮改）；旧云端缺陷单数据不再拉取；题库页建题/编辑仍云端（第二轮范围未列）。
+
+> 文档 v2.2 结束（缺陷单本地化第二轮归档）
+

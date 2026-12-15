@@ -1,5 +1,7 @@
 // 题库管理页（m26090 练习模式 R3）。
 //
+// 第二轮批次3 Q3：删本地题时级联删除关联缺陷单（含子表），见 defect_cascade.dart。
+//
 // ── 这一页解决什么问题 ──────────────────────────────────────────────────
 // R2 加了掌握度标记后，用户反馈：「题库里已掌握的题我不想再看到」。
 // R3 的做法是给题库加一个「移除」动作：
@@ -21,6 +23,7 @@
 // 不能显示「已删除 5 道」而实际只删了 3 道。
 
 import 'package:flutter/cupertino.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
 import '../api/api_client.dart' show ApiException;
 import '../api/defect_api.dart' show DefectApi;
@@ -43,7 +46,8 @@ import '../logging/app_logger.dart';
 import '../local/local_db.dart' show LocalDb;
 import '../local/dao/question_dao.dart'
     show LocalQuestion, LocalQuestionOption, QuestionDao;
-
+import '../local/defect_cascade.dart'
+    show countLinkedTickets, deleteQuestionsWithTickets;
 /// 五个筛选档。
 ///
 /// [hidden] 与其它四个档有一点本质不同：它**没有网络请求**，
@@ -612,10 +616,31 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     final String filename = batch?.filename ?? batchId;
     final String name = filename;
 
+    // ★ 第二轮批次3 Q3：删批次前汇总「N 道题中 M 道关联缺陷单」。
+    int batchQuestionCount = batch?.questionCount ?? 0;
+    int batchLinkedTickets = 0;
+    int batchLinkedQuestions = 0;
+    if (kLocalDbReady) {
+      final db = await LocalDb.instance.database;
+      final List<LocalQuestion> batchQuestions = await const QuestionDao()
+          .listForManage(db, kDemoUserId, importFilename: filename);
+      batchQuestionCount = batchQuestions.length;
+      final Map<String, int> linked = await countLinkedTickets(
+        db,
+        batchQuestions.map((LocalQuestion q) => q.localId),
+      );
+      batchLinkedQuestions = linked.length;
+      batchLinkedTickets = linked.values.fold(0, (int a, int b) => a + b);
+    }
+    final String linkedNote = batchLinkedTickets > 0
+        ? '\n该批次 $batchQuestionCount 道题中有 $batchLinkedQuestions 道关联'
+            ' $batchLinkedTickets 个缺陷单，将一并删除。'
+        : '';
+
     final bool ok = await _confirm(
       '删除整批',
-      '将删除「$name」导入的所有题（共 ${batch?.questionCount ?? 0} 道）。\n'
-          '删除后可到「已删除」列表逐题恢复。',
+      '将删除「$name」导入的所有题（共 $batchQuestionCount 道）。\n'
+          '删除后可到「已删除」列表逐题恢复。$linkedNote',
       confirmText: '删除整批',
       destructive: true,
     );
@@ -628,9 +653,27 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
         return;
       }
       final db = await LocalDb.instance.database;
-      final int deleted = await const QuestionDao()
-          .archiveBatchByFilename(db, kDemoUserId, filename);
-      AppLogger.instance.info('LOCAL', '删除批次「$filename」软删 $deleted 道');
+      // ★ 第二轮批次3 Q3：事务内按 import_filename 取题并级联删关联缺陷单。
+      final List<LocalQuestion> batchQuestions = await const QuestionDao()
+          .listForManage(db, kDemoUserId, importFilename: filename);
+      final List<String> batchIds =
+          batchQuestions.map((LocalQuestion q) => q.localId).toList();
+      final int cascadeTicketCount =
+          await db.transaction<int>((DatabaseExecutor txn) async {
+        final int cascade = await deleteQuestionsWithTickets(
+          txn,
+          batchIds,
+          archiveQuestion: (String id) async {
+            await const QuestionDao().archive(txn, id);
+          },
+        );
+        return cascade;
+      });
+      final int deleted = batchIds.length;
+      AppLogger.instance.info(
+        'LOCAL',
+        '删除批次「$filename」软删 $deleted 道，级联删 $cascadeTicketCount 个缺陷单',
+      );
       if (!mounted) return;
       // 该批次已无未删除的题，重新聚合后批次下拉自然少一条。
       await _loadBatches();
@@ -640,7 +683,7 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
       if (!mounted) return;
       _showMessage(
         deleted > 0 ? '已删除整批' : '该批次没有可删的题',
-        '共删除 $deleted 道题。',
+        '共删除 $deleted 道题。${cascadeTicketCount > 0 ? '\n同步删除了 $cascadeTicketCount 个关联缺陷单。' : ''}',
       );
     } catch (e) {
       if (!mounted) return;
@@ -937,46 +980,63 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
   Future<void> _batchRemove() async {
     if (_selected.isEmpty || _busy) return;
     final int count = _selected.length;
-    final bool ok = await _confirm(
-      '移除这 $count 道题？',
-      '移除后题库里就看不到它们了，模考组卷也不会再抽到。\n'
-          '可以在「已删除」里恢复回来。',
-      confirmText: '移除',
-    );
-    if (!ok || !mounted) return;
-    setState(() => _busy = true);
-    try {
-      // ★ 按 id 空间分流：本地私有题走 QuestionDao 软删，云端题走 _api。
-      final db = kLocalDbReady
-          ? await LocalDb.instance.database
-          : null;
-      final List<String> localIds = <String>[];
-      final List<String> cloudIds = <String>[];
+    // ★ 第二轮批次3 Q3：删前先统计本地题关联的缺陷单，给汇总提醒。
+    final db = kLocalDbReady
+        ? await LocalDb.instance.database
+        : null;
+    final List<String> localIds = <String>[];
+    final List<String> cloudIds = <String>[];
+    int linkedTickets = 0;
+    if (db != null) {
       for (final String id in _selected) {
-        LocalQuestion? lq;
-        if (db != null) {
-          lq = await const QuestionDao().getByIdentity(db, id);
-        }
+        final LocalQuestion? lq =
+            await const QuestionDao().getByIdentity(db, id);
         if (lq != null && lq.serverId == null) {
           localIds.add(lq.localId);
         } else {
           cloudIds.add(id);
         }
       }
+      final Map<String, int> linked =
+          await countLinkedTickets(db, localIds);
+      linkedTickets = linked.values.fold(0, (int a, int b) => a + b);
+    } else {
+      cloudIds.addAll(_selected);
+    }
+    final String linkedNote = linkedTickets > 0
+        ? '\n其中 ${localIds.length} 道本地题关联 $linkedTickets 个缺陷单，将一并删除。'
+        : '';
+    final bool ok = await _confirm(
+      '移除这 $count 道题？',
+      '移除后题库里就看不到它们了，模考组卷也不会再抽到。\n'
+          '可以在「已删除」里恢复回来。$linkedNote',
+      confirmText: '移除',
+    );
+    if (!ok || !mounted) return;
+    setState(() => _busy = true);
+    try {
       int localDeleted = 0;
       int localFailed = 0;
-      if (db != null) {
-        for (final String lid in localIds) {
-          final int rows = await const QuestionDao().archive(db, lid);
-          if (rows > 0) {
-            localDeleted++;
-          } else {
-            localFailed++;
-          }
-        }
+      int cascadeTicketCount = 0;
+      if (db != null && localIds.isNotEmpty) {
+        // ★ 第二轮批次3 Q3：事务内级联删除关联缺陷单 + 软删题。
+        cascadeTicketCount = await db.transaction<int>((DatabaseExecutor txn) async {
+          return deleteQuestionsWithTickets(
+            txn,
+            localIds,
+            archiveQuestion: (String id) async {
+              final int rows = await const QuestionDao().archive(txn, id);
+              if (rows > 0) {
+                localDeleted++;
+              } else {
+                localFailed++;
+              }
+            },
+          );
+        });
         AppLogger.instance.info(
           'LOCAL',
-          '批量删除本地题 $localDeleted 成功 / $localFailed 失败',
+          '批量删除本地题 $localDeleted 成功 / $localFailed 失败，级联删 $cascadeTicketCount 个缺陷单',
         );
       }
       int cloudDeleted = 0;
@@ -995,7 +1055,8 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
           : '';
       await _showMessage(
         '已移除 $totalDeleted 道题',
-        '移除的是软删，可以随时恢复。$failedNote',
+        '移除的是软删，可以随时恢复。$failedNote'
+            '${cascadeTicketCount > 0 ? '\n同步删除了 $cascadeTicketCount 个关联缺陷单。' : ''}',
       );
       await _load();
     } on ApiException catch (e) {
@@ -1182,31 +1243,51 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
   /// 所以先拉一次详情拿 version —— 顺带避免「拿旧 version 去删」被判 409。
   Future<void> _removeOne(BankQuestion question) async {
     if (_busy) return;
+    // ★ 第二轮批次3 Q3：本地私有题需先看是否关联缺陷单。
+    final LocalQuestion? preQ = await _localQuestion(question);
+    int linkedCount = 0;
+    if (preQ != null && preQ.serverId == null && kLocalDbReady) {
+      final db = await LocalDb.instance.database;
+      linkedCount = (await countLinkedTickets(db, <String>[preQ.localId]))[
+          preQ.localId] ?? 0;
+    }
+    final String message = linkedCount > 0
+        ? '移除后题库里就看不到它了，模考组卷也不会再抽到。\n'
+            '该题关联 $linkedCount 个缺陷单，删除后将同步删除这些缺陷单。'
+        : '移除后题库里就看不到它了，模考组卷也不会再抽到。\n'
+            '可以在「已删除」里恢复回来。';
     final bool ok = await _confirm(
       '移除这道题？',
-      '移除后题库里就看不到它了，模考组卷也不会再抽到。\n'
-          '可以在「已删除」里恢复回来。',
+      message,
       confirmText: '移除',
     );
     if (!ok || !mounted) return;
     setState(() => _busy = true);
     try {
       // ★ 本地私有题（serverId 为空）走本地软删，云端题保留原 DELETE。
-      final LocalQuestion? localQ = await _localQuestion(question);
+      final LocalQuestion? localQ = preQ;
       if (localQ != null && localQ.serverId == null) {
         final db = await LocalDb.instance.database;
-        final int rows =
-            await const QuestionDao().archive(db, localQ.localId);
+        final int ticketsDeleted = await db.transaction<int>((DatabaseExecutor txn) async {
+          return deleteQuestionsWithTickets(
+            txn,
+            <String>[localQ.localId],
+            archiveQuestion: (String id) async {
+              await const QuestionDao().archive(txn, id);
+            },
+          );
+        });
         AppLogger.instance.info(
           'LOCAL',
-          '删除本地题 ${localQ.localId} 影响 $rows 行',
+          '删除本地题 ${localQ.localId} 级联删除 $ticketsDeleted 个缺陷单',
         );
         if (!mounted) return;
-        if (rows > 0) {
-          await _showMessage('已移除 1 道', '这道题已从本地题库移除，可以随时恢复。');
-        } else {
-          await _showMessage('移除失败', '本地题库里没找到这道题（可能已被移除）。');
-        }
+        await _showMessage(
+          '已移除 1 道',
+          ticketsDeleted > 0
+              ? '这道题已从本地题库移除，关联的 $ticketsDeleted 个缺陷单也一并删除了。'
+              : '这道题已从本地题库移除，可以随时恢复。',
+        );
         await _load();
         return;
       }

@@ -583,17 +583,12 @@ Future<bool> ensureInitialData({ApiClient? client}) async {
     final int nNodes = await LocalCache.writeKnowledgeNodes(nodes);
 
     // ④ 缺陷单（核心）
-    final List<Map<String, Object?>> tickets = await _pullAll(
-      apiClient,
-      '/users/${_enc(kDemoUserId)}/defect-tickets',
-    );
-    final int nTickets = await LocalCache.writeDefectTickets(tickets);
-
-    // ⑤⑥ 动作与验证：只有「详情」端点会返回，逐单补拉。
-    final ({int actions, int verifications}) children =
-        await _fillTicketChildren(apiClient, tickets);
-    final int nActions = children.actions;
-    final int nVerifications = children.verifications;
+    // ④ 缺陷单 / 动作 / 验证：第二轮缺陷单本地化后已停止拉取。
+    // 云端缺陷单端点不再使用，这些实体完全由本地 SQLite 承载；
+    // 保留计数变量为 0 仅为元信息与日志格式兼容。
+    const int nTickets = 0;
+    const int nActions = 0;
+    const int nVerifications = 0;
 
     // ⑦ 模考（按 profile）
     final List<Map<String, Object?>> mocks = <Map<String, Object?>>[];
@@ -644,8 +639,8 @@ Future<bool> ensureInitialData({ApiClient? client}) async {
     kLocalDataRevision.value++;
     AppLogger.instance.info(
       'FILL',
-      '首次填充完成：档案 $nProfiles / 科目 $nSubjects / 考点 $nNodes / 缺陷单 $nTickets / '
-          '动作 $nActions / 验证 $nVerifications / 模考 $nMocks / 复盘 $nCycles / 题目 $nQuestions，'
+      '首次填充完成：档案 $nProfiles / 科目 $nSubjects / 考点 $nNodes / 模考 $nMocks / '
+          '复盘 $nCycles / 题目 $nQuestions（缺陷单已本地化，不再从云端拉取），'
           '耗时 ${watch.elapsedMilliseconds}ms',
     );
     return true;
@@ -696,6 +691,7 @@ String _countKey(String resource) => MetaKey.sync(resource, 'row_count');
 /// 与 `sync.actions.row_count` 对账。注意：一张单没有动作时也会把该单名下旧行
 /// 删干净（[LocalCache.writeActions] 按父键范围重写），所以「没有」与「还没拉」
 /// 在本地是能区分开的两件事。
+// ignore: unused_element —— 第二轮缺陷单本地化后不再从云端补拉子表，保留以兼容历史调用。
 Future<({int actions, int verifications})> _fillTicketChildren(
   ApiClient client,
   List<Map<String, Object?>> tickets,

@@ -188,7 +188,8 @@ void main() {
 
       // 清单本身也必须是 v4 的：`kLocalTableNames` / `kLocalIndexNames` 漏写
       // 会让「声明与实建」悄悄漂移（inspect 的 missing* 也就查不出来）。
-      expect(kLocalSchemaVersion, 4);
+      // v5 第二轮：缺陷单题面快照五列新增，schema 版本随之升到 5。
+      expect(kLocalSchemaVersion, 5);
       expect(kLocalTableNames, contains('mock_exam_local'));
       expect(kLocalIndexNames, contains('idx_local_meq_q'));
     });

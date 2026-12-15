@@ -119,6 +119,36 @@ class LocalDb {
             }
           }
 
+          // v4 → v5：第二轮缺陷单本地化。defect_tickets 新增 5 列
+          // （question_local_id + 4 个题面快照列）与 1 个反查索引。
+          // 同样用 PRAGMA 探查列是否已经存在——ALTER TABLE ADD COLUMN 不幂等，
+          // 老用户升级/测试重复跑迁移时不能报 duplicate column name。
+          if (from < 5) {
+            final List<Map<String, Object?>> cols = await db.rawQuery(
+              "PRAGMA table_info(defect_tickets)",
+            );
+            final Set<String> existing =
+                cols.map((Map<String, Object?> c) => c['name']! as String).toSet();
+            const List<String> newColumns = <String>[
+              'question_local_id',
+              'stem_snapshot',
+              'options_snapshot',
+              'answer_snapshot',
+              'question_type_snapshot',
+            ];
+            for (final String column in newColumns) {
+              if (!existing.contains(column)) {
+                await db.execute(
+                  'ALTER TABLE defect_tickets ADD COLUMN $column TEXT',
+                );
+              }
+            }
+            await db.execute(
+              'CREATE INDEX IF NOT EXISTS idx_dt_question_local '
+              'ON defect_tickets(question_local_id)',
+            );
+          }
+
           assert(from < to, 'onUpgrade 只在版本上升时触发');
         },
       ),

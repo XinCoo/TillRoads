@@ -1,23 +1,13 @@
-// 提交验证页（FE-03 写操作联调 · 任务 E2）。
+// 提交验证页（第二轮缺陷单本地化后：纯本地 DAO）。
 //
-// 对应后端 `POST /defect-tickets/:id/verifications`
-// （handler 见 server/routes/defect_tickets.mjs:181，仓储在
-//  server/repositories/defect_tickets.mjs 的 submitVerification）。
-//
-// 三个硬约束来自后端：
-//   1. `stage` 必须是**当前阶段**（V1/V2/V3），否则 400 INVALID_VERIFICATION_STAGE
+// 对应写队列 `WriteQueue.enqueueSubmitVerification`：
+//   1. `stage` 必须是当前阶段（V1/V2/V3），否则 400 INVALID_VERIFICATION_STAGE
 //      —— 页面直接读 ticket.status 作为 stage，不给用户选。
-//   2. `verify_type` 受阶段白名单约束（core/index.mjs 的 STAGE_WINDOWS）：
-//      V1 = redo_hidden / similar_variant / teach_back
-//      V2 = new_question
-//      V3 = timed_mock
-//      → 用 verifyTypesForStage() 过滤，避免让用户选到必然 400 的值。
-//   3. `version` 必填（乐观锁）。
-
+//   2. `verify_type` 受阶段白名单约束（verifyTypesForStage）。
+//   3. 乐观锁 baseVersion 必填。
+// 云端提交端点已废弃，本地库不可用时不作云端回退。
 import 'package:flutter/cupertino.dart';
-
-import '../../api/api_client.dart';
-import '../../api/defect_api.dart';
+import '../../config/api_config.dart';
 import '../../logging/app_logger.dart';
 import '../../local/local.dart'
     show
@@ -26,7 +16,13 @@ import '../../local/local.dart'
         WriteQueue,
         WriteQueueResult,
         kLocalDataRevision,
-        kLocalDbReady;
+        kLocalDbReady,
+        loadDefectTicketById;
+import '../../api/defect_api.dart'
+    show
+        DefectApi,
+        kVerifyTypeLabels,
+        verifyTypesForStage;
 import '../../theme/app_theme.dart';
 import '../../widgets/defect_badges.dart';
 import '../../widgets/form_field.dart';
@@ -127,69 +123,35 @@ class _DefectVerifyPageState extends State<DefectVerifyPage> {
     return errors.isEmpty;
   }
 
-  void _applyBackendError(ApiException e) {
-    final Object? body = e.body;
-    final String code =
-        body is Map && body['error'] != null ? '${body['error']}' : '';
-
-    if (code == 'conflict' || e.statusCode == 409) {
-      setState(() {
-        _staleConflict = true;
-        _bannerError = '该单已被修改，请刷新后重试';
-      });
-      return;
-    }
-    if (code == 'ai_cannot_close') {
-      setState(() => _bannerError = 'AI 不能替用户关单：验证通过必须由你本人标记。');
-      return;
-    }
-    if (code == 'INVALID_VERIFICATION_STAGE') {
-      setState(() {
-        _staleConflict = true;
-        _bannerError = '当前阶段已变化（可能已在其他设备提交过），请刷新后重试';
-      });
-      return;
-    }
-    if (code == 'ILLEGAL_DEFECT_TRANSITION' ||
-        code == 'INVALID_BASE_VERSION') {
-      setState(() {
-        _staleConflict = true;
-        _bannerError = '当前状态不支持提交验证，请刷新后查看';
-      });
-      return;
-    }
-
-    setState(() {
-      _bannerError = e.isNetworkError
-          ? '${e.message}\n请确认后端在运行，然后重试。'
-          : e.message;
-    });
-  }
-
+  /// 冲突后的「刷新」：第二轮本地化后从本地库重读这张单的最新值回填。
   Future<void> _refreshFromServer() async {
     setState(() => _busy = true);
     try {
-      final DefectTicket fresh = await _api.fetchDefectDetail(widget.ticket.id);
+      final DefectTicket? fresh =
+          await loadDefectTicketById(kDemoUserId, widget.ticket.id);
       if (!mounted) return;
+      if (fresh == null) {
+        setState(() {
+          _busy = false;
+          _bannerError = '本地找不到这张单，请返回列表刷新后重试';
+        });
+        return;
+      }
       setState(() {
         _version = fresh.version;
         _busy = false;
         _staleConflict = false;
         _bannerError = null;
-        _errors.clear();
-        // 阶段可能已经变了（比如另一端已经提交过 V1），重新按新阶段给默认值
-        final List<String> allowed = verifyTypesForStage(_stage);
-        _verifyType =
-            allowed.contains(_verifyType) ? _verifyType : (allowed.isEmpty ? null : allowed.first);
       });
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _bannerError = e.message;
+        _bannerError = '刷新失败：$e';
       });
     }
   }
+
 
   Future<void> _submit() async {
     if (_busy) return;
@@ -225,18 +187,12 @@ class _DefectVerifyPageState extends State<DefectVerifyPage> {
         Navigator.of(context).pop(true);
         return;
       }
-
-      await _api.submitVerification(
-        widget.ticket.id,
-        stage: _stage,
-        result: _result,
-        verifyType: _verifyType!,
-        version: _version,
-        questionId: _questionId.text,
-        evidence: _evidence.text,
+      // 第二轮本地化后缺陷单写路径完全本地：本地库不可用时不做云端回退。
+      throw LocalValidationException(
+        'LOCAL_DB_UNAVAILABLE',
+        '本地数据库不可用，请重启 App 后重试',
       );
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
+
     } on LocalValidationException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -254,11 +210,14 @@ class _DefectVerifyPageState extends State<DefectVerifyPage> {
             _bannerError = e.message;
         }
       });
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
-      setState(() => _busy = false);
-      _applyBackendError(e);
+      setState(() {
+        _busy = false;
+        _bannerError = '提交失败：$e';
+      });
     }
+
   }
 
   @override

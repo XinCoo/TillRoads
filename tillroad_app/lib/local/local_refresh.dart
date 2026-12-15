@@ -33,26 +33,8 @@ const int kRefreshPageSize = 200;
 /// 单资源最多翻多少页（200×20 = 4000 行，防服务端异常时死循环）。
 const int kRefreshMaxPages = 20;
 
-/// 只为这些状态补拉子行（`verifications`）：V2/V3 的 urgency 依赖「上一阶段 pass 的 created_at」，
-/// 没有 verifications 就复算不出正确的进入时间。V1 用 updated_at，不需要。
-const List<String> kChildRefreshStatuses = <String>['V2', 'V3'];
 
-/// 这些状态的缺陷单**也需要**子行里的 `actions`：用户要离线勾选处理动作、
-/// 离线进入验证，前提是本地能拿到动作清单（否则本地状态机的「至少一条动作且全部
-/// 完成」门禁永远过不去）。
-///
-/// 之前只补 V2/V3，导致 ANALYZED / ACTION_DONE 的单在离线时找不到动作——R4a 真机
-/// 复现：本地 actions=0 而云端有 2 条。
-const List<String> kChildActionStatuses = <String>['DRAFT', 'ANALYZED', 'ACTION_DONE'];
 
-/// 一次最多补拉多少张「缺动作」的单（每个 = 1 次请求）。
-///
-/// 只补**本地还没有动作行**的单：云端本来就 0 条动作的单会每次被重拉一次，
-/// 但数量极少（一个用户的 DRAFT/ANALYZED 单通常个位数），换取「任何被打开过的
-/// 单都能离线写」的确定性。
-const int kMaxActionRefresh = 20;
-/// 一次刷新最多补拉多少张单的详情（每个 = 1 次请求）。
-const int kMaxChildRefresh = 40;
 
 Future<int>? _inFlight;
 
@@ -105,13 +87,9 @@ Future<int> _refresh() async {
     }
     written += await LocalCache.writeKnowledgeNodes(nodes);
 
-    // ④ 缺陷单主表
-    final List<Map<String, Object?>> tickets =
-        await _pullAll(client, '/users/$kDemoUserId/defect-tickets');
-    written += await LocalCache.writeDefectTickets(tickets);
-
-    // ⑤ 只补 V2/V3 的子行（见 kChildRefreshStatuses 的注释）
-    written += await _refreshChildren(client);
+    // ④ 缺陷单主表 + 子行：第二轮缺陷单本地化后已停止拉取。
+    // 云端缺陷单端点不再使用，这些实体完全由本地 SQLite 承载；
+    // 后台刷新不能覆盖本地数据（否则离线新建的缺陷单会被云端旧数据冲掉）。
 
     // ⑥ 模考（列表页用得上；报告数据在 mock_exams.report 里）
     final List<Map<String, Object?>> mocks = <Map<String, Object?>>[];
@@ -131,7 +109,7 @@ Future<int> _refresh() async {
     final Database db = await LocalDb.instance.database;
     await LocalDaos.meta.setAll(db, <String, String>{
       MetaKey.lastSyncAt: nowIso(),
-      MetaKey.sync('defect_tickets', 'row_count'): '${tickets.length}',
+      MetaKey.sync('defect_tickets', 'row_count'): '0',
       MetaKey.sync('exam_profiles', 'row_count'): '${profiles.length}',
       MetaKey.sync('review_cycles', 'row_count'): '${cycles.length}',
     });
@@ -141,8 +119,9 @@ Future<int> _refresh() async {
     AppLogger.instance.info(
       'SYNC',
       '后台刷新完成：写入 $written 行（档案 ${profiles.length} / 科目 ${subjects.length} / '
-          '考点 ${nodes.length} / 缺陷单 ${tickets.length} / 模考 ${mocks.length} / 复盘 ${cycles.length}），'
+          '考点 ${nodes.length} / 模考 ${mocks.length} / 复盘 ${cycles.length}；缺陷单已本地化，不再从云端拉取），'
           '耗时 ${watch.elapsedMilliseconds}ms',
+
     );
     return written;
   } catch (e, stack) {
@@ -154,80 +133,9 @@ Future<int> _refresh() async {
   }
 }
 
-/// 为 V2/V3 的缺陷单补拉 `actions` / `verifications`。
-///
-/// 为什么不顺带补 V1：V1 的进入时间用 `updated_at`（主表已有），不依赖子表；
-/// 每多补一张就是一次往返，冷启动时这 40 次请求代价太高。
-Future<int> _refreshChildren(ApiClient client) async {
-  int written = await _refreshVerifications(client);
-  written += await _refreshActions(client);
-  return written;
-}
+/// （第二轮缺陷单本地化后，子行补拉已停止：缺陷单完全由本地 SQLite 承载，
+/// 后台刷新不再从云端拉取 actions/verifications，避免覆盖本地数据。）
 
-/// 补 V2/V3 的 `verifications`（urgency 复算要用上一阶段 pass 的 created_at）。
-Future<int> _refreshVerifications(ApiClient client) async {
-  final Database db = await LocalDb.instance.database;
-  final String placeholders = List<String>.filled(kChildRefreshStatuses.length, '?').join(', ');
-  final List<Map<String, Object?>> rows = await db.rawQuery(
-    'SELECT ${Col.localId} AS local_id, ${Col.serverId} AS server_id '
-    'FROM defect_tickets WHERE ${Col.status} IN ($placeholders) '
-    'ORDER BY ${Col.updatedAt} DESC LIMIT $kMaxChildRefresh',
-    kChildRefreshStatuses,
-  );
-
-  int written = 0;
-  for (final Map<String, Object?> row in rows) {
-    final String? serverId = text(row['server_id']);
-    final String? localId = text(row['local_id']);
-    if (serverId == null || localId == null) continue;
-    try {
-      final Object? raw = await client.get('/defect-tickets/$serverId');
-      if (raw is! Map) continue;
-      final Object? actions = raw['actions'];
-      final Object? verifications = raw['verifications'];
-      if (actions is List) written += await LocalCache.writeActions(localId, actions);
-      if (verifications is List) written += await LocalCache.writeVerifications(localId, verifications);
-    } catch (e) {
-      // 单张失败不影响其它单：下次刷新会再试。
-      AppLogger.instance.warn('SYNC', '补拉缺陷单 $serverId 详情失败：$e');
-    }
-  }
-  return written;
-}
-
-/// 补「本地缺动作行」的缺陷单的 `actions`。
-///
-/// 判据是 `NOT EXISTS (SELECT 1 FROM actions WHERE ...)`：本地已有动作行的单不需要
-/// 再拉（说明上次已经同步过），只有缺动作的单才补一次。
-Future<int> _refreshActions(ApiClient client) async {
-  final Database db = await LocalDb.instance.database;
-  final String placeholders = List<String>.filled(kChildActionStatuses.length, '?').join(', ');
-  final List<Map<String, Object?>> rows = await db.rawQuery(
-    'SELECT dt.${Col.localId} AS local_id, dt.${Col.serverId} AS server_id '
-    'FROM defect_tickets dt '
-    'WHERE dt.${Col.status} IN ($placeholders) '
-    'AND dt.${Col.serverId} IS NOT NULL '
-    'AND NOT EXISTS (SELECT 1 FROM actions a WHERE a.${Col.defectTicketLocalId} = dt.${Col.localId}) '
-    'ORDER BY dt.${Col.updatedAt} DESC LIMIT $kMaxActionRefresh',
-    kChildActionStatuses,
-  );
-
-  int written = 0;
-  for (final Map<String, Object?> row in rows) {
-    final String? serverId = text(row['server_id']);
-    final String? localId = text(row['local_id']);
-    if (serverId == null || localId == null) continue;
-    try {
-      final Object? raw = await client.get('/defect-tickets/$serverId');
-      if (raw is! Map) continue;
-      final Object? actions = raw['actions'];
-      if (actions is List) written += await LocalCache.writeActions(localId, actions);
-    } catch (e) {
-      AppLogger.instance.warn('SYNC', '补拉缺陷单 $serverId 的动作失败：$e');
-    }
-  }
-  return written;
-}
 
 /// 分页拉全量。终止条件**只能是** `items.length < limit`
 /// （`defect-tickets` 响应没有 total；`review-cycles`/`mock-exams` 的 total
@@ -264,60 +172,11 @@ Future<List<Map<String, Object?>>> _pullAll(
 /// 本地行被推送引擎改了一半、或某次刷新中途断网留下半新半旧的数据。
 /// 这个校验能在启动时把差异说出来，并顺手拉一次全量对账。
 Future<void> checkLocalStatusConsistency() async {
-  if (!kLocalDbReady || kUseMock) return;
-  if ((kApiToken ?? '').trim().isEmpty) return;
-  try {
-    final Database db = await LocalDb.instance.database;
-    final List<Map<String, Object?>> localRows = await db.rawQuery(
-      'SELECT ${Col.status} AS status, COUNT(*) AS n FROM defect_tickets '
-      'WHERE ${Col.userId} = ? GROUP BY ${Col.status}',
-      <Object?>[kDemoUserId],
-    );
-    final Map<String, int> local = <String, int>{};
-    for (final Map<String, Object?> row in localRows) {
-      final String? status = text(row['status']);
-      final int n = asInt(row['n'], 0) ?? 0;
-      if (status != null) local[status] = n;
-    }
-    if (local.isEmpty) return;
-
-    final ApiClient client = ApiClient();
-    try {
-      final List<Map<String, Object?>> remoteRows = await _pullAll(
-        client,
-        '/users/$kDemoUserId/defect-tickets',
-      );
-      final Map<String, int> remote = <String, int>{};
-      for (final Map<String, Object?> row in remoteRows) {
-        final String? status = text(row['status']);
-        if (status == null) continue;
-        remote[status] = (remote[status] ?? 0) + 1;
-      }
-      bool same = remote.length == local.length;
-      if (same) {
-        for (final String status in remote.keys) {
-          if (local[status] != remote[status]) {
-            same = false;
-            break;
-          }
-        }
-      }
-      if (!same) {
-        AppLogger.instance.warn(
-          'SYNC',
-          '本地与云端状态分布不一致（本地=$local，云端=$remote），触发一次全量对账',
-        );
-        await refreshLocalFromCloud();
-      } else {
-        AppLogger.instance.info('SYNC', '本地与云端状态分布一致（$local）');
-      }
-    } finally {
-      client.close();
-    }
-  } catch (e) {
-    AppLogger.instance.warn('SYNC', '状态一致性校验失败：$e');
-  }
+  // 第二轮缺陷单本地化后：缺陷单完全本地承载，云端已清空。
+  // 状态分布一致性校验失去意义（云端永远为空 → 每次都判定不一致 → 触发无谓的全量对账），
+  // 保留函数签名以兼容既有调用方，实际不再打云端请求。
 }
+
 
 /// 清空所有「与云端一致」的行（换 token / 退出登录时用）。
 ///

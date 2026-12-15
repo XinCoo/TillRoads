@@ -1,36 +1,23 @@
-// 写队列生产（R4a 任务 B）：把五个写操作变成「本地立即生效 + 入队待推送」。
+// 缺陷单五操作的本地写入口（第二轮本地化后：纯本地 DAO，不再入队/推送）。
 //
-// 为什么需要这一层：R2 之后读操作已经秒出，但只要断网就没法建单 / 归因 / 标记动作 /
-// 进入验证 / 提交验证 —— 而这五个动作恰好是用户在地铁、电梯里最想做的事。
-// R4a 把它们改成：先把结果写进本地 SQLite（用户立刻看到变化），再把「要发给云端
-// 的那一条请求」记进 `pending_operations`，联网后由 `push_engine.dart` 按序推送。
+// 历史（R4a）：写本地 + 入 pending_operations + push_engine 补推。
+// 现状（第二轮缺陷单本地化）：云端缺陷单端点全部废弃，五个操作只在本地 SQLite
+// 落库，sync_state 恒 synced，不再产生任何待推送操作。保留类名与 WriteQueueResult
+// 结构，是为了四个页面的调用方零改动；opId 恒 0（无队列行）。
 //
-// 三条硬性设计约束（都来自设计文档 §3.2，实现时不要绕开）：
-//   1. **本地主键与云端主键分离**。离线新建的单在云端还没有 id，所以本地生成
-//      `local_id`；推送成功后才回填 `server_id`。**本地主键永不删除**，否则
-//      actions / verifications 的 `defect_ticket_local_id`、队列 payload、页面里
-//      持有的对象引用会同时失效。
-//   2. **入队前先在本地跑状态机校验**（任务 A）。非法操作（DRAFT 直接提交 V1、
-//      归因写「粗心」）在这里就抛 `LocalValidationException`，根本不落库 ——
-//      否则本地写脏了还要等联网被后端 400 拒绝后再回滚。
-//   3. **两条特殊标记用 payload 里的 `__` 前缀承载**，推送前剥掉：
-//        · `__requires_online_refresh`：begin-verification 必须先 GET 最新 version
-//          （后端两跳让 version +2，本地无法预测，否则必然 409）；
-//        · `__action_local_id`：标记动作的路径里需要 actions 表的 server_id，
-//          而离线新建的动作还没有它，只能先记本地 id，推送时再解析。
-//      `__` 前缀是内部约定：`push_engine.dart` 的 `stripInternalKeys()` 负责剔除，
-//      服务端永远不会看到这些键。
+// 状态机校验前置仍是硬约束：非法操作（DRAFT 直接提交 V1、归因写禁用语）
+// 在本地就抛 LocalValidationException，根本不落库。
 
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../logging/app_logger.dart';
 import 'dao/dao_base.dart';
-import 'dao/pending_operations_dao.dart';
 import 'dao/table_daos.dart';
 import 'local_db.dart';
 import 'local_state_machine.dart';
+import 'question_snapshot.dart';
 
 /// 生成一个 v4 UUID（本地主键用）。
 ///
@@ -93,6 +80,7 @@ abstract final class WriteQueue {
     String? knowledgeNodeId,
     String? priority,
     String? questionId,
+    String? questionLocalId,
     List<String> actions = const <String>[],
   }) async {
     final String? layer = errorLayer?.trim();
@@ -118,7 +106,7 @@ abstract final class WriteQueue {
       await _ticketDao.insert(txn, <String, Object?>{
         Col.localId: ticketLocalId,
         Col.serverId: null,
-        Col.syncState: SyncState.pendingCreate,
+        Col.syncState: SyncState.synced,
         Col.userId: userId,
         'exam_profile_id': examProfileId,
         'knowledge_node_id': (knowledgeNodeId?.trim().isEmpty ?? true)
@@ -145,12 +133,49 @@ abstract final class WriteQueue {
         Col.version: 1,
       });
 
+      // 第二轮 Q2：建单时解析关联题并写入题面快照。
+      // 注意：question_local_id 只在「本地确实有这道题」时写；questionId 指向不存在的题
+      // 时保持 null（旧列 question_id 仍保留原始 id，详情页另有 server_id 回落分支）。
+      // 页面可能传云端 server_id（练习结果页用 serverId ?? localId），
+      // 这里统一解析成本地 questions.local_id 再写新列。
+      String? resolvedQuestionLocalId = questionLocalId?.trim();
+      if ((resolvedQuestionLocalId == null || resolvedQuestionLocalId.isEmpty) &&
+          questionId != null && questionId.trim().isNotEmpty) {
+        final List<Map<String, Object?>> qRows = await txn.query(
+          'questions',
+          columns: <String>['local_id'],
+          where: 'local_id = ? OR server_id = ?',
+          whereArgs: <Object?>[questionId.trim(), questionId.trim()],
+          limit: 1,
+        );
+        if (qRows.isNotEmpty) resolvedQuestionLocalId = qRows.first['local_id'] as String;
+      }
+      if (resolvedQuestionLocalId != null && resolvedQuestionLocalId.isNotEmpty) {
+        final QuestionSnapshot? snapshot =
+            await buildQuestionSnapshot(txn, resolvedQuestionLocalId);
+        if (snapshot != null) {
+          await writeQuestionSnapshot(txn, ticketLocalId, snapshot);
+        } else {
+          await const DefectTicketsDao().writeSnapshots(
+            txn,
+            ticketLocalId,
+            questionLocalId: resolvedQuestionLocalId,
+            stemSnapshot: '',
+            optionsSnapshot: '[]',
+            answerSnapshot: '',
+            questionTypeSnapshot: '',
+          );
+        }
+
+      }
+
+      // 第二轮：处理动作随建单一并落到本地 actions 表。
       final List<Map<String, Object?>> actionRows = <Map<String, Object?>>[];
       for (final String content in cleanedActions) {
         actionRows.add(<String, Object?>{
           Col.localId: newLocalId(),
           Col.serverId: null,
-          Col.syncState: SyncState.pendingCreate,
+          Col.syncState: SyncState.synced,
           Col.defectTicketLocalId: ticketLocalId,
           'content': content,
           'done': 0,
@@ -160,40 +185,15 @@ abstract final class WriteQueue {
           Col.version: 1,
         });
       }
+
       if (actionRows.isNotEmpty) {
         await _actionDao.insertAll(txn, actionRows);
       }
 
-      final int opId = await _enqueue(
-        txn,
-        entityLocalId: ticketLocalId,
-        operation: 'POST',
-        pathTemplate: '/defect-tickets',
-        payload: <String, Object?>{
-          'user_id': userId,
-          'exam_profile_id': examProfileId,
-          'q_type': qType,
-          'error_cause': cause,
-          if (analyzable) 'error_layer': layer,
-          // C3：自定义错因文本走独立字段（云端列 custom_reason）。
-          if (customReason != null && customReason.trim().isNotEmpty)
-            'custom_reason': customReason.trim(),
-          if (knowledgeNodeId != null && knowledgeNodeId.trim().isNotEmpty)
-            'knowledge_node_id': knowledgeNodeId.trim(),
-          if (priority != null && priority.trim().isNotEmpty)
-            'priority': priority.trim(),
-          if (questionId != null && questionId.trim().isNotEmpty)
-            'question_id': questionId.trim(),
-          if (cleanedActions.isNotEmpty) 'actions': cleanedActions,
-          // 显式声明建出来的状态，避免服务端按「有没有 error_layer」二次猜测。
-          'status': status,
-        },
-        baseVersion: null,
-      );
-
+      AppLogger.instance.info('LOCAL', 'createDefect -> $status local=$ticketLocalId (local only, no cloud call)');
       return WriteQueueResult(
         ticketLocalId: ticketLocalId,
-        opId: opId,
+        opId: 0,
         status: status,
       );
     });
@@ -226,31 +226,13 @@ abstract final class WriteQueue {
         if (customReason != null && customReason.trim().isNotEmpty)
           'custom_reason': customReason.trim(),
         'status': 'ANALYZED',
-        Col.syncState: SyncState.dirty,
+        Col.syncState: SyncState.synced,
         Col.updatedAt: nowIso(),
         if (reopened) Col.verificationRound: round + 1,
       };
       await _ticketDao.update(txn, localId, patch);
-
-      final int opId = await _enqueue(
-        txn,
-        entityLocalId: localId,
-        operation: 'PATCH',
-        pathTemplate: '/defect-tickets/{server_id}/analyze',
-        payload: <String, Object?>{
-          'error_layer': errorLayer,
-          'error_cause': errorCause,
-          // C3：自定义错因文本走独立字段（云端列 custom_reason）。
-          if (customReason != null && customReason.trim().isNotEmpty)
-            'custom_reason': customReason.trim(),
-          'version': baseVersion,
-          // 后端据此走 reanalyze（并要求当前确实是 REOPENED）。
-          if (reopened) 'status': 'REOPENED',
-        },
-        baseVersion: baseVersion,
-      );
-
-      return WriteQueueResult(ticketLocalId: localId, opId: opId, status: 'ANALYZED');
+      AppLogger.instance.info('LOCAL', 'analyze -> ANALYZED local=$localId reopened=$reopened (local only)');
+      return WriteQueueResult(ticketLocalId: localId, opId: 0, status: 'ANALYZED');
     });
   }
 
@@ -284,37 +266,25 @@ abstract final class WriteQueue {
         );
       }
       final String actionLocalId = action[Col.localId]! as String;
-      // 动作行自己的乐观锁版本号（R4a：不能用 ticket.version）。
-      final int actionVersion = _intOf(action[Col.version]) ?? 1;
+      // 动作行自己的乐观锁版本号（R4a：不能用 ticket.version）；本地化后不再入队。
 
       await _actionDao.update(txn, actionLocalId, <String, Object?>{
         'done': done ? 1 : 0,
-        Col.syncState: SyncState.dirty,
+        Col.syncState: SyncState.synced,
         Col.updatedAt: nowIso(),
       });
+
       // 单本身的 updated_at 变了（详情页据此判断「刚操作过」），但版本不变：
       // 云端 `actions.markDone` 只写 actions 表，缺陷单 version 不动。
       await _ticketDao.update(txn, localId, <String, Object?>{
         Col.updatedAt: nowIso(),
       });
+      // (markAction enqueue block removed — pure local write)
 
-      final int opId = await _enqueue(
-        txn,
-        entityLocalId: localId,
-        operation: 'PATCH',
-        pathTemplate: '/defect-tickets/{server_id}/actions/{action_server_id}',
-        payload: <String, Object?>{
-          'done': done,
-          'version': actionVersion,
-          // 推送前解析成 server_id，然后被 stripInternalKeys 剔除。
-          '__action_local_id': actionLocalId,
-        },
-        baseVersion: actionVersion,
-      );
-
+      AppLogger.instance.info('LOCAL', 'markAction on local=$localId (local only)');
       return WriteQueueResult(
         ticketLocalId: localId,
-        opId: opId,
+        opId: 0,
         status: row['status']! as String,
       );
     });
@@ -347,26 +317,15 @@ abstract final class WriteQueue {
 
       await _ticketDao.update(txn, localId, <String, Object?>{
         'status': 'V1',
-        Col.syncState: SyncState.dirty,
+        Col.syncState: SyncState.synced,
         Col.updatedAt: nowIso(),
       });
-
-      final int opId = await _enqueue(
-        txn,
-        entityLocalId: localId,
-        operation: 'PATCH',
-        pathTemplate: '/defect-tickets/{server_id}/begin-verification',
-        payload: <String, Object?>{
-          'version': baseVersion,
-          // 两跳 → 云端 version +2；本地不能预测，推送前必须先 GET 最新版本。
-          '__requires_online_refresh': true,
-        },
-        baseVersion: baseVersion,
-      );
-
-      return WriteQueueResult(ticketLocalId: localId, opId: opId, status: 'V1');
+      // (beginVerification enqueue block removed — pure local write)
+      AppLogger.instance.info('LOCAL', 'beginVerification -> V1 local=$localId (local only)');
+      return WriteQueueResult(ticketLocalId: localId, opId: 0, status: 'V1');
     });
   }
+
 
   /// 提交验证（pass → 下一阶段 / V3 pass → CLOSED；fail → REOPENED 且 reopen_count+1）。
   static Future<WriteQueueResult> enqueueSubmitVerification({
@@ -413,22 +372,19 @@ abstract final class WriteQueue {
       await _ticketDao.update(txn, localId, <String, Object?>{
         'status': decision.status,
         'reopen_count': decision.reopenCount,
-        Col.syncState: SyncState.dirty,
+        Col.syncState: SyncState.synced,
         Col.updatedAt: now,
         if (decision.status == 'CLOSED') 'closed_at': now,
       });
-
       await _verificationDao.insert(txn, <String, Object?>{
         Col.localId: newLocalId(),
         Col.serverId: null,
-        Col.syncState: SyncState.pendingCreate,
+        Col.syncState: SyncState.synced,
         Col.defectTicketLocalId: localId,
         Col.stage: stage,
         Col.round: round,
         'verify_type': verifyType,
-        'question_id': (questionId?.trim().isEmpty ?? true)
-            ? null
-            : questionId!.trim(),
+        'question_id': (questionId?.trim().isEmpty ?? true) ? null : questionId!.trim(),
         'result': result,
         'evidence': (evidence?.trim().isEmpty ?? true) ? null : evidence!.trim(),
         'verified_at': now,
@@ -436,31 +392,17 @@ abstract final class WriteQueue {
         Col.version: 1,
       });
 
-      final int opId = await _enqueue(
-        txn,
-        entityLocalId: localId,
-        operation: 'POST',
-        pathTemplate: '/defect-tickets/{server_id}/verifications',
-        payload: <String, Object?>{
-          'stage': stage,
-          'result': result,
-          'verify_type': verifyType,
-          'version': baseVersion,
-          if (questionId != null && questionId.trim().isNotEmpty)
-            'question_id': questionId.trim(),
-          if (evidence != null && evidence.trim().isNotEmpty)
-            'evidence': evidence.trim(),
-        },
-        baseVersion: baseVersion,
-      );
 
+      // (submitVerification enqueue block removed — pure local write)
+      AppLogger.instance.info('LOCAL', 'submitVerification -> ${decision.status} local=$localId (local only)');
       return WriteQueueResult(
         ticketLocalId: localId,
-        opId: opId,
+        opId: 0,
         status: decision.status,
       );
     });
   }
+
 
   // ─────────────────────────── 内部工具 ───────────────────────────
 
@@ -497,28 +439,7 @@ abstract final class WriteQueue {
     return null;
   }
 
-  static Future<int> _enqueue(
-    DatabaseExecutor db, {
-    required String entityLocalId,
-    required String operation,
-    required String pathTemplate,
-    required Map<String, Object?> payload,
-    required int? baseVersion,
-  }) {
-    return LocalDaos.pending.enqueue(
-      db,
-      PendingOperation(
-        opId: 0, // AUTOINCREMENT 会覆盖
-        entityType: 'defect_ticket',
-        entityLocalId: entityLocalId,
-        operation: operation,
-        pathTemplate: pathTemplate,
-        payload: jsonEncode(payload),
-        baseVersion: baseVersion,
-        createdAt: nowIso(),
-      ),
-    );
-  }
+  // _enqueue 已移除（第二轮：缺陷单写操作不再入队）。
 
   static int? _intOf(Object? value) {
     if (value is int) return value;
@@ -528,94 +449,14 @@ abstract final class WriteQueue {
   }
 }
 
-/// 页面用的辅助查询：某个单当前是否有待推送 / 冲突。
-///
-/// 放在这个文件而不是 `local_queries.dart`，是因为它只服务写路径的 UI 反馈：
-/// 列表页的「待同步」角标、详情页的冲突 banner 都从这里取。
+/// 页面用的辅助查询：缺陷单现在纯本地写，`sync_state` 恒 synced，
+/// 保留这些接口只为兼容既有页面调用（永远返回空/0）。
 abstract final class WriteQueueStatus {
   WriteQueueStatus._();
 
-  /// 单 id（页面视角：`server_id ?? local_id`）→ `sync_state`。
-  static Future<Map<String, int>> ticketSyncStates() async {
-    final Database db = await LocalDb.instance.database;
-    final List<Map<String, Object?>> rows = await db.rawQuery(
-      'SELECT COALESCE(server_id, local_id) AS page_id, sync_state '
-      'FROM defect_tickets WHERE sync_state <> 0',
-    );
-    final Map<String, int> out = <String, int>{};
-    for (final Map<String, Object?> row in rows) {
-      final Object? id = row['page_id'];
-      final Object? state = row['sync_state'];
-      if (id is String && state is int) out[id] = state;
-    }
-    return out;
-  }
-
-  /// 有 conflict 待裁决的单 id 集合（详情页橙色 banner 用）。
-  static Future<Set<String>> ticketIdsInConflict() async {
-    final Database db = await LocalDb.instance.database;
-    final List<Map<String, Object?>> rows = await db.rawQuery(
-      'SELECT DISTINCT COALESCE(dt.server_id, dt.local_id) AS page_id '
-      'FROM pending_operations p '
-      'JOIN defect_tickets dt ON dt.local_id = p.entity_local_id '
-      'WHERE p.status = ?',
-      <Object?>[PendingStatus.conflict],
-    );
-    final Set<String> out = <String>{};
-    for (final Map<String, Object?> row in rows) {
-      final Object? id = row['page_id'];
-      if (id is String) out.add(id);
-    }
-    return out;
-  }
-
-  /// 该单是否有未完成操作（详情页「待同步 N 条」）。
-  static Future<int> pendingOpCount(String ticketId) async {
-    final Database db = await LocalDb.instance.database;
-    final List<Map<String, Object?>> ticket = await db.query(
-      'defect_tickets',
-      columns: <String>[Col.localId],
-      where: '${Col.localId} = ? OR ${Col.serverId} = ?',
-      whereArgs: <Object?>[ticketId, ticketId],
-      limit: 1,
-    );
-    if (ticket.isEmpty) return 0;
-    final String localId = ticket.first[Col.localId]! as String;
-    final List<Map<String, Object?>> rows = await db.rawQuery(
-      'SELECT COUNT(*) AS n FROM pending_operations '
-      'WHERE entity_type = ? AND entity_local_id = ?',
-      <Object?>['defect_ticket', localId],
-    );
-    return (rows.first['n'] as int?) ?? 0;
-  }
-
-  /// 清掉某单的 conflict 操作（详情页点「刷新」后调用）。
-  ///
-  /// 只删**冲突**行：待推送的正常操作不能因为一次冲突被一起丢掉，用户刷新后
-  /// 它们仍应继续推送（R4b 会做真正的字段级仲裁，这里只处理「用户选择了云端版本」）。
-  static Future<int> clearConflicts(String ticketId) async {
-    final Database db = await LocalDb.instance.database;
-    final List<Map<String, Object?>> ticket = await db.query(
-      'defect_tickets',
-      columns: <String>[Col.localId],
-      where: '${Col.localId} = ? OR ${Col.serverId} = ?',
-      whereArgs: <Object?>[ticketId, ticketId],
-      limit: 1,
-    );
-    if (ticket.isEmpty) return 0;
-    final String localId = ticket.first[Col.localId]! as String;
-    final int cleared = await db.delete(
-      'pending_operations',
-      where: 'entity_type = ? AND entity_local_id = ? AND status = ?',
-      whereArgs: <Object?>['defect_ticket', localId, PendingStatus.conflict],
-    );
-    // 该单本地若还标着 conflict，回落成 synced，让角标消失。
-    await db.update(
-      'defect_tickets',
-      <String, Object?>{Col.syncState: SyncState.synced},
-      where: '${Col.localId} = ? AND ${Col.syncState} = ?',
-      whereArgs: <Object?>[localId, SyncState.conflict],
-    );
-    return cleared;
-  }
+  static Future<Map<String, int>> ticketSyncStates() async => <String, int>{};
+  static Future<Set<String>> ticketIdsInConflict() async => <String>{};
+  static Future<int> pendingOpCount(String ticketId) async => 0;
+  static Future<int> clearConflicts(String ticketId) async => 0;
 }
+

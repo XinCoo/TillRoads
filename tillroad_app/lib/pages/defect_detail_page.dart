@@ -1,15 +1,17 @@
 import 'dart:async' show unawaited;
+import 'dart:convert' show jsonEncode;
 
+import 'package:sqflite/sqflite.dart' show Database;
 import 'package:flutter/cupertino.dart';
 
 import '../api/api_client.dart';
 import '../api/defect_api.dart';
+import '../local/local_queries.dart' show loadTicketQuestionSnapshot, loadLocalQuestion;
 import '../config/api_config.dart';
 import '../logging/app_logger.dart';
 // 只取写队列相关符号：`local.dart` 与 defect_api 都有 forbidden 相关同名函数。
 import '../local/local.dart'
     show
-        LocalCache,
         LocalValidationException,
         PushScheduler,
         WriteQueue,
@@ -18,7 +20,12 @@ import '../local/local.dart'
         kLocalDataRevision,
         kLocalDbReady,
         kLocalFirstEnabled,
-        loadDefectTicketById;
+        loadDefectTicketById,
+        LocalDb,
+        QuestionDao,
+        LocalQuestion,
+        LocalQuestionOption,
+        QuestionSnapshot;
 import '../mock/defects_mock.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
@@ -82,13 +89,10 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
   /// R4a：本地优先时先读本地库（写操作后能立刻看到乐观结果），再在后台拉云端。
   Future<void> _refreshDetail() async {
     if (kUseMock) return;
-    if (kLocalFirstEnabled) {
-      await _readLocalDetail();
-      unawaited(_refreshConflictFlag());
-      unawaited(_refreshFromCloud());
-      return;
-    }
-    await _refreshFromCloud();
+    // 第二轮缺陷单本地化：详情只读本地库，不再以云端详情覆盖本地乐观结果。
+    await _readLocalDetail();
+    unawaited(_refreshConflictFlag());
+    unawaited(_syncQuestionsFromDetail());
   }
 
   /// R4a：冲突标记不在单行上（它属于队列），要单独查一次。
@@ -147,86 +151,111 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
   }
 
 
-  Future<void> _refreshFromCloud() async {
-    if (kUseMock) return;
-    try {
-      final detail = await _api.fetchDefectDetail(widget.ticket.id);
-      // R4a：把详情（含 actions / verifications）落到本地。
-      //
-      // 没有这一步，ANALYZED / ACTION_DONE 的单在离线时就找不到处理动作：
-      // 后台刷新只补 kChildRefreshStatuses（V2/V3）的子行，其余状态永远没缓存。
-      // 写入失败不影响 UI（页面已经从云端拿到数据了）。
-      if (kLocalFirstEnabled) {
-        try {
-          await LocalCache.cacheTicketDetail(detail);
-        } catch (e) {
-          debugPrint('[detail] 详情缓存写入失败：$e');
-        }
-      }
-      if (!mounted) return;
-      setState(() {
-        ticket = detail;
-        _refreshError = null;
-      });
-      // 详情返回体里新增了 `questions` 字段，但为了兼容后端旧版本，
-      // 这里单独再拉一次关联题目列表（接口更轻，失败不影响详情）。
-      unawaited(_syncQuestionsFromDetail());
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _refreshError = e);
-    }
-  }
 
   // ─────────── 关联题目（任务 C4）───────────
 
-  /// 拉取这张单关联的题目（按 sort ASC）。
-  /// 详情返回体里的 `questions` 数组（任务 C4）。
-  ///
-  /// 后端给 `GET /defect-tickets/:id` 加了 `questions` 字段，优先用它；
-  /// 若返回里没有（后端版本较旧），再退回单独的关联题目接口。
+  /// 本地读：详情题目列表优先用缺陷单上的题面快照，
+  /// 快照为空时按 question_local_id / question_id（旧数据 server_id）回落 questions 表。
   Future<void> _syncQuestionsFromDetail() async {
-    try {
-      final List<DefectLinkedQuestion> fromDetail =
-          await _api.fetchDetailQuestions(widget.ticket.id);
-      if (!mounted) return;
-      if (fromDetail.isEmpty) {
-        await _refreshQuestions();
-        return;
-      }
-      setState(() {
-        _questions = fromDetail;
-        _loadingQuestions = false;
-        _questionsError = null;
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      debugPrint('[detail] 详情里的关联题目读取失败：${e.message}');
-      await _refreshQuestions();
-    }
-  }
-
-  /// 拉取这张单关联的题目（按 sort ASC）。
-  Future<void> _refreshQuestions() async {
     if (kUseMock) return;
     if (!mounted) return;
     setState(() => _loadingQuestions = true);
     try {
+      final QuestionSnapshot? snapshot =
+          await loadTicketQuestionSnapshot(widget.ticket.id);
       final List<DefectLinkedQuestion> list =
-          await _api.fetchLinkedQuestions(widget.ticket.id);
+          await _linkedQuestionsFromSnapshot(snapshot);
       if (!mounted) return;
       setState(() {
         _questions = list;
         _loadingQuestions = false;
         _questionsError = null;
       });
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loadingQuestions = false;
-        _questionsError = e.message;
+        _questionsError = '关联题目读取失败：$e';
       });
     }
   }
+
+  /// 把缺陷单题面快照（或本地 questions 表）转成详情页题目列表。
+  Future<List<DefectLinkedQuestion>> _linkedQuestionsFromSnapshot(
+    QuestionSnapshot? snapshot,
+  ) async {
+    LocalQuestion? localQuestion;
+    if (snapshot != null && snapshot.questionLocalId.isNotEmpty) {
+      localQuestion = await loadLocalQuestion(snapshot.questionLocalId);
+    }
+    // 快照为空 / 无 question_local_id 时按旧 question_id（云端 server_id）回落本地题库。
+    final Database db = await LocalDb.instance.database;
+    final List<Map<String, Object?>> rows = await db.query(
+      'defect_tickets',
+      columns: <String>['question_id'],
+      where: 'local_id = ? OR server_id = ?',
+      whereArgs: <Object?>[widget.ticket.id, widget.ticket.id],
+      limit: 1,
+    );
+    final String? legacyId =
+        rows.isEmpty ? null : rows.first['question_id'] as String?;
+    if (legacyId != null && legacyId.isNotEmpty) {
+      localQuestion ??= await loadLocalQuestion(legacyId);
+    }
+
+    if (localQuestion == null) return const <DefectLinkedQuestion>[];
+    final QuestionSnapshot effective = snapshot ??
+        QuestionSnapshot(
+          questionLocalId: localQuestion.localId,
+          stem: localQuestion.stem,
+          options: localQuestion.options.isEmpty
+              ? '[]'
+              : jsonEncode(
+                  localQuestion.options
+                      .map((LocalQuestionOption o) => o.toJson())
+                      .toList(growable: false),
+                ),
+          answer: localQuestion.answer ?? '',
+          questionType: localQuestion.type,
+        );
+    final String id = localQuestion.serverId ?? localQuestion.localId;
+    return <DefectLinkedQuestion>[
+      DefectLinkedQuestion(
+        id: id,
+        questionId: id,
+        sort: 1,
+        stem: effective.stem,
+        type: effective.questionType,
+        source: localQuestion.isOfficial ? 'official' : 'import',
+        difficulty: localQuestion.difficulty ?? '',
+        createdAt: null,
+      ),
+    ];
+  }
+
+
+  /// 题目关联结构随缺陷单本地承载后，写操作在题库页完成；这里只重读本地列表。
+  Future<void> _refreshQuestions() async {
+    await _syncQuestionsFromDetail();
+  }
+
+  /// 关联题目弹层的候选项：从本地题库读取（不再走云端 /questions）。
+  Future<List<SelectableQuestion>> _loadSelectableQuestions() async {
+    final Database db = await LocalDb.instance.database;
+    final List<LocalQuestion> questions =
+        await const QuestionDao().listForManage(db, kDemoUserId);
+    return questions
+        .map(
+          (LocalQuestion q) => SelectableQuestion(
+            id: q.serverId ?? q.localId,
+            stem: q.stem,
+            type: q.type,
+          ),
+        )
+        .toList(growable: false);
+  }
+
+
 
   /// 批量关联题目。后端对重复关联返回 409 `duplicate_defect_question`，
   /// 这里逐个提交并如实统计「已在列表中」的数量。
@@ -332,50 +361,10 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
       }
       return;
     }
-    if (e is! ApiException) {
-      setState(() => _busy = false);
-      _toast(context, '操作失败：$e');
-      return;
-    }
-    final Object? body = e.body;
-    final String code =
-        body is Map && body['error'] != null ? '${body['error']}' : '';
-
     setState(() => _busy = false);
-
-    if (code == 'conflict' || e.statusCode == 409) {
-      // 乐观锁失效：别人改过这条单。刷新拿到最新 version 再重试。
-      _toast(context, '该单已被修改，正在刷新到最新状态。');
-      _refreshDetail();
-      return;
-    }
-    if (code == 'ai_cannot_close') {
-      _toast(context, 'AI 不能替用户关单：验证通过必须由你本人标记。');
-      return;
-    }
-    if (code == 'NO_ACTIONS') {
-      _toast(context, '先添加至少一条处理动作，再进入验证。');
-      return;
-    }
-    if (code == 'ACTIONS_NOT_DONE') {
-      _toast(context, '还有处理动作未完成，全部勾选后才能进入验证。');
-      return;
-    }
-    if (code == 'INVALID_BASE_VERSION') {
-      _toast(context, '缺少版本号（乐观锁）。请刷新页面后重试。');
-      return;
-    }
-    if (code == 'ILLEGAL_DEFECT_TRANSITION' ||
-        code == 'INVALID_VERIFICATION_STAGE') {
-      _toast(context, '当前状态不支持这个操作，正在刷新到最新状态。');
-      _refreshDetail();
-      return;
-    }
-    _toast(
-      context,
-      e.isNetworkError ? '${e.message}\n请确认后端在运行。' : e.message,
-    );
+    _toast(context, '操作失败：$e');
   }
+
 
   /// D：点未完成的动作 → 标记 done=true（完成态不可点，避免误取消）。
   Future<void> _toggleAction(DefectAction action) async {
@@ -409,17 +398,11 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
         await _refreshDetail();
         return;
       }
-      await _api.markActionDone(
-        ticket.id,
-        action.id,
-        done: true,
-        // R4a：后端这条端点的乐观锁作用在 **action 行自己** 的 version 上，
-        // 不是缺陷单的 version。用 action.version。
-        version: action.version,
+      // 第二轮本地化后缺陷单写路径完全本地：本地库不可用时不做云端回退。
+      throw LocalValidationException(
+        'LOCAL_DB_UNAVAILABLE',
+        '本地数据库不可用，请重启 App 后重试',
       );
-      if (!mounted) return;
-      setState(() => _busy = false);
-      await _refreshDetail();
     } catch (e) {
       if (!mounted) return;
       _handleWriteError(e);
@@ -455,12 +438,12 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
         _toast(context, '已进入第 1 次验证（V1），联网后会自动同步。');
         return;
       }
-      await _api.beginVerification(ticket.id, version: ticket.version);
-      if (!mounted) return;
-      setState(() => _busy = false);
-      await _refreshDetail();
-      if (!mounted) return;
-      _toast(context, '已进入第 1 次验证（V1）。');
+      // 第二轮本地化后缺陷单写路径完全本地：本地库不可用时不做云端回退。
+      throw LocalValidationException(
+        'LOCAL_DB_UNAVAILABLE',
+        '本地数据库不可用，请重启 App 后重试',
+      );
+
     } catch (e) {
       if (!mounted) return;
       _handleWriteError(e);
@@ -522,10 +505,10 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
       case DefectStatus.reopened:
         await _openAnalyze();
       case DefectStatus.analyzed:
-        // ANALYZED 不是死路：先加动作并全部勾选，再由后端同事务两跳
-        // ANALYZED → ACTION_DONE → V1。若还没满足前置，后端会返回
-        // NO_ACTIONS / ACTIONS_NOT_DONE，_handleWriteError 会给出可操作提示。
-        await _enterVerification();
+        // ANALYZED 不能直接进入验证：必须先添加并勾选全部处理动作，
+        // 由本地写队列推进到 ACTION_DONE 后才能进入 V1。
+        _toast(context, '请先完成处理动作（勾选全部动作）后再进入验证');
+        return;
       case DefectStatus.actionDone:
         await _enterVerification();
       case DefectStatus.v1:
@@ -540,7 +523,7 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
   /// 底部主按钮文案；`null` 表示不给主按钮（已关闭）。
   String? get _primaryActionLabel => switch (ticket.status) {
     DefectStatus.draft => '去归因',
-    DefectStatus.analyzed => '进入验证',
+    DefectStatus.analyzed => '请先完成处理动作',
     DefectStatus.actionDone => '进入验证',
     DefectStatus.v1 || DefectStatus.v2 || DefectStatus.v3 => '提交验证',
     DefectStatus.reopened => '重新归因',
@@ -890,8 +873,7 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
                               DefectQuestionList(
                                 questions: _questions,
                                 loading: _loadingQuestions,
-                                questionLoader: () =>
-                                    _api.fetchSelectableQuestions(),
+                                questionLoader: _loadSelectableQuestions,
                                 onReorder: _reorderQuestions,
                                 onRemove: _unlinkQuestion,
                                 onLink: _linkQuestions,
