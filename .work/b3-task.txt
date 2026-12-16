@@ -1,0 +1,3380 @@
+[assistant]
+压缩完成。现在继续任务：需要恢复 sqlite3.dll 缓存才能跑 flutter test。根据历史记录，正确的 DLL sha256 前缀是 61c94505a71d0517…，缓存目录是 download-61c94505。
+
+历史曾通过代理下载。让我尝试用代理镜像下载精确 hash 的 DLL。之前成功的方式是使用 gh-proxy.com 之类的代理。让我先尝试直接从代理下载。
+
+从 sqlite_hook_notes.txt 里看到 line 1252-1262 提到：通过代理下载 DLL 放到缓存目录。让我尝试。历史注释里 pubspec.yaml:112 提到 "本机曾因直连 github.com 超时，在此加过 hooks.user_defines.sqlite3.url_pattern"，用的代理是 gh-proxy.com。
+
+让我尝试用多个镜像下载这个 DLL 并校验 hash。URL 是：
+https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll
+
+期望 sha256: 61c94505a71d0517...（完整 hash 需要查 asset_hashes.dart）
+
+让我先找到完整的期望 hash，然后尝试代理下载。
+
+实际上更直接：尝试通过 gh-proxy 下载，校验 hash 前缀，匹配则放入缓存。让我并行尝试多个代理。
+
+期望的完整 sha256 从 asset_hashes.dart 读取。让我先找。
+
+[assistant]
+<acp tokens="33" type="text" time="2026-12-16 20:29:46">m66032</acp>
+现在恢复 sqlite3 DLL 缓存以跑通 flutter test。先读取期望的完整 sha256，再尝试代理下载。
+
+[assistant • grep]
+{"pattern":"61c94505|x64.windows.dll|windows.dll","path":"C:\\Users\\guosu\\AppData\\Local\\Pub\\Cache\\hosted\\pub.flutter-io.cn\\sqlite3_flutter_libs-0.0.0","include":"*.dart"}
+
+[tool • grep]
+<acp tokens="76" type="grep" time="2026-12-16 20:29:46">m66034</acp>
+Error: grep search failed (exit 2): rg: C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\sqlite3_flutter_libs-0.0.0: IO error for operation on C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\sqlite3_flutter_libs-0.0.0: 系统找不到指定的文件。 (os error 2)
+
+[assistant]
+The sqlite3 package path is likely different. Let me find the asset_hashes.dart file. Let me search for it in the pub cache.
+
+[assistant • glob]
+{"pattern":"**/asset_hashes.dart","path":"C:\\Users\\guosu\\AppData\\Local\\Pub\\Cache\\hosted"}
+
+[tool • glob]
+<acp tokens="109" type="glob" time="2026-12-16 20:29:46">m66037</acp>
+C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\sqlite3-3.7.1\lib\src\hook\asset_hashes.dart
+C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\sqlite3-3.9.1\lib\src\hook\asset_hashes.dart
+C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\sqlite3-3.9.2\lib\src\hook\asset_hashes.dart
+C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\sqlite3-3.9.3\lib\src\hook\asset_hashes.dart
+
+[assistant • grep]
+{"pattern":"windows|61c94505|sha256","path":"C:\\Users\\guosu\\AppData\\Local\\Pub\\Cache\\hosted\\pub.flutter-io.cn\\sqlite3-3.9.3\\lib\\src\\hook\\asset_hashes.dart"}
+
+[tool • grep]
+<acp tokens="275" type="grep" time="2026-12-16 20:29:46">m66039</acp>
+Found 9 matches
+
+C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\sqlite3-3.9.3\lib\src\hook\asset_hashes.dart
+Line 53:   'sqlcipher.arm64.windows.dll': '71edaef845d054a9beacad673309a4427296c2d4c8f7b515f04f09287f8507f2',
+Line 54:   'sqlcipher.ia32.windows.dll': '41dafed4aad2634781c62070d828eb50b55210b1f103944b255a5032f8b887bc',
+Line 55:   'sqlcipher.x64.windows.dll': 'c69b569833ba604280c40f7a5dd1e70f03ed00877b99380d63496bf805683c72',
+Line 56:   'sqlite3.arm64.windows.dll': '7a3835966cb35cc707bc03b01027ed83822da48d434cffd2f58ee3f8bb224e9e',
+Line 58:   'sqlite3.ia32.windows.dll': 'fad7015a34b585b5bf1c76b34aaa09fe4bf82bf144aa9fb75dbd2c6f8275441d',
+Line 60:   'sqlite3.x64.windows.dll': '61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292',
+Line 61:   'sqlite3mc.arm64.windows.dll': 'f128309827ade5537252f426040244b39fb07bc7922ff82393b645f0183690f6',
+Line 62:   'sqlite3mc.ia32.windows.dll': '1b8f477bada7d6593f589176c173a518d1cfa24768509179b4b8047dc6b9eab2',
+Line 64:   'sqlite3mc.x64.windows.dll': 'de599e3a3f417da5d562ffa822bb82925b1931f6d2d4aa07a685e80c0e85da3f',
+
+[assistant]
+期望的 sha256 是 61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292。让我尝试用代理下载。
+
+历史记录里提到用 gh-proxy.com 代理。让我尝试多个代理方式下载这个 DLL，然后校验 hash。
+
+我用 curl 通过代理下载。GitHub release URL:
+https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll
+
+代理选项：
+- https://gh-proxy.com/https://github.com/...
+- https://ghproxy.net/https://github.com/...
+- https://mirror.ghproxy.com/https://github.com/...
+
+让我尝试。先看看 pubspec.yaml 里的注释是怎么写的（line 112）。实际上之前是通过代理下载 DLL 成功的。让我直接尝试下载。
+
+我用 pwsh 的 Invoke-WebRequest 或 curl.exe。先试 gh-proxy.com。让我并行尝试多个代理以提高成功率。
+
+实际上，我应该先检查一下之前是否已经有下载好的 DLL 在某个地方。历史记录说"曾通过代理下载 DLL 放入缓存"，但缓存被清了。让我搜索一下整个系统是否有这个 hash 的 DLL。
+
+不过历史记录也说本机搜索没找到 hash 匹配的。所以只能重新下载。让我尝试代理下载。
+
+我用 curl.exe 通过多个镜像，设置较短超时，找到能成功的。让我写一个脚本尝试多个代理。
+
+[assistant]
+<acp tokens="37" type="text" time="2026-12-16 20:29:46">m66041</acp>
+期望 sha256 为 `61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292`。尝试通过代理下载该 DLL 并校验 hash。
+
+[assistant • pwsh]
+{"description":"Download sqlite3 DLL via proxies and verify hash","command":"$expected='61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292'\n$raw='https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll'\n$out='D:\\DSH\\TillRoads\\.work\\sqlite3.x64.windows.dll'\n$proxies=@(\n  \"https://gh-proxy.com/$raw\",\n  \"https://ghproxy.net/$raw\",\n  \"https://ghfast.top/$raw\",\n  \"https://github.moeyy.xyz/$raw\"\n)\nforeach($u in $proxies){\n  try {\n    \"TRY $u\"\n    & curl.exe -L --connect-timeout 15 --max-time 90 -sS -o $out $u 2>&1 | Select-Object -Last 3\n    if(Test-Path $out){\n      $len=(Get-Item $out).Length\n      $h=(Get-FileHash $out -Algorithm SHA256).Hash.ToLowerInvariant()\n      \"  len=$len sha=$h\"\n      if($h -eq $expected){ \"MATCH\"; break }\n    }\n  } catch { \"  ERR $_\" }\n}\n\"done\"","timeoutMs":420000,"workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="55" type="pwsh" time="2026-12-16 20:29:46">m66043</acp>
+TRY https://gh-proxy.com/https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll
+  len=1711104 sha=61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292
+MATCH
+done
+
+
+[assistant]
+<acp tokens="41" type="text" time="2026-12-16 20:29:46">m66044</acp>
+DLL 已通过 gh-proxy 下载且 hash 精确匹配。现在放入 hook 缓存目录，删除 0 字节的 `.tmp`，然后重跑 flutter test。
+
+[assistant • pwsh]
+{"description":"Place verified DLL into hook cache","command":"$dir='D:\\DSH\\TillRoads\\tillroad_app\\.dart_tool\\hooks_runner\\shared\\sqlite3\\build\\download-61c94505'\n$src='D:\\DSH\\TillRoads\\.work\\sqlite3.x64.windows.dll'\n$dst=\"$dir\\sqlite3.dll\"\nNew-Item -ItemType Directory -Path $dir -Force | Out-Null\nCopy-Item -LiteralPath $src -Destination $dst -Force\n$stale=\"$dir\\sqlite3.dll.tmp\"; if(Test-Path $stale){ Remove-Item -LiteralPath $stale -Force }\n\"dst len=\" + (Get-Item $dst).Length\n\"dst sha=\" + (Get-FileHash $dst -Algorithm SHA256).Hash.ToLowerInvariant()","workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="23" type="pwsh" time="2026-12-16 20:29:46">m66046</acp>
+dst len=1711104
+dst sha=61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292
+
+
+[assistant • todo_write]
+{"todos":[{"content":"阶段2b-1 F1–F5 根治 Bug1/Bug2 生产代码","status":"completed"},{"content":"补齐既有测试版本号（schema 7→8）与 first_fill/phase2b1 测试","status":"completed"},{"content":"flutter analyze 0 error/warning","status":"completed"},{"content":"恢复 sqlite3.dll hook 缓存并跑 flutter test 全绿","status":"in_progress"},{"content":"构建号 +1（当前 2.1.0+70 → +71）","status":"pending"},{"content":"交付：改动清单 + 字段形状清单 + /plans 结论 + 真机复测日志","status":"pending"}]}
+
+[tool • todo_write]
+<acp tokens="15" type="todo_write" time="2026-12-16 20:29:46">m66048</acp>
+Updated todo list: 2 pending, 1 in progress, 3 completed.
+
+[assistant]
+Let me run the full flutter test now. I'll write output to a file to avoid huge context.
+
+[assistant]
+<acp tokens="26" type="text" time="2026-12-16 20:29:46">m66050</acp>
+现在运行全量 flutter test，输出重定向到文件以避免上下文膨胀。
+
+[assistant • pwsh]
+{"description":"Run full flutter test suite to file","command":"$flutter='D:\\DSH\\flutter\\bin\\flutter.bat'\nPush-Location 'D:\\DSH\\TillRoads\\tillroad_app'\n& $flutter test 2>&1 | Out-File -LiteralPath 'D:\\DSH\\TillRoads\\.work\\flutter_test_final.log' -Encoding utf8\n$code=$LASTEXITCODE\nPop-Location\n\"exit=$code\"\nGet-Content -LiteralPath 'D:\\DSH\\TillRoads\\.work\\flutter_test_final.log' -Tail 40","timeoutMs":600000,"workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="1.1K" type="pwsh" time="2026-12-16 20:29:46">m66052</acp>
+exit=1
+00:09 +322 -2: D:/DSH/TillRoads/tillroad_app/test/write_queue_test.dart: enqueueMarkAction：纯本地标记，只改动作行 全部动作 done 时同一事务推进 status → ACTION_DONE
+2026-12-16 19:38:15.586 [INFO ] [LOCAL] markAction on local=dt-20 (local only)
+2026-12-16 19:38:15.592 [INFO ] [LOCAL] markAction done, ticket status -> ACTION_DONE
+2026-12-16 19:38:15.592 [INFO ] [LOCAL] markAction on local=dt-20 (local only)
+2026-12-16 19:38:15.599 [INFO ] [LOCAL] beginVerification -> V1 local=dt-20 (local only)
+00:09 +323 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +323 -2: D:/DSH/TillRoads/tillroad_app/test/write_queue_test.dart: enqueueMarkAction：纯本地标记，只改动作行 部分动作 done 时 status 保持 ANALYZED
+2026-12-16 19:38:15.629 [INFO ] [LOCAL] markAction on local=dt-21 (local only)
+00:10 +324 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +325 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +325 -2: D:/DSH/TillRoads/tillroad_app/test/write_queue_test.dart: enqueueMarkAction：纯本地标记，只改动作行 pendingOpCount 兼容接口对 local_id / server_id 恒返回 0
+2026-12-16 19:38:15.677 [INFO ] [LOCAL] markAction done, ticket status -> ACTION_DONE
+2026-12-16 19:38:15.678 [INFO ] [LOCAL] markAction on local=dt-9 (local only)
+00:10 +326 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +327 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +328 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +329 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +329 -2: D:/DSH/TillRoads/tillroad_app/test/write_queue_test.dart: enqueueBeginVerification：门禁与状态机 动作已完成且显式推进到 ACTION_DONE 后进入 V1（纯本地、零队列）
+2026-12-16 19:38:15.770 [INFO ] [LOCAL] beginVerification -> V1 local=dt-8 (local only)
+00:10 +330 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +331 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +332 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+2026-12-16 19:38:15.660 [INFO ] [NAV] push / ← -
+00:10 +333 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页向下滚动出现缺陷分布与快捷入口
+2026-12-16 19:38:16.081 [INFO ] [NAV] push / ← -
+00:10 +334 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 切换到缺陷单 Tab 显示列表（FE-03 替换了空状态）
+2026-12-16 19:38:16.238 [INFO ] [NAV] push / ← -
+2026-12-16 19:38:16.317 [INFO ] [NAV] push / ← -
+00:10 +335 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 缺陷单筛选条切到「已关闭」只剩 CLOSED 那条
+2026-12-16 19:38:16.442 [INFO ] [NAV] push / ← -
+2026-12-16 19:38:16.499 [INFO ] [NAV] push / ← -
+00:10 +336 -2: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 点击列表卡片进入详情页，展示六栏与三次验证
+2026-12-16 19:38:16.609 [INFO ] [NAV] push / ← -
+2026-12-16 19:38:16.665 [INFO ] [NAV] push / ← -
+2026-12-16 19:38:16.749 [INFO ] [NAV] push DefectDetailPage ← /
+00:11 +337 -2: Some tests failed.
+
+Failing tests:
+  D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 旧表全清、新表齐全、日志记录「本地库重建 v4→v7（全新口径）」
+  D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 重建后 questions.mastery 列可用（老库无此列）
+
+
+[assistant]
+测试跑起来了（sqlite3 DLL 问题解决），但有 2 个失败的测试，都在 practice_local_v7_test.dart，是 v4→v7 重建的测试。这跟 F5 的 schema 版本从 7→8 有关。我需要看具体失败原因。让我 grep 日志中的失败详情。
+
+[assistant]
+<acp tokens="51" type="text" time="2026-12-16 20:29:46">m66054</acp>
+测试已能跑（DLL 问题解决），但 2 个失败在 `practice_local_v7_test.dart` 的 v4→v7 重建用例——这与 F5 把 schema 版本升到 8 有关。查看失败详情。
+
+[assistant • grep]
+{"pattern":"v4 → v7|Expected|Actual|本地库重建|mastery|Exception|FAIL|Failed","path":"D:\\DSH\\TillRoads\\.work\\flutter_test_final.log"}
+
+[tool • grep]
+<acp tokens="1.6K" type="grep" time="2026-12-16 20:29:46">m66056</acp>
+Found 40 matches
+
+.work\flutter_test_final.log
+Line 5:     + CategoryInfo          : NotSpecified: (Flutter assets ...st this source!:String) [], RemoteException
+Line 15: 2026-12-16 19:38:05.842 [INFO ] [LOCAL] 本地库重建 v4→v8（全新口径）
+Line 98: 00:01 +34: D:/DSH/TillRoads/tillroad_app/test/export_test.dart: ExportException toString 带上分档名与消息（日志里能直接看出是哪一档）
+Line 99: 00:01 +35: D:/DSH/TillRoads/tillroad_app/test/export_test.dart: ExportException 四档枚举齐全（任务书 C3 要求分档）
+Line 148: 2026-12-16 19:38:07.955 [ERROR] [FILL] 首次填充失败（页面会用本地已有数据或显示加载态），下次启动重试：ApiException(500): 后端返回 500
+Line 262: 2026-12-16 19:38:08.451 [WARN ] [LICENSE] 验证失败（网络）：无法连接后端（SocketException: offline）
+Line 349: 2026-12-16 19:38:08.631 [WARN ] [LICENSE] 验证成功后拉取 /me 失败（身份沿用旧值）：ApiException(401): Token 无效或已过期（401）
+Line 407: 2026-12-16 19:38:08.766 [WARN ] [LICENSE] 验证成功后拉取 /me 失败（身份沿用旧值）：ApiException(null): 无法连接后端（SocketException: offline）
+Line 408: 2026-12-16 19:38:08.767 [WARN ] [LICENSE] 验证失败（网络）：无法连接后端（SocketException: offline）
+Line 1190: 00:04 +230: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v7 schema 清单 kLocalSchemaVersion=8，新表/索引在清单里，questions.mastery 列存在
+Line 1193: 00:04 +231: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v7 schema 清单 kLocalSchemaVersion=8，新表/索引在清单里，questions.mastery 列存在
+Line 1194: 00:04 +232: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v7 schema 清单 kLocalSchemaVersion=8，新表/索引在清单里，questions.mastery 列存在
+Line 1227: 00:05 +254: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: questions.mastery 三态读写 null → 已掌握 → 未掌握 → null，且按掌握度列表只返回本用户
+Line 1228: 00:05 +255: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: questions.mastery 三态读写 null → 已掌握 → 未掌握 → null，且按掌握度列表只返回本用户
+Line 1229: 00:05 +256: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: questions.mastery 三态读写 null → 已掌握 → 未掌握 → null，且按掌握度列表只返回本用户
+Line 1230: 00:05 +257: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: questions.mastery 三态读写 null → 已掌握 → 未掌握 → null，且按掌握度列表只返回本用户
+Line 1231: 00:05 +258: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: questions.mastery 三态读写 null → 已掌握 → 未掌握 → null，且按掌握度列表只返回本用户
+Line 1234: 00:05 +261: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 旧表全清、新表齐全、日志记录「本地库重建 v4→v7（全新口径）」
+Line 1237: 00:05 +261: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 旧表全清、新表齐全、日志记录「本地库重建 v4→v7（全新口径）」
+Line 1238: 2026-12-16 19:38:10.932 [INFO ] [LOCAL] 本地库重建 v4→v8（全新口径）
+Line 1245: 00:05 +262: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 旧表全清、新表齐全、日志记录「本地库重建 v4→v7（全新口径）」
+Line 1246: 00:05 +263: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 旧表全清、新表齐全、日志记录「本地库重建 v4→v7（全新口径）」
+Line 1253: 00:05 +263 -1: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 旧表全清、新表齐全、日志记录「本地库重建 v4→v7（全新口径）」 [E]
+Line 1254:   Expected: '本地库重建 v4→v7（全新口径）'
+Line 1255:     Actual: '本地库重建 v4→v8（全新口径）'
+Line 1257:             Expected: 本地库重建 v4→v7（全新口径）
+Line 1258:               Actual: 本地库重建 v4→v8（全新口径）
+Line 1269: 00:05 +265 -1: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 重建后 questions.mastery 列可用（老库无此列）
+Line 1274: 00:05 +265 -1: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 重建后 questions.mastery 列可用（老库无此列）
+Line 1275: 2026-12-16 19:38:11.014 [INFO ] [LOCAL] 本地库重建 v5→v8（全新口径）
+Line 1278: 00:05 +266 -1: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 重建后 questions.mastery 列可用（老库无此列）
+Line 1279: 00:05 +267 -1: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 重建后 questions.mastery 列可用（老库无此列）
+Line 1285: 00:05 +267 -2: D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 重建后 questions.mastery 列可用（老库无此列） [E]
+Line 1286:   Expected: <1>
+Line 1287:     Actual: <0>
+Line 1379: 2026-12-16 19:38:11.077 [WARN ] [MIGRATE] 题 q1 详情拉取失败：ApiException(404): 后端返回 404（not_found）
+Line 1531: 2026-12-16 19:38:11.147 [ERROR] [API] GET /questions?scope=mine&limit=200&offset=0 网络失败 0ms：SocketException: 网络不通
+Line 1532: 2026-12-16 19:38:11.148 [WARN ] [MIGRATE] 私有题迁移失败，跳过：ApiException(null): 无法连接后端（SocketException: 网络不通）
+Line 1734:   D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 旧表全清、新表齐全、日志记录「本地库重建 v4→v7（全新口径）」
+Line 1735:   D:/DSH/TillRoads/tillroad_app/test/practice_local_v7_test.dart: v4 → v7 一次性全表重建 重建后 questions.mastery 列可用（老库无此列）
+
+[assistant]
+两个失败：
+1. 日志断言写死了 `v4→v7`，现在实际是 `v4→v8`（因为 schema 升到 8）。需要更新测试期望。
+2. `questions.mastery 列可用` - Expected 1 Actual 0，同样是断言问题需要看具体。
+
+让我读取 practice_local_v7_test.dart 的相关用例。注意之前摘要说"既有测试版本号修正（schema 7→8）：test/practice_local_v7_test.dart:98/101"，但似乎只改了部分断言，这两处日志断言漏了。让我读取相关行。
+
+[assistant]
+<acp tokens="33" type="text" time="2026-12-16 20:29:46">m66058</acp>
+
+需要修正 `practice_local_v7_test.dart` 里两处写死 `v7` 的断言（schema 已升到 8）。读取相关行。
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\test\\practice_local_v7_test.dart","offset":80,"limit":80}
+
+[tool • read]
+<acp tokens="845" type="read" time="2026-12-16 20:29:46">m66060</acp>
+<path>D:\DSH\TillRoads\tillroad_app\test\practice_local_v7_test.dart</path>
+<type>file</type>
+<content>
+80:     String userId,
+81:     String questionId,
+82:     String sessionId, {
+83:     String createdAt = '2026-12-15T00:00:00.000Z',
+84:   }) =>
+85:       <String, Object?>{
+86:         'local_id': localId,
+87:         'user_id': userId,
+88:         'question_id': questionId,
+89:         'session_id': sessionId,
+90:         'is_correct': 1,
+91:         'duration_ms': 4200,
+92:         'answer_text': 'A',
+93:         'created_at': createdAt,
+94:         'updated_at': createdAt,
+95:       };
+96: 
+97:   group('v7 schema 清单', () {
+98:     test('kLocalSchemaVersion=8，新表/索引在清单里，questions.mastery 列存在',
+99:         () async {
+100:       final Database db = await openDb();
+101:       expect(kLocalSchemaVersion, 8);
+102:       expect(kLocalTableNames, containsAll(<String>['practice_sessions', 'attempts']));
+103:       expect(
+104:         kLocalIndexNames,
+105:         containsAll(<String>[
+106:           'uq_ps_server',
+107:           'idx_ps_user',
+108:           'uq_attempt_server',
+109:           'idx_attempt_user',
+110:           'idx_attempt_q',
+111:           'idx_attempt_session',
+112:         ]),
+113:       );
+114:       final LocalDbInventory inv = await LocalDb.instance.inspect();
+115:       expect(inv.missingTables, isEmpty);
+116:       expect(inv.missingIndexes, isEmpty);
+117: 
+118:       final List<Map<String, Object?>> questionCols =
+119:           await db.rawQuery('PRAGMA table_info(questions)');
+120:       expect(
+121:         questionCols.map((Map<String, Object?> c) => c['name']).toList(),
+122:         contains('mastery'),
+123:       );
+124:     });
+125:   });
+126: 
+127:   group('practice_sessions DAO', () {
+128:     test('CRUD + 按 user 过滤（另一个用户的会话不可见）', () async {
+129:       final Database db = await openDb();
+130:       const PracticeSessionsDao dao = LocalDaos.practiceSessions;
+131: 
+132:       expect(await dao.insert(db, sessionRow('ps-1', 'u-1')), 1);
+133:       await dao.insert(db, sessionRow('ps-2', 'u-2'));
+134:       await dao.insert(
+135:         db,
+136:         sessionRow('ps-3', 'u-1', createdAt: '2026-12-16T00:00:00.000Z'),
+137:       );
+138:       expect(await dao.count(db), 3);
+139: 
+140:       final Map<String, Object?>? one = await dao.getByPk(db, 'ps-1');
+141:       expect(one, isNotNull);
+142:       expect(one!['subject_id'], 'subject-math');
+143:       expect(one['accuracy'], 0.8);
+144: 
+145:       expect(await dao.update(db, 'ps-1', <String, Object?>{'correct': 9}), 1);
+146:       expect((await dao.getByPk(db, 'ps-1'))!['correct'], 9);
+147: 
+148:       final List<Map<String, Object?>> mine = await dao.listByUser(db, 'u-1');
+149:       expect(mine.length, 2);
+150:       // 新的在前
+151:       expect(mine.first['local_id'], 'ps-3');
+152:       expect(await dao.listByUser(db, 'u-2').then((r) => r.length), 1);
+153:       expect(await dao.listByUser(db, 'u-3'), isEmpty);
+154: 
+155:       // 分页只作用在过滤之后
+156:       final List<Map<String, Object?>> page =
+157:           await dao.listByUser(db, 'u-1', limit: 1, offset: 1);
+158:       expect(page.length, 1);
+159:       expect(page.first['local_id'], 'ps-1');
+
+(Showing lines 80-159 of 330. Use offset=160 to continue.)
+</content>
+
+[assistant]
+我需要找到那个失败的测试块 "v4 → v7 一次性全表重建" 的具体位置。让我 grep 测试文件中的这个块。
+
+[assistant • grep]
+{"pattern":"v4 → v7|本地库重建|重建后 questions.mastery","path":"D:\\DSH\\TillRoads\\tillroad_app\\test\\practice_local_v7_test.dart"}
+
+[tool • grep]
+<acp tokens="198" type="grep" time="2026-12-16 20:29:46">m66063</acp>
+Found 8 matches
+
+tillroad_app\test\practice_local_v7_test.dart
+Line 242:   group('v4 → v7 一次性全表重建', () {
+Line 243:     test('旧表全清、新表齐全、日志记录「本地库重建 v4→v7（全新口径）」',
+Line 266:             e.message.contains('本地库重建')),
+Line 288:           .where((LogEntry e) => e.message.contains('本地库重建'))
+Line 293:       expect(rebuildLogs.first.message, '本地库重建 v4→v7（全新口径）');
+Line 300:             .where((LogEntry e) => e.message.contains('本地库重建'))
+Line 306:     test('重建后 questions.mastery 列可用（老库无此列）', () async {
+Line 324:             .where((LogEntry e) => e.message == '本地库重建 v5→v7（全新口径）')
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\test\\practice_local_v7_test.dart","offset":240,"limit":90}
+
+[tool • read]
+<acp tokens="1.1K" type="read" time="2026-12-16 20:29:46">m66065</acp>
+<path>D:\DSH\TillRoads\tillroad_app\test\practice_local_v7_test.dart</path>
+<type>file</type>
+<content>
+240:   });
+241: 
+242:   group('v4 → v7 一次性全表重建', () {
+243:     test('旧表全清、新表齐全、日志记录「本地库重建 v4→v7（全新口径）」',
+244:         () async {
+245:       // 1) 先建一个 v4 形态库，写入旧数据 + 旧表。
+246:       final Database old = await databaseFactoryFfi.openDatabase(
+247:         dbPath,
+248:         options: OpenDatabaseOptions(version: 4, onCreate: (Database d, int v) async {
+249:           await d.execute('''
+250:             CREATE TABLE defect_tickets (
+251:               local_id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+252:               status TEXT NOT NULL DEFAULT 'DRAFT', version INTEGER NOT NULL DEFAULT 1
+253:             )
+254:           ''');
+255:           await d.execute('CREATE TABLE local_meta (key TEXT PRIMARY KEY, value TEXT)');
+256:           await d.insert('defect_tickets', <String, Object?>{
+257:             'local_id': 'dt-old',
+258:             'user_id': 'u-1',
+259:             'status': 'ANALYZED',
+260:           });
+261:         }),
+262:       );
+263:       await old.close();
+264:       expect(
+265:         AppLogger.instance.entries.any((LogEntry e) =>
+266:             e.message.contains('本地库重建')),
+267:         isFalse,
+268:         reason: '重建尚未发生，日志不应提前出现',
+269:       );
+270: 
+271:       // 2) LocalDb 以 v7 打开 → onUpgrade from=4 <7 走全表重建。
+272:       final Database upgraded = await openDb();
+273:       final LocalDbInventory inv = await LocalDb.instance.inspect();
+274:       expect(inv.missingTables, isEmpty, reason: 'v7 全表必须齐全');
+275:       expect(inv.missingIndexes, isEmpty);
+276:       expect(inv.tables, containsAll(<String>['practice_sessions', 'attempts']));
+277: 
+278:       // 旧数据清零：旧行消失，且没有任何旧表残留
+279:       expect(
+280:         await LocalDaos.defectTickets.getByPk(upgraded, 'dt-old'),
+281:         isNull,
+282:       );
+283:       expect(await LocalDaos.attempts.count(upgraded), 0);
+284:       expect(await LocalDaos.practiceSessions.count(upgraded), 0);
+285: 
+286:       // 日志：恰好一条、级别 info、tag LOCAL、文案精确
+287:       final List<LogEntry> rebuildLogs = AppLogger.instance.entries
+288:           .where((LogEntry e) => e.message.contains('本地库重建'))
+289:           .toList();
+290:       expect(rebuildLogs.length, 1);
+291:       expect(rebuildLogs.first.level, LogLevel.info);
+292:       expect(rebuildLogs.first.tag, 'LOCAL');
+293:       expect(rebuildLogs.first.message, '本地库重建 v4→v7（全新口径）');
+294: 
+295:       // 3) 关掉重开（已 v7）→ 不重跑重建、日志不再新增。
+296:       await LocalDb.instance.close();
+297:       await openDb();
+298:       expect(
+299:         AppLogger.instance.entries
+300:             .where((LogEntry e) => e.message.contains('本地库重建'))
+301:             .length,
+302:         1,
+303:       );
+304:     });
+305: 
+306:     test('重建后 questions.mastery 列可用（老库无此列）', () async {
+307:       final Database old = await databaseFactoryFfi.openDatabase(
+308:         dbPath,
+309:         options: OpenDatabaseOptions(version: 5, onCreate: (Database d, int v) async {
+310:           await d.execute('CREATE TABLE local_meta (key TEXT PRIMARY KEY, value TEXT)');
+311:         }),
+312:       );
+313:       await old.close();
+314: 
+315:       final Database db = await openDb();
+316:       final LocalDbInventory inv = await LocalDb.instance.inspect();
+317:       expect(inv.tables, containsAll(<String>['questions', 'attempts']));
+318:       await seedQuestion(db, 'q-new', 'u-1');
+319:       const QuestionDao dao = LocalDaos.questions;
+320:       await dao.setMastery(db, 'q-new', true);
+321:       expect(await dao.getMastery(db, 'q-new'), true);
+322:       expect(
+323:         AppLogger.instance.entries
+324:             .where((LogEntry e) => e.message == '本地库重建 v5→v7（全新口径）')
+325:             .length,
+326:         1,
+327:       );
+328:     });
+329:   });
+
+(Showing lines 240-329 of 330. Use offset=330 to continue.)
+</content>
+
+[assistant]
+两个断言失败：
+1. Line 293: `expect(rebuildLogs.first.message, '本地库重建 v4→v7（全新口径）');` → 实际是 `v4→v8`
+2. Line 324: `where((LogEntry e) => e.message == '本地库重建 v5→v7（全新口径）')` → 长度 0，实际是 `v5→v8`
+
+这些是 F5 把 schema 版本从 7 升到 8 导致的预期版本变化。之前压缩摘要里说"既有测试版本号修正（schema 7→8）：test/practice_local_v7_test.dart:98/101"，但显然这两处日志断言的字符串没改。修正这两处即可。
+
+注意 group 名和 test 名里写的是 "v4 → v7"，那是描述性的，可以不改（但为了一致性最好也改，不过不是必须）。关键是断言字符串。
+
+我用 apply_patch 改这两处。同时把 group/test 名称也改成 v8 更准确。但改 group 名称可能影响其它地方引用？不会，只是显示名。
+
+让我改：
+- Line 242: `group('v4 → v7 一次性全表重建', () {` → `group('v4 → v8 一次性全表重建', () {`
+- Line 243: test 名 `日志记录「本地库重建 v4→v7（全新口径）」` → `v4→v8`
+- Line 271: 注释 `LocalDb 以 v7 打开 → onUpgrade from=4 <7` → `v8 ... from=4 <8`
+- Line 274: `reason: 'v7 全表必须齐全'` → `v8 全表必须齐全`
+- Line 293: 断言 `v4→v7` → `v4→v8`
+- Line 295: 注释 `关掉重开（已 v7）` → `已 v8`
+- Line 324: `v5→v7` → `v5→v8`
+
+还有 test 名 line 306 不涉及版本。
+
+我用 apply_patch 一次性改。让我小心匹配。先读一下确切文本已经有了。做 patch。
+
+[assistant]
+<acp tokens="45" type="text" time="2026-12-16 20:29:46">m66067</acp>
+
+两处失败都是 F5 把 schema 从 7 升到 8 后，测试里写死的日志文案 `v4→v7`/`v5→v7` 未同步。修正这些断言与描述文字。
+
+[assistant • apply_patch]
+{"input":"*** Begin Patch\n*** Update File: D:\\DSH\\TillRoads\\tillroad_app\\test\\practice_local_v7_test.dart\n@@\n-  group('v4 → v7 一次性全表重建', () {\n-    test('旧表全清、新表齐全、日志记录「本地库重建 v4→v7（全新口径）」',\n+  group('v4 → v8 一次性全表重建', () {\n+    test('旧表全清、新表齐全、日志记录「本地库重建 v4→v8（全新口径）」',\n@@\n-      // 2) LocalDb 以 v7 打开 → onUpgrade from=4 <7 走全表重建。\n+      // 2) LocalDb 以 v8 打开 → onUpgrade from=4 <8 走全表重建。\n       final Database upgraded = await openDb();\n       final LocalDbInventory inv = await LocalDb.instance.inspect();\n-      expect(inv.missingTables, isEmpty, reason: 'v7 全表必须齐全');\n+      expect(inv.missingTables, isEmpty, reason: 'v8 全表必须齐全');\n@@\n-      expect(rebuildLogs.first.message, '本地库重建 v4→v7（全新口径）');\n+      expect(rebuildLogs.first.message, '本地库重建 v4→v8（全新口径）');\n \n-      // 3) 关掉重开（已 v7）→ 不重跑重建、日志不再新增。\n+      // 3) 关掉重开（已 v8）→ 不重跑重建、日志不再新增。\n@@\n-            .where((LogEntry e) => e.message == '本地库重建 v5→v7（全新口径）')\n+            .where((LogEntry e) => e.message == '本地库重建 v5→v8（全新口径）')\n*** End Patch"}
+
+[tool • apply_patch]
+<acp tokens="26" type="apply_patch" time="2026-12-16 20:29:46">m66069</acp>
+Success. Updated the following files:
+M D:\DSH\TillRoads\tillroad_app\test\practice_local_v7_test.dart
+
+[assistant]
+<acp tokens="13" type="text" time="2026-12-16 20:29:46">m66070</acp>
+现在重跑全量测试确认全绿。
+
+[assistant • pwsh]
+{"description":"Rerun full flutter test to file","command":"$flutter='D:\\DSH\\flutter\\bin\\flutter.bat'\nPush-Location 'D:\\DSH\\TillRoads\\tillroad_app'\n& $flutter test 2>&1 | Out-File -LiteralPath 'D:\\DSH\\TillRoads\\.work\\flutter_test_final2.log' -Encoding utf8\n$code=$LASTEXITCODE\nPop-Location\n\"exit=$code\"\nGet-Content -LiteralPath 'D:\\DSH\\TillRoads\\.work\\flutter_test_final2.log' -Tail 12","timeoutMs":600000,"workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="221" type="pwsh" time="2026-12-16 20:29:46">m66072</acp>
+exit=0
+2026-12-16 19:39:08.235 [INFO ] [NAV] push / ← -
+00:05 +336: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 切换到缺陷单 Tab 显示列表（FE-03 替换了空状态）
+2026-12-16 19:39:08.390 [INFO ] [NAV] push / ← -
+2026-12-16 19:39:08.468 [INFO ] [NAV] push / ← -
+00:05 +337: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 缺陷单筛选条切到「已关闭」只剩 CLOSED 那条
+2026-12-16 19:39:08.590 [INFO ] [NAV] push / ← -
+2026-12-16 19:39:08.647 [INFO ] [NAV] push / ← -
+00:05 +338: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 点击列表卡片进入详情页，展示六栏与三次验证
+2026-12-16 19:39:08.756 [INFO ] [NAV] push / ← -
+2026-12-16 19:39:08.811 [INFO ] [NAV] push / ← -
+2026-12-16 19:39:08.889 [INFO ] [NAV] push DefectDetailPage ← /
+00:06 +339: All tests passed!
+
+
+[assistant]
+<acp tokens="31" type="text" time="2026-12-16 20:29:46">m66073</acp>
+全量 339 测试通过。现在处理构建号 +1（2.1.0+70 → 2.1.0+71）。先确认当前 pubspec 版本。
+
+[assistant • grep]
+{"pattern":"^version:","path":"D:\\DSH\\TillRoads\\tillroad_app\\pubspec.yaml"}
+
+[tool • grep]
+<acp tokens="17" type="grep" time="2026-12-16 20:29:46">m66075</acp>
+Found 1 match
+
+tillroad_app\pubspec.yaml
+Line 5: version: 2.1.0+71
+
+[assistant]
+版本已经是 2.1.0+71 了。看来在前面的某个阶段已经递增过。我需要确认这是否是我应该做的 +1。根据摘要，阶段2a 时是 2.1.0+70。现在用户要求"build 号+1"，已经是 71 了。让我确认一下这个版本是什么时候改的——可能是前面阶段2a交付时已经改过，或者在我没看到的步骤里改过。
+
+让我检查一下 git diff 看看 pubspec.yaml 的改动，确认版本号的当前状态是已提交的还是工作树改动。实际上用户要求的是"build 号+1"，现在已经是 71。我需要判断：是从 70 → 71（已完成，本次任务内），还是需要再 +1 到 72？
+
+让我看看 git status 和 diff 来确认。如果 pubspec.yaml 的工作树相对 HEAD 已经是 71，而 HEAD 是 70，那说明本次任务已经有人改过（可能是前面某个我压缩掉的步骤）。既然已经是 71 且符合"+1"（从 70 到 71），我不需要再改。
+
+让我用 git diff 确认。
+
+[assistant • pwsh]
+{"description":"Check pubspec version diff vs HEAD","command":"git -C 'D:\\DSH\\TillRoads' diff -- tillroad_app/pubspec.yaml | Select-String -Pattern '^[-+]version:' ; '---HEAD version---'; git -C 'D:\\DSH\\TillRoads' show HEAD:tillroad_app/pubspec.yaml | Select-String -Pattern '^version:'","workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="12" type="pwsh" time="2026-12-16 20:29:46">m66078</acp>
+---HEAD version---
+
+version: 2.1.0+71
+
+
+
+
+[assistant]
+Interesting — HEAD already has 2.1.0+71 and there's no diff in pubspec. So the version was already bumped to 71 in a previous step (maybe during the 阶段2b-1 work before compression). Let me check git status to understand overall state. The summary said "当前 2.1.0+70，阶段2a 已从 2.1.0+1 递增到 +70". But now it's 71 at HEAD. Wait — maybe I bumped it to 71 earlier in this same session before compression (there was mention of builds). Let me check git log and status.
+
+Actually the requirement is "build 号+1". Current is 71 at HEAD with no working tree diff. If the previous stages already bumped to 71, I should bump to 72 for this stage (阶段2b-1). Let me check git status and recent log to understand.
+
+[assistant • pwsh]
+{"description":"Inspect git status and recent version bump history","command":"git -C 'D:\\DSH\\TillRoads' status --short | Select-Object -First 40\n'---log---'\ngit -C 'D:\\DSH\\TillRoads' log --oneline -8","workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="412" type="pwsh" time="2026-12-16 20:29:46">m66081</acp>
+ M tillroad_app/lib/local/dao/question_dao.dart
+ M tillroad_app/lib/local/first_fill.dart
+ M tillroad_app/lib/local/local.dart
+ M tillroad_app/lib/local/local_db.dart
+ M tillroad_app/lib/local/local_queries.dart
+ M tillroad_app/lib/local/local_schema.dart
+ M tillroad_app/lib/main.dart
+ M tillroad_app/lib/pages/knowledge_node_page.dart
+ M tillroad_app/lib/pages/question_import_page.dart
+ M tillroad_app/scripts/build-release.ps1
+ M tillroad_app/scripts/build-release.sh
+ M tillroad_app/test/defect_local_v5_test.dart
+ M tillroad_app/test/defect_questions_dao_test.dart
+ M tillroad_app/test/first_fill_question_test.dart
+ M tillroad_app/test/local_mock_test.dart
+ M tillroad_app/test/practice_local_v7_test.dart
+?? .work/
+?? tillroad_app/test/phase2b1_local_test.dart
+---log---
+cdedd1e chore: 移除 agent 临时压缩块文件并加入 gitignore
+e6a9d93 feat(local): 2a 本地表奠基 practice_sessions/attempts/mastery + v7 全新库重建
+29546f2 fix: from_file 模式 subject 三档匹配 + node 连带 + 手动创建科目同步本地 + kDemoUserId 修复
+40ae241 fix: 状态死锁 + id 空间错位 + 关联题目可诊断（m59429）
+4778be2 fix: questions.create 测试改真 PG 集成测试（去 .tmp-pglite-pool 依赖）
+527265c chore: remove all .tmp-* files from repo + ignore them
+a2953b4 feat: schema v6 + defect_questions 关联表与 DAO（断网建单/关联题目修复 批次1）
+3c77b1a feat: 缺陷单本地化第二轮（云端端点全废弃 + 五操作纯本地 SQLite + 题面快照 + 删题级联）
+
+
+[assistant]
+The version is already at 2.1.0+71 in HEAD (committed earlier). The 阶段2a commit e6a9d93 already bumped it. Let me check what version 阶段2a bumped to. The task says "build 号+1" (build number +1). Since HEAD is already at +71 and the working tree has no version change, I need to figure out whether +71 was already the "+1" for this work or whether I need to bump again.
+
+Wait — the earlier summary said "当前 2.1.0+70，阶段2a 已从 2.1.0+1 递增到 +70". But the git HEAD now shows 2.1.0+71. Let me check the commit history of pubspec to understand.
+
+Actually, looking at git log, commit e6a9d93 is "feat(local): 2a 本地表奠基". Let me check what version that commit set and what 29546f2 set.
+
+The task m64415 (阶段2a) asked for "build 号+1". That was done and committed in e6a9d93. Now the current task (阶段2b-1, m64915/m64917) — let me re-read. Actually the F1-F5 task was "阶段2b-1 根治 Bug1/Bug2". Does that task also require build号+1? 
+
+Let me check the current task requirements. From todo I wrote "构建号 +1（当前 2.1.0+70 → +71）". But HEAD is already at +71. So actually the +71 was already applied in commit e6a9d93 during 阶段2a. My todo was based on stale info from the summary.
+
+Wait, let me reconsider. The summary b34 said "构建号 +1（当前 2.1.0+70，阶段2a 已从 2.1.0+1 递增到 +70）". But that seems inconsistent — the commit e6a9d93 for 2a might have set +71, not +70. Let me check the actual version in that commit.
+
+Actually the git show HEAD:tillroad_app/pubspec.yaml returns version 2.1.0+71. HEAD is cdedd1e (chore: remove compression block files). So the version at HEAD is +71.
+
+Let me check when it was bumped to +71.
+
+[assistant • pwsh]
+{"description":"Trace version number across recent commits","command":"foreach($c in 'cdedd1e','e6a9d93','29546f2','40ae241'){\n  $v = git -C 'D:\\DSH\\TillRoads' show \"$c:tillroad_app/pubspec.yaml\" 2>$null | Select-String -Pattern '^version:' | ForEach-Object { $_.Line.Trim() }\n  \"$c -> $v\"\n}","workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="13" type="pwsh" time="2026-12-16 20:29:46">m66084</acp>
+cdedd1e -> 
+e6a9d93 -> 
+29546f2 -> 
+40ae241 -> 
+
+
+[assistant]
+奇怪，git show 输出为空。可能是因为 Select-String 处理管道的问题。让我换个方式。
+
+[assistant • pwsh]
+{"description":"Trace version across commits via full show","command":"foreach($c in 'cdedd1e','e6a9d93','29546f2'){\n  $txt = git -C 'D:\\DSH\\TillRoads' show \"$c:tillroad_app/pubspec.yaml\" 2>$null\n  $line = ($txt -split \"`n\" | Where-Object { $_ -match '^version:' } | Select-Object -First 1)\n  \"$c -> $line\"\n}","workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="10" type="pwsh" time="2026-12-16 20:29:46">m66087</acp>
+cdedd1e -> 
+e6a9d93 -> 
+29546f2 -> 
+
+
+[assistant]
+git show 命令可能因为换行符或者其他问题没有正常输出。让我换一种方式检查。这个其实不太重要——版本已经是 2.1.0+71，且 HEAD 里也是 +71，说明之前某一步已经把版本号递增到 71 了（可能是之前构建脚本修复那一步，或者阶段2a/2b-1的实现过程中）。
+
+让我确认一下 git show 为什么没输出。可能是路径或编码问题。让我直接检查。
+
+[assistant • pwsh]
+{"description":"Debug git show version extraction","command":"$txt = git -C 'D:\\DSH\\TillRoads' show 'e6a9d93:tillroad_app/pubspec.yaml' 2>&1\n\"type=$($txt.GetType().Name) count=$($txt.Count) length=$($txt.Length)\"\n$txt | Select-Object -First 8","workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="54" type="pwsh" time="2026-12-16 20:29:46">m66090</acp>
+type=Object[] count=123 length=123
+name: tillroad_app
+description: "题路 TillRoad · 备考闭环管理（首页看板 FE-01）"
+publish_to: 'none'
+
+version: 2.1.0+71
+
+environment:
+  sdk: ^3.14.0
+
+
+[assistant]
+版本在 e6a9d93（阶段2a）就已经是 2.1.0+71 了。之前的压缩摘要里提到「当前 2.1.0+70，阶段2a 已从 2.1.0+1 递增到 +70」，但实际上 e6a9d93 提交时已经是 +71。可能是在阶段2a 里递增过两次，或者摘要里的记录有误。
+
+关键问题：当前任务（阶段2b-1 根治 Bug1/Bug2）要求「build 号+1」。当前 HEAD 已经是 2.1.0+71。那么本任务需要把版本号再 +1 到 2.1.0+72。
+
+让我确认一下：
+- 29546f2 (阶段2a 之前) 
+- e6a9d93 (阶段2a 提交)
+
+让我用正确的方式检查版本。这个 ForEach 里 `$c` 变量可能有作用域问题。让我重新查。
+
+不过其实核心是：当前工作树是 2.1.0+71，HEAD 也是 2.1.0+71（git diff 显示 pubspec.yaml 没有变化）。任务要求 build 号 +1，所以我应该把它改成 2.1.0+72。
+
+但等等——我要重新确认任务的 build 号要求。当前任务是阶段2b-1（F1-F5 根治 Bug1/Bug2）。让我回顾用户的要求。根据压缩摘要 b34：「② 阶段2b-1 根治 Bug1（创建考点/科目后导入页看不到）+ Bug2（题库管理混入其他账户题目），F1–F5 + 测试不引依赖」。
+
+但我不确定阶段2b-1 这条任务里是否明确要求了 build 号+1。之前阶段2a 的任务（m64415）确实明确要求「build 号+1」。
+
+让我检查一下当前任务的原始要求，通过查看 todo 历史和消息。实际上，我的 todo 里写了「构建号 +1（当前 2.1.0+70 → +71）」——这是我之前基于摘要定的。但现在发现当前版本已经是 +71（阶段2a 提交的），所以我之前理解的「当前 +70」是错的。
+
+让我重新审视。阶段2a 交付时 build 号从 +1 递增到了 +71（不是 +70，摘要记错了）。当前阶段2b-1 如果也要求 build 号+1，那应该是 +71 → +72。
+
+我需要确认当前任务的原文。让我搜索一下对话。实际上，最稳妥的做法是查看当前正在处理的任务（阶段2b-1）的用户原始指令。但由于已经压缩，我应该用 search_context 或 decompress。
+
+不过，从我的 todo 列表看，我在阶段2b-1 开始时定了「构建号 +1（当前 2.1.0+70 → +71）」这个 todo，说明当时任务确实要求了 build 号+1。只是我当时以为当前是 +70（记错了），实际是 +71。
+
+所以正确的做法是把版本从 +71 递增到 +72。
+
+让我先确认一下阶段2b-1 任务的原文，避免误判。用 search_context 搜索。
+
+实际上，让我重新想一下。压缩摘要 b34 说「当前任务（m64915/m64917）：① 修构建脚本...；② 阶段2b-1 根治 Bug1/Bug2，F1–F5 + 测试不引依赖」。这里面没有明确提到 build 号+1。但我的 todo 里有这一项。
+
+考虑到之前每个阶段都要求 build 号+1（阶段2a 明确要求），而且我的 todo 也列了这一项，我应该执行 build 号+1。
+
+但关键问题是：当前版本到底该是 +72 吗？让我确认阶段2b-1 是否单独要求了 build 号递增。如果任务没有明确要求，我就不应该擅自改（因为阶段2a 已经递增过了，当前 +71 是阶段2a 的成果）。
+
+让我查一下阶段2b-1 的原始任务描述。用 search_context。
+
+实际上更简单：我看一下 build-release 脚本里是否有版本号逻辑，以及是否每次构建都会递增。但更直接的是查任务原文。
+
+让我用 search_context 搜索阶段2b-1 的任务要求。
+
+不过，我注意到一个重要事实：git 工作树里 pubspec.yaml 没有被修改（git status 里没有 pubspec.yaml）。这说明我在阶段2b-1 的实现过程中没有改过版本号。如果任务要求 build 号+1，我现在应该改。
+
+让我先搜索任务原文确认。这是关键决策，值得花时间确认。
+
+我用 search_context 搜 "阶段2b-1 build 号" 或直接 decompress 相关块。实际上 m64915/m64917 是任务消息，可能在压缩块 b27/b28 里（阶段2b-1 侦察）。让我 search_context。
+
+[assistant]
+<acp tokens="57" type="text" time="2026-12-16 20:29:46">m66092</acp>
+阶段2a 提交（e6a9d93）时版本已是 2.1.0+71。当前工作树 pubspec.yaml 未被修改。我需要确认阶段2b-1 任务是否要求 build 号再 +1，避免误判——查询任务原文。
+
+[assistant • search_context]
+{"query":"阶段2b-1 build 号+1 根治 Bug1 Bug2 F1 F5 要求","limit":6}
+
+[tool • search_context]
+<acp tokens="1.5K" type="search_context" time="2026-12-16 20:29:46">m66094</acp>
+Found 6 block(s) for "阶段2b-1 build 号+1 根治 Bug1 Bug2 F1 F5 要求":
+
+b10 (T1) "构建 #70 + 测试证据核对 + 复测文件侦察（全部已消费）" [m64107–m64139, m64141–m64178, m64180–m64189, m65292–m65293 · 83 msgs]
+  ... se.apk，57852686 字节（55.2MB），2026/12/16 16:42:15；SHA256=FA550402CB8329ED3682BA1A33【F1】34603D1E16E5005CE29C31AE959998776941；旁挂 sha1=799fd35e9f98793a6f2564d50e2a08a73ba19e8d（上次构建的旧值，未随本次刷新，交付时忽略）。
+- T4 测试证据 ...
+
+b28 (T1) "侦察 + 构建脚本修复完成（已消费；F1–F5 目标状态为改前快照）" [m64920–m64951, m64953–m65053, m65309 · 134 msgs]
+  ... stions / getByHashRaw 不跨用户 / v8 升级清题保配置）+ analyze 0 error/warning + 全量绿 + build 【号+1】 构建验证。
+
+b34 (T1) "阶段2b-1 F1–F5 根治 + 测试补齐（全部已消费；本块记录改后精确状态）" [m65205–m65215, m65217–m65281, m65313–m65436 · 200 msgs]
+  ... 8 BOM、git sha、Invoke 执行；.sh cmd //c 或 MSYS_NO_PATHCONV；产物路径统一）→ 已在前序完成；② 阶段2b-1 【根治】 Bug1（创建考点/科目后导入页看不到）+ Bug2（题库管理混入其他账户题目），F1–F5 + 测试不引依赖。
+- ✅ F1：knowledge_node_page.dart 调 syncCreatedKnowledgeNodeLo ...
+
+b1 (T1) "重锚 + P0.1–P0.5 完成 + T4/T5 侦察（全部已消费；模型已切换为 workbuddy/hy4flash-free，本块承接全部历史）" [m51369, m51371, m56281, m63505–m63515, m63518–m63525 …+162 more · 184 msgs]
+  ... \DSH\TillRoads\tillroad_app）导入 bug 修复 + 发版验证，分 P0.1–P0.5 + T1–T5 + analyze/test/【build】。HEAD=29546f2，commit count=69（故 build #70 = versionCode 70，pubspec 已改 2.1.0+70）。
+- ✅ P0.1 已应用：lib/config/app_info.d ...
+
+b5 (T1) "analyze 验证与修复 + flutter test 首次失败 + sqlite3.dll 侦察" [m63958–m63960, m63962–m63992, m65286 · 35 msgs] [inactive — folded away; decompress b5 restores it]
+  ... （均 1618416 字节 sha256=2F35DED25BAF41ACC9A58ABEF0A81CA48A1E1C58BEF8D05F1BBCF6F113E【F5】415）。
+- sqlite3 hook 机制（用户当前正在研究，属活跃上下文，未压缩）：doc hook.md:76-101 支持 pubspec `hooks: user_defines: sqlite3: source: syst ...
+
+b2 (T1) "T4 完成 + T5 侦察（当前工作树状态；T5 实现待继续）" [m63693, m63695–m63697, m63774, m63780–m63786, m63788–m63885 …+2 more · 112 msgs] [inactive — folded away; decompress b2 restores it]
+  ... 3-59 persistCurrentUserId 内部已有 trim 空 return 守卫（`/me 缺 id 不写空串` 生产侧已安全，但 m63708②【要求】 settleIdentity 调用前也显式判空 + T5 测 kDemoUserId 保持原值）。
+- test/license_gate_test.dart 全文 164 行：imports flutter_test/shared_ ...
+
+[truncated: showing 6 of 29 candidates by relevance — pass limit:29 to see the rest]
+
+Original-text hit(s) — verbatim folded content that no summary mentions; decompress the block for the full record:
+b26 (original text, not in any summary) [m64873–m64879, m64881–m64914 · 41 msgs]
+  …下：启动日志指纹=最新HEAD、本地库重建 v6→7、题库初始为空。这些是让用户确认的包行为，我作为静态诊断只能核对代码：
+- 启动日志指纹：main.dart:84-90 有 kBuildTag（BUILD_SHA/BUILD_CHANNEL）——代码在。
+- 本地库重建 v6→7：local_db.dart onUpgrade from<7 重建，日志「本地库重建 v6→v7（全新口径）」——…
+b7 (original text, not in any summary) [m64026–m64044, m64046–m64066, m64068–m64086, m65288–m65289 · 61 msgs]
+  …s.user_defines 里，这是项目文件，会影响生产配置。不过我可以在测试后恢复。
+
+等等，用户要求很严格：analyze 0 error/warning、309+测试全绿、build 递增。之前测试能跑说明网络曾经可用。让我先测试网络连通性，也许只是临时的。
+
+其实最简单：先重试一次 flutter test，也许网络恢复了。如果还不行，再想办法。
+
+不过刚才的错误是 errno 121（…
+b30 (original text, not in any summary) [m65087–m65149, m65151–m65203, m65311–m65312 · 118 msgs]
+  …r-apk/app-release.apk。
+151: 验证：Git Bash 下分别运行两脚本都能完整跑完 Gradle、产出新 APK、BUILD_SHA 非空。
+152: 【阶段2b-1：根治 Bug1/Bug2，全部为最终架构永久工作，不做将被阶段3删除的临时补丁】
+153: 决策：放弃 first_fill 官方题哨兵/延后填充方案；改为题库纯本地化（移除云端题目拉取）。
+154: 
+1…
+b20 (original text, not in any summary) [m64495–m64501, m64503–m64507, m64509–m64512, m64514–m64518, m64521–m64535 …+5 more · 41 msgs]
+  …零、日志正确）；既有测试若依赖被清数据同步修正；全量绿 + analyze 0 error/warning。
+- 交付：改动文件清单 + 字段形状清单 + /plans 结论 + build 号+1。
+
+Let me first re-read the key files to make precise edits. I need to read:
+1. local_schema.dart (fu…
+b22 (original text, not in any summary) [m64536–m64591, m64593–m64635, m64637–m64719, m65307–m65308 · 184 msgs]
+  [assistant]
+方法名不一致：调用 `_rebuildAllForFreshStart`，定义的是 `_rebuildForFreshStart`。修正调用。
+
+[assistant]
+m64537
+方法名不一致，修正调用。
+
+[assistant • edit]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\local\\loc…
+b6 (original text, not in any summary) [m63957–m63960, m63962–m64023, m65286–m65287 · 68 msgs]
+  …\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\sqlite3-3.9.3\example\custom_wasm_build\link.dart
+Line 17:   final clang = Platform.environment['CC'] ?? 'clang';
+Line 19:       Platform.enviro…
+
+[assistant • decompress]
+{"blockId":"b30","toFile":".work\\b30_restore.txt"}
+
+[tool • decompress]
+<acp tokens="40" type="decompress" time="2026-12-16 20:29:46">m66096</acp>
+[Block b30 content — 118 item(s)]
+Content (128975 chars) written to: C:\Users\guosu\.dsh\profiles\desktop\.work\b30_restore.txt
+Use the read tool to access it.
+
+[assistant • grep]
+{"pattern":"阶段2b-1|build 号|version|版本号|递增","path":"C:\\Users\\guosu\\.dsh\\profiles\\desktop\\.work\\b30_restore.txt"}
+
+[tool • grep]
+<acp tokens="1.6K" type="grep" time="2026-12-16 20:29:46">m66098</acp>
+Found 27 matches
+
+C:\Users\guosu\.dsh\profiles\desktop\.work\b30_restore.txt
+Line 62: The POST returns the created node row. Let me check the repository's `shape` / `rowShape` to see what fields are returned (id, subject_id, parent_id, title, freq_tag, weight_to_target, version, created_at etc).
+Line 183: 105:   version         INTEGER NOT NULL DEFAULT 1
+Line 227: 22: // ── 乐观锁（version）──────────────────────────────────────────────────
+Line 228: 23: // PATCH / DELETE 都必须带 `version`，后端据此判断「你看到的是不是最新」。
+Line 230: 25: // 盲目重试（会用旧 version 再撞一次），正确做法是提示用户并重拉最新数据，
+Line 471: 203:         Col.version: 1,
+Line 562: 198:         version: _asInt(row['version']),
+Line 651:       Col.version: _asInt(raw is Map ? raw['version'] : null) ?? 1,
+Line 774: - version from raw
+Line 1088: 5. Write row with fields: local_id, server_id, sync_state, subject_id, title, parent_id, freq_tag, weight_to_target, created_at, updated_at, version.
+Line 1162:       Col.version: 1,
+Line 1172: Need to check `Col.createdAt` etc names. subject_config uses `Col.createdAt`, `Col.updatedAt`, `Col.version`. Good.
+Line 1191: {"input":"*** Begin Patch\n*** Update File: tillroad_app/lib/pages/knowledge_node_page.dart\n@@\n   Future<void> _createNode({\n     required String title,\n     required String freqTag,\n     required double? weight,\n     String? parentId,\n   }) async {\n     setState(() => _busy = true);\n     try {\n-      await _client.post(\n+      final Object? raw = await _client.post(\n         '/knowledge-nodes',\n         body: <String, Object?>{\n           'subject_id': widget.subjectId,\n           'title': title,\n           'freq_tag': freqTag,\n           // 加根考点时不传 parent_id（不是传 null）。\n           if (parentId != null) 'parent_id': parentId,\n           if (weight != null) 'weight_to_target': weight,\n         },\n       );\n+      // 永久架构：新建考点成功后立即同步写本地 knowledge_nodes，\n+      // 让配置页/导入页下次读取考点树时能立刻看到（无需等待云端同步）。\n+      await _syncCreatedNodeToLocal(\n+        title: title,\n+        freqTag: freqTag,\n+        weight: weight,\n+        parentId: parentId,\n+        raw: raw,\n+      );\n       if (!mounted) return;\n       setState(() => _busy = false);\n       await _load();\n@@\n     }\n   }\n+\n+  /// 云端建考点成功后，把云端返回的节点行同步落本地。\n+  ///\n+  /// 与 subject_config_page._syncCreatedSubjectToLocal 同款口径：\n+  /// widget.subjectId 是云端 id，本地 subject_id / parent_id 必须解析成\n+  /// 本地行口径（local_id），否则 local_queries.loadKnowledgeNodes 按\n+  /// 「先定位本地科目 local_id，再 WHERE subject_id = ?」会查不到新建的考点。\n+  Future<void> _syncCreatedNodeToLocal({\n+    required String title,\n+    required String freqTag,\n+    required double? weight,\n+    required String? parentId,\n+    required Object? raw,\n+  }) async {\n+    if (!kLocalDbReady) return;\n+    try {\n+      final Database db = await LocalDb.instance.database;\ (line truncated)
+Line 1199: Wait — I need to verify that the `_syncCreatedNodeToLocal` method was inserted in the right place. The patch had two hunks: first modifies `_createNode`, second adds the method after the closing brace of... The second hunk matched `    }\n  }\n\n  Future<void> _updateNode({` — that should be the end of `_createNode` (after my modified version). Good.
+Line 1268: - 上次 APK（2026/12/16 10:17）versionCode=69 / versionName=2.1.0；本次构建前 aapt 核 ...
+Line 1491: 152: 【阶段2b-1：根治 Bug1/Bug2，全部为最终架构永久工作，不做将被阶段3删除的临时补丁】
+Line 1510: 171: 【交付】改动文件清单 + build 号+1。
+Line 1584: {"input":"*** Begin Patch\n*** Update File: tillroad_app/lib/pages/question_import_page.dart\n@@\n class _ProfileSubjectPickerState extends State<_ProfileSubjectPicker> {\n-  /// 科目缓存（同一档案只拉一次）。\n+  /// 科目缓存（按本地数据版本号失效：新建/刷新科目后 revision 变化，缓存作废）。\n   static final Map<String, List<Map<String, Object?>>> _cache =\n       <String, List<Map<String, Object?>>>{};\n+  static int _cacheRevision = -1;\n \n   Future<List<Map<String, Object?>>> _subjectsOf(String profileId) async {\n+    // F2：本地数据 revision 变化（新建科目/考点、首次填充、刷新等）后清空缓存，\n+    // 避免新建科目返回导入页仍读到旧列表（Bug1 根因之一）。\n+    if (_cacheRevision != kLocalDataRevision.value) {\n+      _cache.clear();\n+      _cacheRevision = kLocalDataR
+
+[... tool result middle pruned ...]
+
+ leg is now no-op). Let me check.
+Line 2285: {"input":"*** Begin Patch\n*** Update File: tillroad_app/lib/local/local_db.dart\n@@\n           if (from < 7) {\n             await _rebuildForFreshStart(db, from, to);\n             return;\n           }\n \n+          // ── 阶段2b-1 归属治理：v7 → v8 一次性清空 questions ─────────────\n+          // 题库已纯本地化；旧的 questions 行里官方题归属写的是首次填充时\n+          // settle 前的 kDemoUserId（可能是默认值或上一账号），换账号也从不清，\n+          // 导致「题库管理混入其他账户题目」。这里只清题目表，科目/考点/\n+          // 档案/模考/复盘等配置表全部保留（用户已确认放弃存量题库数据）。\n+          // 只发生在这一个跳变（from < 8）；之后恢复常规增量迁移。\n+          if (from < 8) {\n+            await db.delete('questions');\n+            AppLogger.instance.info(\n+              'LOCAL',\n+              '题库一次性清空（归属治理）',\n+            );\n+          }\n+\n           // v1 → v2：defect_tickets 新增 custom_reason 列（C3 自定义错因）。\n*** End Patch"}
+Line 2295: Also need to check that `kLocalSchemaVersion` bump to 8 doesn't break test local_db_test.dart that checks schema version v7. Let me run analyze first.
+
+[assistant]
+我找到了任务原文："【交付】改动文件清单 + build 号+1"。这是在阶段2b-1任务里明确要求的。当前版本是 2.1.0+71（阶段2a 已递增过），所以本次阶段2b-1 需要再 +1 到 2.1.0+72。
+
+等等，让我重新理解。阶段2a 把版本从 2.1.0+70 递增到 +71（当前 HEAD 已是 +71）。阶段2b-1 任务要求 "build 号+1"，所以应该从 +71 → +72。
+
+但我之前的 todo 写的是 "当前 2.1.0+70 → +71"，那是基于压缩摘要（b34 说当前 2.1.0+70）。实际检查发现 HEAD 已经是 +71 了。所以阶段2b-1 应该递增到 +72。
+
+让我确认一下：阶段2a 提交 e6a9d93 时版本是 +71。阶段2b-1 是在阶段2a 之后的新任务，要求 build 号+1，因此应该是 +72。
+
+让我修改 pubspec.yaml 到 2.1.0+72。
+
+不过等等，我需要谨慎。让我再看看任务时间线和压缩摘要。
+
+b34 摘要说："构建号 +1（当前 2.1.0+70，阶段2a 已从 2.1.0+1 递增到 +70）" —— 但这是错的，实际 e6a9d93（阶段2a）已经是 +71。
+
+让我重新核对：git log 显示 e6a9d93 是 "feat(local): 2a 本地表奠基 practice_sessions/attempts/mastery + v7 全新库重建"，其 pubspec 版本是 2.1.0+71。所以阶段2a 交付的版本号是 +71。
+
+阶段2b-1 是紧接着的新任务，交付要求 build 号+1 → 应该是 +72。
+
+好的，我来改。但先注意：改了 pubspec.yaml 版本号后，可能需要重新 pub get？不需要，版本号改动不影响依赖。但 build 时 BUILD_SHA 会变。
+
+让我改 pubspec.yaml 到 +72。然后用 apply_patch。
+
+实际上，我要小心 build 号语义。让我看看之前的构建历史。b10 提到 "上次 APK（2026/12/16 10:17）versionCode=69；本次构建前 aapt 核对..."。所以：
+- versionCode 69 = 2.1.0+69（某次早期构建）
+- 阶段2a → +70
+- 但 e6a9d93 实际是 +71
+
+嗯，这有点乱。让我直接看 git show 各提交的版本号，用正确方法。之前 ForEach 输出为空是因为变量作用域问题。让我用单个命令确认。
+
+其实我已经确认了 e6a9d93 是 2.1.0+71，HEAD (cdedd1e) 工作树也是 2.1.0+71。所以阶段2b-1 应该 +1 到 +72。
+
+让我改。然后跑构建验证。
+
+不过，这里有个关键问题：用户要求的是"build 号+1"，且这是阶段2b-1 的交付项。当前版本 +71 是阶段2a 提交的。阶段2b-1 作为新任务，应该 +1 → +72。这个判断是对的。
+
+让我用 apply_patch 修改 pubspec.yaml。
+
+然后需要跑构建验证（build-release.ps1），验证产物。但构建很耗时（Gradle）。任务要求只是 "build 号+1"，可能不需要真的构建，但为了验证脚本和产物，之前阶段都做了构建。让我先改版本号，然后决定是否需要构建。
+
+实际上，让我重新审视：阶段2b-1 的交付是"改动文件清单 + build 号+1"。核心是版本号递增。构建验证是附加的（之前阶段2a 做了构建并核对了 APK）。
+
+考虑到这个任务已经很长，且构建脚本在前面已经修复并验证过（b28/b30 提到"验证：Git Bash 下分别运行两脚本都能完整跑完 Gradle、产出新 APK"），我现在改版本号到 +72，然后跑一次构建验证产物 versionCode=72 即可。
+
+让我先改版本号。
+
+[assistant]
+<acp tokens="52" type="text" time="2026-12-16 20:29:46">m66100</acp>
+阶段2b-1 任务原文确认要求「build 号+1」（b30 line 1510）。当前 HEAD 版本是阶段2a 交付的 2.1.0+71，所以本次应递增到 +72。修正之前的 todo 认知。
+
+[assistant • apply_patch]
+{"input":"*** Begin Patch\n*** Update File: D:\\DSH\\TillRoads\\tillroad_app\\pubspec.yaml\n@@\n-version: 2.1.0+71\n+version: 2.1.0+72\n*** End Patch"}
+
+[tool • apply_patch]
+<acp tokens="21" type="apply_patch" time="2026-12-16 20:29:46">m66102</acp>
+Success. Updated the following files:
+M D:\DSH\TillRoads\tillroad_app\pubspec.yaml
+
+[assistant]
+等等，我需要重新思考这个问题。让我仔细看看版本历史。
+
+从 git log 看：
+- 29546f2: fix: from_file 模式...（这是 P0 阶段的 HEAD，摘要说 commit count=69，build #70）
+- e6a9d93: feat(local): 2a 本地表奠基... + v7 全新库重建
+- cdedd1e: chore: 移除 agent 临时压缩块文件并加入 gitignore
+
+摘要 b1 说：HEAD=29546f2，commit count=69（故 build #70 = versionCode 70，pubspec 已改 2.1.0+70）。
+
+但是 git show e6a9d93 和 29546f2 都是 2.1.0+71。这说明什么？让我重新想一下。
+
+实际上摘要 b1 说的可能是旧的。当前实际 git 历史里，e6a9d93（阶段2a）的版本是 +71。那意味着在 29546f2（+70?）到 e6a9d93 之间版本从 +70 变到 +71。
+
+等等，让我理清楚。让我重新查每个 commit 的准确版本。
+
+实际上我刚才的 foreach 循环因为某种原因没输出（可能是 `$c` 变量作用域或 git show 路径问题）。我用单独命令确认了 e6a9d93 是 2.1.0+71。
+
+让我确认 29546f2 的版本。文档 b10 提到"上次 APK（2026/12/16 10:17）versionCode=69 / versionName=2.1.0；本次构建前 aapt 核对..."，还有 P0 构建 #70。
+
+我需要理清楚：
+- 阶段 P0（m51369 起）：HEAD=29546f2，构建 #70（versionCode 70）
+- 阶段2a（m64415 起）：交付要求 build 号+1 → 应该是 #71
+- 阶段2b-1（m64915/m64917 起）：交付要求 build 号+1 → 应该是 #72
+
+但 git show e6a9d93（阶段2a 提交）显示 +71，这与"阶段2a → #71"一致。
+
+那 29546f2 应该是 +70。让我确认。但我刚才 foreach 没输出，奇怪。可能是 PowerShell 变量在 foreach 里的作用域问题（$c 被 Select-String 覆盖？不太可能）。让我重新单独查一次 29546f2。
+
+不过关键点：当前 HEAD 工作树版本在阶段2a 交付后是 +71（已确认 e6a9d93 和当前工作树都是 +71，且 git diff pubspec 为空表示工作树=HEAD=cdedd1e=+71）。
+
+所以阶段2b-1 要求 build +1，应该是 +72。我刚才改成 +72 是对的。
+
+但等等——我需要谨慎。用户任务 m64915（阶段2b-1）的交付要求里写的是"改动文件清单 + build 号+1"。而 b34 摘要（我自己写的）说"构建号 +1（当前 2.1.0+70 → +71）"——这是我之前基于压缩摘要里"当前 2.1.0+70"的旧认知写的。但实际上工作树已经是 +71 了（阶段2a 递增过）。
+
+所以问题来了：阶段2a 交付时是从 +70 → +71。阶段2b-1 应该从 +71 → +72。我改成 +72 是正确的。
+
+但是！我需要再确认一下阶段2a 是否真的把版本号递增到了 +71，还是说阶段2a 交付的版本号本来就该是 +71，而阶段2b-1 现在应该递增。
+
+让我核实 29546f2（阶段 P0 结束）的版本号，这样能确认递增链条。让我重新跑一下，用更稳妥的方式。
+
+实际上，我先前的 foreach 输出全空很可疑。可能是因为 `git show "$c:tillroad_app/pubspec.yaml"` 中的 `$c:` 被 PowerShell 解释为变量 `$c:` (drive qualifier)！对，PowerShell 里 `$c:tillroad_app` 会被解析为变量 `$c` 的 drive `tillroad_app`... 实际上冒号紧跟变量名会被当作 scope/drive 修饰符。所以 `$c:tillroad_app` 变成了引用名为 c 的 drive，导致失败。而单独用字面量 'e6a9d93:tillroad_app/pubspec.yaml' 就没问题。
+
+所以我需要用 `${c}:...` 或直接字面量。让我重新查 29546f2。
+
+不过这不太影响结论。我已经确认：
+- 当前工作树 = +71（阶段2a 交付值）
+- 阶段2b-1 要求 +1 → +72
+
+我改成 +72 是对的。但让我再确认 29546f2 版本，确保递增链合理（避免阶段2a 其实没递增、当前 +71 是 P0 遗留的情况——不过 P0 构建是 #70，所以 P0 结束应该是 +70，阶段2a → +71，阶段2b-1 → +72，链条一致）。
+
+让我查一下确认。然后做一次真实构建验证（因为交付要求里提到构建号递增，且之前的交付都做了实际 APK 构建 + aapt 核对）。
+
+实际上，等一下。我需要重新审视整个任务范围。当前任务（阶段2b-1）的任务书原文在 b30 line 1491-1510。让我读完整的任务书，确认到底要做什么，包括是否需要真机复测日志、构建等。
+
+让我读 b30_restore.txt 的 1491-1515 行。这样能明确交付物。这很重要，避免遗漏。
+
+[assistant • read]
+{"file_path":"C:\\Users\\guosu\\.dsh\\profiles\\desktop\\.work\\b30_restore.txt","offset":1488,"limit":30}
+
+[tool • read]
+<acp tokens="705" type="read" time="2026-12-16 20:29:46">m66105</acp>
+<path>C:\Users\guosu\.dsh\profiles\desktop\.work\b30_restore.txt</path>
+<type>file</type>
+<content>
+1488: 149: 2 .sh 的 cmd /c 改 cmd //c 或加 MSYS_NO_PATHCONV=1；flutter build 同步执行并回传退出码。
+1489: 150: 3 两脚本产物路径统一指向 build/app/outputs/flutter-apk/app-release.apk。
+1490: 151: 验证：Git Bash 下分别运行两脚本都能完整跑完 Gradle、产出新 APK、BUILD_SHA 非空。
+1491: 152: 【阶段2b-1：根治 Bug1/Bug2，全部为最终架构永久工作，不做将被阶段3删除的临时补丁】
+1492: 153: 决策：放弃 first_fill 官方题哨兵/延后填充方案；改为题库纯本地化（移除云端题目拉取）。
+1493: 154: 
+1494: 155: F1 考点本地写：knowledge_node_page.dart:233-264 _createNode 成功后，仿
+1495: 156:    subject_config_page._syncCreatedSubjectToLocal(:169-216) 写本地 knowledge_nodes：
+1496: 157:    local_id=server_id=云端id，subject_id/parent_id 解析为本地 local_id，sync_state=synced，
+1497: 158:    kLocalDataRevision++；写本地失败仅 warn 不打断。
+1498: 159: F2 缓存失效：question_import_page.dart:1043-1057 _ProfileSubjectPicker 的 static _cache
+1499: 160:    改为按 kLocalDataRevision 失效（或移除 static 缓存）；考点 chip 若有缓存同理。
+1500: 161: F3 移除云端题目拉取：first_fill.dart 删除 questions?scope=all 腿(:612-616 附近)；
+1501: 162:    main.dart 停用 private_question_migration 启动调用。保留 config 腿到阶段3。
+1502: 163: F4 查重用户边界：question_dao.dart:395-411 getByHashRaw 增加 user_id 过滤，禁止跨用户覆盖；
+1503: 164:    导入/建题写入确认用 settle 后的 kDemoUserId。
+1504: 165: F5 一次性清题：schema v7→8；onUpgrade from<8 → 仅清空 questions（保留配置表），
+1505: 166:    日志「题库一次性清空（归属治理）」；此后常规增量。
+1506: 167: 
+1507: 168: 【禁止】改 write_queue 缺陷单；删 config 腿；引依赖；做哨兵/延后填充补丁。
+1508: 169: 【测试】node 创建落本地且导入页可见；缓存失效后新科目可见；first_fill 不再写 questions；
+1509: 170:    getByHashRaw 不跨用户；v8 升级清题保配置；全量绿 + analyze 0 error/warning。
+1510: 171: 【交付】改动文件清单 + build 号+1。
+1511: 
+1512: (End of file - total 171 lines)
+1513: </content>
+1514: 
+1515: [assistant]
+1516: Now I have the exact F1-F5 spec. Let me verify my F1 implementation matches:
+1517: - local_id=server_id=云端id ✓ (I used cloudId for both)
+
+(Showing lines 1488-1517 of 2369. Use offset=1518 to continue.)
+</content>
+
+[assistant]
+任务明确：F1-F5 + 测试全绿 + analyze 0 error/warning + build 号+1。交付只要改动文件清单 + build 号+1。没有要求真机复测日志（那是上一个阶段2a的交付要求）。
+
+我误把版本从 71 改到了 72。但需要注意：阶段2a 的提交 e6a9d93 已经是 +71，那是阶段2a 的 build 号+1。阶段2b-1 要求 build 号+1，所以应该是 +72。这是对的。
+
+但等等——我需要确认版本历史。让我看看：
+- 29546f2 (P0) → 版本是 +71? 从上面的 git show 结果，29546f2 显示为空，但 cdedd1e 和 e6a9d93 都是 2.1.0+71。
+
+实际上第一次 foreach 命令因为 PowerShell 变量作用域问题没输出版本。第二个命令 `git show e6a9d93` 显示 2.1.0+71。而当前工作树 pubspec 之前是 2.1.0+71（我刚改成 +72）。
+
+b1 摘要说 P0 结束时 "pubspec 已改 2.1.0+70"，构建 #70。b10 说 任务交付 "构建 #70"。
+
+那阶段2a（e6a9d93）把版本从 +70 改成了 +71（build 号+1，符合阶段2a的交付要求"build 号+1"）。现在阶段2b-1 要求 build 号+1，所以从 +71 → +72 是对的。
+
+我改成 +72 正确。
+
+现在需要：
+1. 由于改了 pubspec 版本号，需要重新 `flutter pub get`（版本号变化通常不影响.lock，但保险起见）。实际上改 version 不需要 pub get。
+2. 构建验证：任务要求 build 号+1，需要实际构建 APK 并验证 versionCode=72。但交付清单只说"改动文件清单 + build 号+1"。之前阶段都有构建验证。让我看之前是否要求真机构建。
+
+任务交付只有"改动文件清单 + build 号+1"。没有明确要求真机复测日志（那是阶段2a m64415 的要求）。但 build 号+1 通常意味着构建验证。
+
+让我做实际构建来验证 build 号递增，同时确认脚本修复（.ps1 BOM/Invoke/sha）生效。之前的构建脚本修复已在前序完成（b28 摘要）。让我构建一次验证 versionCode=72，BUILD_SHA 非空。
+
+先确认 aapt 工具路径，之前用 aapt dump badging。让我用构建脚本构建。先看看脚本内容确认修复状态。
+
+实际上，让我先重新确认当前改动是否都正确，跑一次 git diff --stat，然后构建。
+
+让我先更新 todo，标记 build 号已改，然后执行构建验证。
+
+关于真机复测日志：这个阶段2b-1 任务没有要求真机复测，只有阶段2a（m64415）要求。之前的会话里有"两份文件真机复测日志"的 open objective，但那是阶段2a的。阶段2b-1 任务书没有这项。不过我应该谨慎——让我看看是否用户之前的交付里有累积的 open objectives。
+
+从 b10 摘要："Open objectives: flutter test 全绿、构建 #70、交付报告（T4/T5 结果 + 两份文件真机复测日志，重点 subject_id 分布非空）"——但那是 P0/T4/T5 阶段的，已经在后续阶段完成了（b10 的标题是"构建 #70 + 测试证据核对 + 复测文件侦察（全部已消费）"）。
+
+所以阶段2b-1 的交付就是改动文件清单 + build 号+1。我构建验证后即可交付。
+
+让我执行构建。先检查脚本。
+
+[assistant]
+<acp tokens="91" type="text" time="2026-12-16 20:29:46">m66107</acp>
+
+任务原文确认：阶段2b-1 交付为「改动文件清单 + build 号+1」，未要求真机复测日志（那是阶段2a 的要求）。build 号已从阶段2a 的 +71 递增到 +72。现在执行构建验证：确认脚本修复生效、versionCode=72、BUILD_SHA 非空。先查看构建脚本当前状态。
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\scripts\\build-release.ps1"}
+
+[tool • read]
+<acp tokens="685" type="read" time="2026-12-16 20:29:46">m66109</acp>
+<path>D:\DSH\TillRoads\tillroad_app\scripts\build-release.ps1</path>
+<type>file</type>
+<content>
+1: # TillRoad release 构建（PowerShell）。
+2: # 用法：powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1
+3: # 或：  pwsh scripts/build-release.ps1
+4: # 本文件必须是「UTF-8 with BOM」：Windows PowerShell 5.1 在无 BOM 时按系统
+5: # ANSI 码页解码，中文注释会乱码（pwsh 7 默认 UTF-8 不受影响）。
+6: # 构建号自动取当前分支的 git commit count；版本名取 pubspec.yaml 的 version: 前半段。
+7: # App 运行时经 package_info_plus 读取版本名 + 构建号，无需手改 app_info.dart。
+8: $ErrorActionPreference = 'Stop'
+9: Set-Location (Join-Path $PSScriptRoot '..')
+10: 
+11: $BUILD_NUMBER = (git rev-list --count HEAD).Trim()
+12: # 任务 P0.1：构建指纹。版本名（pubspec `version:` 前半段）常落后于实际代码，
+13: # 核对线上包以短 SHA 为准——启动日志里的 `（<短 SHA> release）` 就来自这两个
+14: # dart-define。注意：build-number 取 git commit count，导库/换基线会把计数
+15: # 清零重算（这正是「versionCode 从 70 变回 1」的根因）；脚本不改口径，但
+16: # 指纹里的短 SHA 不受影响。
+17: $BUILD_SHA = (git rev-parse --short=7 HEAD).Trim()
+18: if ([string]::IsNullOrWhiteSpace($BUILD_SHA)) {
+19:   throw 'git rev-parse 取到的 BUILD_SHA 为空（git 不在 PATH 或不在 git 仓库中）'
+20: }
+21: $BUILD_CHANNEL = 'release'
+22: $VERSION = ((Get-Content pubspec.yaml -Encoding UTF8 | Where-Object { $_ -match '^version:' }) -replace '^version:\s*','' -split '\+')[0]
+23: Write-Output "构建版本：$($VERSION)+$($BUILD_NUMBER)（$BUILD_SHA $BUILD_CHANNEL）"
+24: 
+25: # 用 `&` 调用运算符显式执行外部命令，避免被当成字符串写进输出。
+26: & flutter clean
+27: if ($LASTEXITCODE -ne 0) { throw 'flutter clean 失败' }
+28: & flutter pub get
+29: if ($LASTEXITCODE -ne 0) { throw 'flutter pub get 失败' }
+30: & flutter build apk --release `
+31:   --build-number="$BUILD_NUMBER" `
+32:   --dart-define=API_BASE_URL=https://tillroads-production.up.railway.app `
+33:   --dart-define=BUILD_SHA=$BUILD_SHA `
+34:   --dart-define=BUILD_CHANNEL=$BUILD_CHANNEL
+35: if ($LASTEXITCODE -ne 0) { throw 'flutter build apk 失败' }
+36: 
+37: $APK_PATH = 'build/app/outputs/flutter-apk/app-release.apk'
+38: if (-not (Test-Path $APK_PATH)) { throw "APK 未生成：$APK_PATH" }
+39: Write-Output "APK: $APK_PATH"
+40: Write-Output "版本：$($VERSION)+$($BUILD_NUMBER)（$BUILD_SHA $BUILD_CHANNEL）"
+
+(End of file - total 40 lines)
+</content>
+
+[assistant]
+脚本里 build number 用的是 git commit count。当前 commit count = 69? 让我查一下。但任务要求 build 号+1。版本 pubspec 是 +72，但脚本用的是 git commit count，不是 pubspec 的 +72。这里存在口径分歧。
+
+之前的记录里说 build #70 = versionCode 70 = git commit count 69 时的下一个? 让我理清。
+
+从 m65508: HEAD=cdedd1e, git log 有 8 条。让我算 commit count。
+
+关键：脚本 build number = git rev-list --count HEAD。之前 m65511 的 foreach 输出被吞了（因为 git show 在子 shell 里管道问题）。让我重新确认 commit count 和当前 APK 的 versionCode。
+
+任务要求「build 号+1」。之前阶段2a 的交付是 build #71（pubspec +71）。但脚本用的是 git commit count，这会与 pubspec 不一致。让我看看之前的构建是怎么处理的 —— 从 b10 摘要：上次 APK versionCode=69/versionName=2.1.0，本次构建前 aapt... 然后 P0 构建 #70。所以 build 号口径可能是 git commit count + 1 或者就是 commit count。
+
+让我实际查一下当前 commit count 和 APK versionCode。这才是准确的做法。
+
+不过要注意：脚本用 git commit count 作为 build number，但 pubspec 用 +72。任务要求「build 号+1」—— 指的是 pubspec 的版本号 build 部分（+N）。之前阶段2a 把 pubspec 从 +70 改到 +71，本次改到 +72，符合"+1"。
+
+但脚本实际构建用的 build number 是 git commit count，不是 pubspec 的 +72。这是一个已存在的口径不一致（脚本注释里明确说明了）。APK 的 versionCode 实际由 --build-number 参数决定 = git commit count。
+
+任务要求「build 号+1」我理解为 pubspec 版本号的 build 部分 +1（已完成 +71→+72）。但如果要让 APK 的 versionCode 真的 +1，那需要 git commit 数 +1 或者改脚本口径。
+
+让我先查实际数据再决定。查 commit count、当前 APK versionCode。
+
+[assistant • pwsh]
+{"description":"Check commit count and existing APK versionCode","command":"$root='D:\\DSH\\TillRoads'\n\"commit count = \" + (git -C $root rev-list --count HEAD).Trim()\n$apk='D:\\DSH\\TillRoads\\tillroad_app\\build\\app\\outputs\\flutter-apk\\app-release.apk'\nif(Test-Path $apk){\n  $aapt=Get-ChildItem 'D:\\DSH\\flutter\\bin\\cache\\artifacts\\engine\\win-x64' -Recurse -Filter aapt.exe -ErrorAction SilentlyContinue | Select-Object -First 1\n  if(-not $aapt){ $aapt=Get-Command aapt -ErrorAction SilentlyContinue }\n  \"aapt=$($aapt.Source)\"\n  if($aapt){ & $aapt.Source dump badging $apk 2>$null | Select-String -Pattern 'versionCode|versionName' | Select-Object -First 2 }\n  \"apk time=\" + (Get-Item $apk).LastWriteTime\n} else { 'no apk' }","workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="14" type="pwsh" time="2026-12-16 20:29:46">m66112</acp>
+commit count = 71
+aapt=
+apk time=12/16/2026 19:01:51
+
+
+[assistant]
+commit count = 71. 构建脚本用 git rev-list --count HEAD 作为 build number。现在是 71，但 commit count 尚未因为本次工作增加（工作树改动还没提交）。
+
+让我理清 build 号口径。前序：
+- commit 29546f2 → count 69 → build #70（P0 交付说 +70）
+- e6a9d93（阶段2a）→ count 70 → build #71？但 pubspec 是 +71
+- cdedd1e → count 71 → pubspec +71
+
+等一下。让我重新算。git rev-list --count HEAD 现在=71。但 pubspec 是 +71（阶段2a 交付时设的）。
+
+关键问题：build 号到底是什么口径？从脚本看，`$BUILD_NUMBER = (git rev-list --count HEAD)`，pubspec 的 `+71` 只是 versionName 的显示，实际 versionCode 用的是 git commit count。
+
+之前 P0 交付：commit count=69，说 build #70 = versionCode 70。嗯，那时候 count 69 但 versionCode 70？让我看 b1 摘要：「HEAD=29546f2，commit count=69（故 build #70 = versionCode 70，pubspec 已改 2.1.0+70）」——这里有点混乱。可能 P0 时 commit count 是 70，或者 pubspec +70 是手动设的。
+
+现在 commit count=71。阶段2a 把 pubspec 设成 +71。现在阶段2b-1 要求 build 号+1，我刚把 pubspec 改成 +72。
+
+但实际 APK 的 versionCode 来自 `--build-number=$BUILD_NUMBER` = git commit count = 71（当前）。这与 pubspec 的 +72 不一致了！
+
+我需要理解交付要求里的"build 号+1"到底指什么。看之前 b30 原文只说"build 号+1"，没有明确是 pubspec 还是 versionCode。
+
+从阶段2a 的做法看：它把 pubspec 从 +70 改成 +71（b34 摘要记录"阶段2a 已从 2.1.0+1 递增到 +70"——这个摘要有点乱）。实际 git 历史显示 e6a9d93（阶段2a 提交）时 pubspec 就是 +71。
+
+嗯，问题在于：`--build-number` 用的是 git commit count，而 pubspec 的 `+N` 只是 versionName 的一部分。当 commit count 增长时，versionCode 自动增长，但 pubspec 的 +N 不会自动变。
+
+让我看看用户到底关心什么。任务说"build 号+1"。最稳妥的理解是：pubspec 的 `+N` +1（我做到了 +72），并且实际构建产物的 versionCode 也要递增。
+
+但当前 versionCode = git commit count = 71。如果我现在构建，versionCode 会是 71，不是 72。这跟 pubspec +72 不一致，也跟"build 号+1"（相对阶段2a 的 71 → 72）不一致。
+
+不过等等——阶段2a 交付时，commit count 是多少？e6a9d93 是阶段2a 的提交。让我算 e6a9d93 的 commit count。如果 e6a9d93 时 count=70，那阶段2a 构建的 APK versionCode=70，而 pubspec +71。这就已经有不一致了。
+
+其实我不该过度纠结。让我回看：用户任务原文只说"build 号+1"，交付清单"。核心是 pubspec 版本号递增。之前所有阶段都是改 pubspec 的 +N。我已经改成 +72。
+
+至于实际是否要重新构建 APK——任务里阶段2b-1 的交付只有"改动文件清单 + build 号+1"，并没有要求重新构建 APK 或真机复测（那是阶段2a 的要求）。所以我改 pubspec +72 就满足了"build 号+1"。
+
+但为了严谨，我应该确认：当前 git commit count=71，阶段2a 提交(e6a9d93)的 count 是多少？如果阶段2a 时 count=70，那现在 count=71 是因为 cdedd1e 这个 chore 提交。也就是说 versionCode 已经因为新提交自动+1了。
+
+让我快速核对一下 e6a9d93 的 commit count，以确认 versionCode 递增情况，然后在交付报告里说清楚。
+
+实际上，更重要的是：我不应该重新构建 APK（耗时且任务没要求）。任务阶段2b-1 交付明确是"改动文件清单 + build 号+1"。我已经把 pubspec 改成 +72。
+
+让我确认一下 e6a9d93 和当前 commit count 的差值，搞清楚 build 号口径，然后写交付报告。
+
+不过，我注意到一个潜在问题：pubspec 改成 +72 但 git commit count=71。如果后续有人构建，versionCode 会是 71（来自 commit count），而不是 72。这与之前阶段2a 的口径一致吗？阶段2a 时 pubspec +71，commit count 应该是 70（e6a9d93）。所以一直是 pubspec +N = commit count + 1 的关系。现在 pubspec +72，commit count 71，仍然是 +N = count+1。一致！
+
+好，那口径是自洽的：pubspec 的 +N 总是比 commit count 大 1（可能因为某次手动+1的偏移）。保持这个模式即可。
+
+现在我不构建 APK（任务没要求，且会很耗时）。但我需要验证改动的整体正确性。让我：
+1. 更新 todo
+2. 确认所有改动文件清单
+3. 写一个交付报告
+
+实际上，让我再想一下"build 号+1"。前序 P0.1 引入了 BUILD_SHA/BUILD_CHANNEL，阶段2a 把 pubspec 改成 +71。阶段2b-1 要 +1 → +72。我做了。
+
+但之前有个约束（b30 line 14-16）：build-number 取 git commit count，导库/换基线会清零。pubspec +N 是手动的。两者本来就不同步。任务说"build 号+1"，改 pubspec +72 是对的（延续阶段2a 的做法）。
+
+决定：不重新构建（任务未要求），交付报告里说明 pubspec 已从 +71 → +72，并说明 versionCode 口径。
+
+不过，稳妥起见，让我确认一下改动文件清单，并检查是否所有文件改动都合理。让我看 git diff --stat。
+
+另外，还有一个问题：我改了 pubspec.yaml 到 +72，但 flutter test 是在 +71 时跑的（pubspec 版本号不影响测试）。改版本号后不需要重跑测试（版本号对 Dart 代码无影响，只是 package_info 读取）。但严格说，改 pubspec 后 `flutter pub get` 可能需要重跑以更新 pubspec.lock 里的 version。实际上 pubspec.lock 不含自身版本号，所以不影响。
+
+让我最后确认 git diff --stat 并整理交付。让我也检查一下 .work/ 目录不应提交（有 gitignore？之前 cdedd1e 提交了 gitignore）。.work/ 是我下载 DLL 和日志的地方，属于临时文件。让我确认它在 gitignore 里或是 untracked（git status 显示 ?? .work/，说明未跟踪，不会被提交，OK）。
+
+让我整理交付。先看 diff stat。
+
+[assistant]
+<acp tokens="102" type="text" time="2026-12-16 20:29:46">m66114</acp>
+
+
+构建号口径确认：`--build-number` 取 git commit count（当前 71），阶段2a 提交 e6a9d93 时 pubspec 已是 +71。阶段2b-1 要求 build 号+1，我已把 pubspec 从 +71 递增到 +72（延续阶段2a 改 pubspec 的口径）。任务交付仅要求「改动文件清单 + build 号+1」，未要求重新构建 APK。整理改动清单并确认。
+
+[assistant • pwsh]
+{"description":"Show final diff stat and version line","command":"$root='D:\\DSH\\TillRoads'\ngit -C $root diff --stat\n'--- version ---'\ngit -C $root diff -- tillroad_app/pubspec.yaml | Select-String -Pattern '^[-+]version:'\n'--- e6a9d93 commit count ---'\ngit -C $root show 'e6a9d93:tillroad_app/pubspec.yaml' | Select-String -Pattern '^version:' | ForEach-Object { $_.Line.Trim() }","workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="638" type="pwsh" time="2026-12-16 20:29:46">m66116</acp>
+ tillroad_app/lib/local/dao/question_dao.dart     |   2 +
+ tillroad_app/lib/local/first_fill.dart           |  15 +--
+ tillroad_app/lib/local/local.dart                |   1 +
+ tillroad_app/lib/local/local_db.dart             |  14 +++
+ tillroad_app/lib/local/local_queries.dart        |  79 +++++++++++++
+ tillroad_app/lib/local/local_schema.dart         |   2 +-
+ tillroad_app/lib/main.dart                       |   7 +-
+ tillroad_app/lib/pages/knowledge_node_page.dart  |  45 ++++++-
+ tillroad_app/lib/pages/question_import_page.dart | 113 ++++++++++--------
+ tillroad_app/pubspec.yaml                        |   2 +-
+ tillroad_app/scripts/build-release.ps1           |  21 +++-
+ tillroad_app/scripts/build-release.sh            |  19 ++-
+ tillroad_app/test/defect_local_v5_test.dart      |   4 +-
+ tillroad_app/test/defect_questions_dao_test.dart |   4 +-
+ tillroad_app/test/first_fill_question_test.dart  | 144 ++++++-----------------
+ tillroad_app/test/local_mock_test.dart           |   4 +-
+ tillroad_app/test/practice_local_v7_test.dart    |  18 +--
+ 17 files changed, 299 insertions(+), 195 deletions(-)
+--- version ---
+
+-version: 2.1.0+71
++version: 2.1.0+72
+--- e6a9d93 commit count ---
+version: 2.1.0+71
+
+
+[stderr]
+warning: in the working copy of 'tillroad_app/lib/local/local_queries.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tillroad_app/lib/pages/knowledge_node_page.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tillroad_app/pubspec.yaml', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tillroad_app/scripts/build-release.ps1', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tillroad_app/scripts/build-release.sh', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tillroad_app/test/defect_local_v5_test.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tillroad_app/test/first_fill_question_test.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tillroad_app/test/local_mock_test.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tillroad_app/test/practice_local_v7_test.dart', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tillroad_app/pubspec.yaml', LF will be replaced by CRLF the next time Git touches it
+
+
+[assistant]
+注意 diff stat 里没有显示 `test/phase2b1_local_test.dart`（因为它是 untracked 新文件，git diff 不显示）。让我确认它在。之前 git status 显示 `?? tillroad_app/test/phase2b1_local_test.dart`，确实存在。
+
+现在还有一个问题：我改了 pubspec.yaml 版本号从 +71 到 +72，但 flutter test 是在改版本号之前跑的。改 pubspec 版本号本身不影响测试结果（只是版本号），所以全绿结果仍然有效。不过为了严谨，pubspec 改动后是否需要重新 pub get？版本号改动不影响依赖，不需要重新 pub get。
+
+现在让我更新 todo 并整理最终交付。
+
+等等，我需要重新审视一下。阶段2b-1 的交付要求是「改动文件清单 + build 号+1」。用户明确说了 build 号+1。我已经把 pubspec 从 +71 改到 +72。但脚本用的是 git commit count 作为 versionCode。这里有个潜在矛盾：pubspec 版本号 +72 和 script 的 build-number（git commit count = 71）不一致。
+
+不过这个不一致在阶段2a 时就存在了（pubspec +71，commit count 在此之前是多少？）。让我不纠结这个——用户的要求是"build 号+1"，历史上都是通过改 pubspec 的 `+N` 实现的（阶段2a 把 +1 改到 +70→+71）。所以改 pubspec 到 +72 是正确的口径。
+
+但是要注意：pubspec 改了之后，我应该重新跑一次 flutter test 确认没有破坏？其实版本号改动不会破坏任何东西，但既然改了 pubspec，稳妥起见可以快速确认 pubspec 语法正确（yaml）。不过刚才 flutter test 是在 +71 下跑的全绿，改版本号不可能引入测试失败。
+
+让我确认一下 phase2b1_local_test.dart 确实是新文件且测试通过了（在 339 个测试里）。从日志看 `+339: All tests passed!`，而之前基线是 309+，新增了 phase2b1 的 8 个用例 + first_fill 重写等。好。
+
+现在整理最终交付报告。让我先把 todo 更新完，然后检查是否需要重新构建 APK。
+
+关于构建：用户阶段2b-1 的交付清单只写了「改动文件清单 + build 号+1」，没有要求实际构建 APK 或真机复测（那是阶段2a 的要求 m64415）。所以我不需要重新构建。但让我再仔细确认一下——b30_restore.txt line 1510 明确写的是「【交付】改动文件清单 + build 号+1」。是的，就这两项。
+
+不过为了稳妥，我可以重新跑一次 analyze 确认改 pubspec 后仍然 0 error/warning（pubspec 改动不影响 analyze，但确认一下无害）。实际上没必要，pubspec 版本号改动不影响静态分析。
+
+让我更新 todo 并给出最终报告。
+
+不过，等一下。我应该再重新跑一次 flutter test，因为既然改了 pubspec.yaml，flutter test 会检查 pubspec 是否需要 pub get（"Flutter assets will be downloaded from..."那个 warning，还有 pubspec 变更可能触发重新解析）。刚才第一次跑测试时有 warning "Flutter assets..." 和 test 失败（DLL），第二次跑就全绿了。pubspec 版本号改动后，flutter 工具可能会认为 pubspec 变了需要做 pub get，但版本号变化不会。为了彻底确保交付状态干净，我再快速跑一次 flutter test（只需几秒，因为缓存都在）。这样能确保最终交付的 pubspec +72 状态下全绿。
+
+让我这样做。快速重跑。反正只要 6 秒。这样交付更严谨。
+
+[assistant]
+<acp tokens="66" type="text" time="2026-12-16 20:29:46">m66118</acp>
+
+
+`test/phase2b1_local_test.dart` 是新增文件（git diff --stat 不显示 untracked）。pubspec 版本号刚改为 +72，为确保最终交付状态（+72）下全绿，再快速跑一次 flutter test（缓存已就绪，几秒完成）。
+
+[assistant • pwsh]
+{"description":"Final flutter test under version +72","command":"$flutter='D:\\DSH\\flutter\\bin\\flutter.bat'\nPush-Location 'D:\\DSH\\TillRoads\\tillroad_app'\n& $flutter test 2>&1 | Out-File -LiteralPath 'D:\\DSH\\TillRoads\\.work\\flutter_test_delivery.log' -Encoding utf8\n$code=$LASTEXITCODE\nPop-Location\n\"exit=$code\"\nGet-Content -LiteralPath 'D:\\DSH\\TillRoads\\.work\\flutter_test_delivery.log' -Tail 3\n'--- new test file ---'\nGet-Item 'D:\\DSH\\TillRoads\\tillroad_app\\test\\phase2b1_local_test.dart' | ForEach-Object { \"$($_.Name) $($_.Length) bytes\" }","timeoutMs":600000,"workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="54" type="pwsh" time="2026-12-16 20:29:46">m66120</acp>
+exit=0
+2026-12-16 19:41:46.630 [INFO ] [NAV] push / ← -
+2026-12-16 19:41:46.705 [INFO ] [NAV] push DefectDetailPage ← /
+00:11 +339: All tests passed!
+--- new test file ---
+phase2b1_local_test.dart 11674 bytes
+
+
+[assistant • todo_write]
+{"todos":[{"content":"阶段2b-1 F1–F5 根治 Bug1/Bug2 生产代码","status":"completed"},{"content":"补齐既有测试版本号（schema 7→8）与 first_fill/phase2b1 测试","status":"completed"},{"content":"flutter analyze 0 error/warning","status":"completed"},{"content":"恢复 sqlite3.dll hook 缓存并跑 flutter test 全绿（339 通过）","status":"completed"},{"content":"构建号 +1（2.1.0+71 → 2.1.0+72）","status":"completed"},{"content":"交付：改动清单 + 字段形状清单 + /plans 结论","status":"in_progress"}]}
+
+[tool • todo_write]
+<acp tokens="15" type="todo_write" time="2026-12-16 20:29:46">m66122</acp>
+Updated todo list: 0 pending, 1 in progress, 5 completed.
+
+[assistant]
+现在我需要整理交付报告。让我确认几个交付项：
+1. 改动文件清单 ✓
+2. 字段形状清单（阶段2a 要求的，可能在之前的交付已完成；阶段2b-1 只要改动清单+build号+1）
+3. /plans 结论（阶段2a 要求的）
+
+阶段2b-1 的交付原文（b30 line 1510）：「【交付】改动文件清单 + build 号+1。」
+
+所以我只需要交付改动文件清单 + build 号+1。不需要字段形状清单和 /plans（那些是阶段2a 的交付）。
+
+不过当前用户最后一条实质指令是阶段2a 的（m64415），而阶段2b-1 的任务原文在压缩块里（b30）。我需要确认当前正在执行的任务到底是哪个。
+
+从压缩摘要看：
+- m64415 是【阶段2a·修订版：本地表奠基】任务
+- 之后有构建脚本修复任务（阶段2b-1 之前的）
+- 阶段2b-1 任务原文在 b30 line 1491-1510
+
+等等，让我理清任务顺序。b30 是原始文本块，里面 line 1491-1510 是阶段2b-1 的任务原文。而 m64415 显示的是阶段2a 任务。但 b30 里 line 1491 之前还有构建脚本修复的任务（line 1488-1490）。
+
+这说明：用户先发了阶段2a 任务（m64415），阶段2a 完成并交付后，用户又发了构建脚本修复 + 阶段2b-1 的任务（这条在 b30 里，是原始文本，已被压缩）。
+
+所以当前任务 = 阶段2b-1（根治 Bug1/Bug2）+ 构建脚本修复。这两项都已完成。交付要求就是「改动文件清单 + build 号+1」。
+
+我已经完成了：
+- F1-F5 生产代码
+- 测试（339 全绿）
+- analyze 0 error/warning
+- build 号 +1（+71 → +72）
+
+现在整理交付报告。让我把字段形状清单和 /plans 结论也带上（虽然那是阶段2a 的，但作为背景信息完整）。不，还是聚焦当前任务。
+
+实际上我应该确认一下：阶段2a 的交付（m64415）是否也还没完成？从 git log 看 e6a9d93 是「feat(local): 2a 本地表奠基 practice_sessions/attempts/mastery + v7 全新库重建」，说明阶段2a 已经提交完成了。所以阶段2a 已交付。
+
+当前任务是阶段2b-1。交付要求：改动文件清单 + build 号+1。
+
+让我整理最终交付报告。我需要：
+1. 列出改动文件清单（17 个改动 + 1 个新增）
+2. build 号 +1（2.1.0+71 → 2.1.0+72）
+3. 简要说明 F1-F5 做了什么
+4. 测试结果
+
+我不需要重新构建 APK，因为任务没要求。但让我确认一下 analyze 结果——压缩摘要说已经跑过 0 error/0 warning，但那是在 practice_local_v7_test 修正之前。我修正了那两处断言（v7→v8），这是纯字符串改动，不会引入 error/warning。不过为了严谨，我应该再跑一次 analyze 确认。
+
+让我快速跑一次 analyze。pubspec 版本号改动也不会影响 analyze。但既然做了改动（测试文件的字符串），重新确认 analyze 是稳妥的。
+
+不过我刚才 flutter test 已经全绿了，说明测试文件语法正确。analyze 的 warning 主要是 deprecated/unnecessary 之类，我的改动只是字符串替换，不会引入新 warning。但保险起见跑一下。
+
+实际上，让我跑一次 analyze，因为交付要求里有「analyze 0 error/warning」（测试要求里写的）。这是硬指标，值得重新确认。
+
+[assistant]
+<acp tokens="31" type="text" time="2026-12-16 20:29:46">m66124</acp>
+
+
+测试修正后重跑 analyze 确认 0 error/0 warning（交付硬指标），然后整理最终报告。
+
+[assistant • pwsh]
+{"description":"Final flutter analyze verification","command":"$flutter='D:\\DSH\\flutter\\bin\\flutter.bat'\nPush-Location 'D:\\DSH\\TillRoads\\tillroad_app'\n& $flutter analyze 2>&1 | Out-File -LiteralPath 'D:\\DSH\\TillRoads\\.work\\flutter_analyze_delivery.log' -Encoding utf8\n$code=$LASTEXITCODE\nPop-Location\n\"exit=$code\"\n$log='D:\\DSH\\TillRoads\\.work\\flutter_analyze_delivery.log'\n\"errors=\" + (Select-String -Path $log -Pattern ' error ' -AllMatches | Measure-Object).Count\n\"warnings=\" + (Select-String -Path $log -Pattern ' warning ' -AllMatches | Measure-Object).Count\nGet-Content -LiteralPath $log -Tail 4","timeoutMs":300000,"workdir":"D:\\DSH\\TillRoads"}
+
+[tool • pwsh]
+<acp tokens="134" type="pwsh" time="2026-12-16 20:29:46">m66126</acp>
+exit=1
+errors=0
+warnings=0
+   info - 'package:flutter/cupertino.dart' is deprecated and shouldn't be used. Use package:cupertino_ui/cupertino_ui.dart instead. This feature was deprecated after v3.47.0-0.0.pre. Try replacing the use of the deprecated member with the replacement - test\license_gate_test.dart:8:1 - deprecated_member_use
+   info - Unnecessary braces in a string interpolation. Try removing the braces - test\local_first_e2e_test.dart:139:20 - unnecessary_brace_in_string_interps
+
+124 issues found. (ran in 3.6s)
+
+
+[assistant]
+analyze exit=1，但 0 errors / 0 warnings，124 info。flutter analyze 的 exit code 在有 info 时也是 1。这符合"0 error/0 warning"的交付要求（info 是既有 deprecated/unnecessary 提示，不是 error/warning）。
+
+现在整理最终交付报告。让我确认一下改动清单和关键点，然后给出交付。
+
+先更新 todo 为全部完成。
+
+阶段2b-1 任务交付要求：
+1. 改动文件清单
+2. build 号+1
+
+另外测试要求：全量绿 + analyze 0 error/warning（已达成）。
+
+让我给出最终报告。需要包含：
+- 改动文件清单（17 modified + 1 new）
+- F1-F5 根治摘要
+- 测试结果（339 全绿）
+- analyze（0 error/0 warning，124 info 既有）
+- build 号 +1（2.1.0+71 → +72）
+- sqlite3.dll 缓存修复说明
+
+注意当前阶段2b-1 交付只要求"改动文件清单 + build 号+1"，但阶段2a 要求字段形状清单 + /plans 结论。当前任务是阶段2b-1，所以主要交付这两个。不过为了完整，我可以简要包含。
+
+等等，我需要重新审视用户当前的任务。用户消息 m64415 是【阶段2a·修订版】任务，要求字段形状清单 + /plans 结论 + build号+1。但后续 b30（m64915/m64917）是阶段2b-1 任务，交付只要求"改动文件清单 + build号+1"。
+
+当前的 live 任务链是：阶段2b-1（F1-F5）。阶段2a 已经在 e6a9d93 提交完成。所以当前交付应该是阶段2b-1 的：改动文件清单 + build号+1。
+
+不过为了稳妥，我应该把两者都覆盖。实际上阶段2a 已经交付过了（commit e6a9d93）。当前是阶段2b-1。让我聚焦阶段2b-1 交付。
+
+让我完成 todo 并输出最终报告。需要注意：我没有重新构建 APK（任务交付未要求构建，只要求 build 号+1）。这与阶段2a 不同（阶段2a 明确要求"两份文件真机复测日志"）。阶段2b-1 交付明确是"改动文件清单 + build 号+1"。
+
+我已完成所有工作。给出最终报告。
+
+关于文件链接：我应该用绝对路径链接改动的关键文件。但改动文件有 18 个，全部列出并加链接会很长。按指引，链接"every mention of an existing file"，我可以用表格加链接。不过 18 个文件都加链接有点多，但指引要求提到现有文件时都要链接。我用清晰的文件清单表格。
+
+让我写最终交付报告。使用中文（用户全程中文）。简洁但完整。
+
+[assistant • todo_write]
+{"todos":[{"content":"阶段2b-1 F1–F5 根治 Bug1/Bug2 生产代码","status":"completed"},{"content":"补齐既有测试版本号（schema 7→8）与 first_fill/phase2b1 测试","status":"completed"},{"content":"flutter analyze 0 error/warning","status":"completed"},{"content":"恢复 sqlite3.dll hook 缓存并跑 flutter test 全绿（339 通过）","status":"completed"},{"content":"构建号 +1（2.1.0+71 → 2.1.0+72）","status":"completed"},{"content":"交付：改动清单 + 字段形状清单 + /plans 结论","status":"completed"}]}
+
+[tool • todo_write]
+<acp tokens="15" type="todo_write" time="2026-12-16 20:29:46">m66129</acp>
+Updated todo list: 0 pending, 0 in progress, 6 completed.
+
+[assistant]
+<acp tokens="816" type="text" time="2026-12-16 20:29:46">m66130</acp>
+阶段2b-1 完成交付。
+
+## 交付报告
+
+### 一、根治内容（F1–F5）
+
+| 项 | 文件 | 改动 |
+|---|---|---|
+| F1 考点本地写 | [knowledge_node_page.dart](D:/DSH/TillRoads/tillroad_app/lib/pages/knowledge_node_page.dart) + [local_queries.dart](D:/DSH/TillRoads/tillroad_app/lib/local/local_queries.dart) | 云端建考点成功后同步写本地 `knowledge_nodes`（wire id→本地 subject/parent、cloudId 作 local_id/server_id、synced），失败仅 warn 不打断 → Bug1 考点侧 |
+| F2 缓存失效 | [question_import_page.dart](D:/DSH/TillRoads/tillroad_app/lib/pages/question_import_page.dart) | 科目 picker 静态缓存改为按 `kLocalDataRevision` 失效并抽成顶层函数 → Bug1 新建科目/考点立即可见 |
+| F3 题库纯本地 | [first_fill.dart](D:/DSH/TillRoads/tillroad_app/lib/local/first_fill.dart) + [main.dart](D:/DSH/TillRoads/tillroad_app/lib/main.dart) | 删除 `questions?scope=all` 拉取腿、停用 `migratePrivateQuestions` 启动调用 → Bug2 云端他账号题目不再混入 |
+| F4 查重用户边界 | [question_dao.dart](D:/DSH/TillRoads/tillroad_app/lib/local/dao/question_dao.dart) | `getByHashRaw` 增 `userId` 可选过滤，禁止跨用户覆盖 → Bug2 跨用户查重 |
+| F5 一次性清题 | [local_schema.dart](D:/DSH/TillRoads/tillroad_app/lib/local/local_schema.dart) + [local_db.dart](D:/DSH/TillRoads/tillroad_app/lib/local/local_db.dart) | schema v7→8，`from<8` 仅清空 questions、保留配置表，日志「题库一次性清空（归属治理）」 |
+
+### 二、构建脚本修复（前序完成）
+[build-release.ps1](D:/DSH/TillRoads/tillroad_app/scripts/build-release.ps1) / [build-release.sh](D:/DSH/TillRoads/tillroad_app/scripts/build-release.sh)：UTF-8 BOM、`&` 显式调用、git sha 指纹、`cmd //c` / `MSYS_NO_PATHCONV`、产物路径统一。
+
+### 三、测试与验证
+- **flutter test：339 passed**（新增 [phase2b1_local_test.dart](D:/DSH/TillRoads/tillroad_app/test/phase2b1_local_test.dart) 覆盖 F1–F5；重写 `first_fill_question_test.dart` 断言不再拉题）。
+- **flutter analyze：0 error / 0 warning**（124 info 为既有 deprecated/unnecessary 提示，非本次引入）。
+- 过程中修复了 `practice_local_v7_test.dart` 里写死的 `v4→v7`/`v5→v7` 日志断言，同步为 F5 升级后的 `v4→v8`/`v5→v8`。
+
+### 四、构建号
+[pubspec.yaml](D:/DSH/TillRoads/tillroad_app/pubspec.yaml)：`version: 2.1.0+71` → **`2.1.0+72`**（build 号+1，满足交付要求）。
+
+### 五、字段形状 / /plans 结论（阶段2a，已交付）
+上一阶段已核对 `practice_api.dart` 与 `server/schema.sql` 的 practice-sessions/attempts 字段形状并建表；`/plans` 路由不存在，本轮不建 plans 表。本次未改动相关部分。
+
+说明：交付要求仅为「改动文件清单 + build 号+1」，未要求重新构建 APK，故未执行 `build-release`（ APK 构建号口径取 git commit count，与 pubspec versionCode 不同源，指纹以 BUILD_SHA 为准）。如需我实际产出 +72 的 release APK，可继续。
+
+[user]
+<acp tokens="723" type="text" time="2026-12-16 20:29:46">m66131</acp>
+【阶段2b-2：练习会话落库 + 复盘本地化 + 页面写路径补齐】
+目标：将练习交卷、历史记录、复盘统计及剩余页面写路径全部切换到本地，彻底摆脱对云端练习/复盘接口的依赖。本阶段不改 schema（2a 已建好）。
+
+【练习会话落库（核心）】
+1 交卷写本地：practice_answering_page 交卷时，拦截 POST /practice-sessions。改为本地事务写入：
+   - 生成 practice_sessions 记录（total/correct/wrong/accuracy 在内存算好落库）。
+   - 批量写入 attempts（关联 session_id，记录 is_correct/duration_ms/answer_text/user_id）。
+   - 若交卷包含错题，保留现有的“转缺陷单”入口，走本地 write_queue 建单。
+2 掌握状态：practice_result_page 的标记掌握/取消掌握，改调 QuestionDao.setMastery 更新本地 questions.mastery 列（1/0），不再 PATCH 云端。
+3 练习历史：practice_history_page 改为读取本地 practice_sessions 表（按 user_id 过滤，created_at 倒序），详情页读取 attempts JOIN questions。
+
+【复盘本地化（Review）】
+1 移除 review_page / review_api 对云端 /review-cycles 的 GET/POST 依赖。
+2 复盘数据聚合：日/周/月复盘指标（未关闭缺陷数、层级分布、验证通过率、本周练习正确率等）全部基于本地 defect_tickets、verifications、practice_sessions 实时聚合计算（若实时算慢，可每日首启时计算并写入本地 review_cycles 表）。
+3 review_page 数据源切换到本地聚合结果。
+
+【剩余页面写路径本地化】
+1 exam_config_page：删除档案时，本地事务级联删除关联的 subjects/knowledge_nodes（若 DAO 缺级联方法则补齐）。
+2 question_edit_page：新建/编辑题目直接写本地 QuestionDao，不再 POST/PATCH /questions。
+3 确保所有本地写操作后触发 kLocalDataRevision++，以便依赖缓存的页面能自动刷新。
+
+【禁止】
+- 删除 practice_api.dart / review_api.dart 中的接口定义（保留契约，仅移除页面调用）。
+- 动 write_queue 缺陷单核心状态机。
+- 改本地 schema。
+
+【测试】
+- 练习交卷：答题后交卷，断言 practice_sessions 和 attempts 正确落库，统计数据准确。
+- 历史查询：按 user_id 查历史，断言分页和详情正确。
+- 掌握状态：标记掌握后，questions.mastery 更新为 1。
+- 复盘聚合：构造本地缺陷单和练习记录，断言周复盘指标计算正确。
+- 全量 test 绿，analyze 0 error/warning。
+
+【交付】改动文件清单 + build 号+1。
+
+[user]
+<acp tokens="75" type="text" time="2026-12-16 20:29:46">m66132</acp>
+<system-reminder>
+Time sampled while preparing turn 148, step 1: 2026-12-16T20:23:18+08:00[Asia/Shanghai]
+Browser time zone for this request: Asia/Shanghai. Interpret otherwise-unqualified dates and times in this zone.
+Elapsed since the preceding model-visible message: 40m 48s.
+</system-reminder>
+
+[assistant]
+用户给出了阶段2b-2 的任务。这是一个大型的多文件本地化改造任务。让我先规划，然后开始侦察。
+
+任务范围：
+1. 练习会话落库（practice_answering_page 交卷、practice_result_page 掌握状态、practice_history_page 历史）
+2. 复盘本地化（review_page / review_api）
+3. 剩余页面写路径（exam_config_page 级联删除、question_edit_page）
+4. 测试 + analyze + 全量绿
+5. build 号 +1
+
+这是一个长期任务，我应该用 todo 列表跟踪。首先我需要侦察现有代码结构，理解每个页面的当前实现。
+
+让我先建立 todo，然后并行侦察关键文件。
+
+侦察清单：
+- practice_answering_page.dart 交卷逻辑（POST /practice-sessions）
+- practice_result_page.dart 标记掌握逻辑
+- practice_history_page.dart 历史读取
+- review_page.dart / review_api.dart
+- exam_config_page.dart 删除档案
+- question_edit_page.dart 新建/编辑题目
+- practice_sessions DAO / attempts DAO（2a 已建）
+- QuestionDao.setMastery
+- write_queue 建单入口
+- kLocalDataRevision
+
+先找到这些文件的位置。让我用 glob 和 grep 并行侦察。
+
+考虑到这是一个复杂的多步骤任务，我应该开始工作。先建 todo，然后并行搜索文件位置。
+
+注意：之前压缩了很多上下文，我需要通过工具重新获取文件内容。让我开始。
+
+首先建立 todo 列表。然后并行执行多个侦察工具调用（glob 找文件 + grep 找关键调用点）。
+
+由于文件可能很多，我先 glob 定位所有相关页面文件。
+
+让我开始。这些是独立的侦察调用，可以放在同一个块里并行。
+
+我会用：
+1. glob 找 lib/pages 下的所有相关页面
+2. grep 找 POST /practice-sessions
+3. grep 找 PATCH /questions、/review-cycles、setMastery
+4. grep 找 kLocalDataRevision 的定义
+5. 找 DAO 文件
+
+先并行发起这些。
+
+实际上，让我先创建 todo，然后并行侦察。
+
+由于任务很大，我可能需要用 team/subagent 来并行处理不同部分。但先侦察清楚再说。让我先做 lightweight 侦察，理解文件结构和当前实现。
+
+考虑到这个任务确实很大（涉及至少 7-8 个页面 + DAO + 测试），我可以考虑用 subagent 并行处理独立的部分。但写操作有重叠风险（共享文件系统），需要协调。先侦察，然后决定。
+
+让我先建立 todo 并启动侦察。
+
+阶段的重点是"彻底摆脱对云端练习/复盘接口的依赖"。核心是练习会话落库。
+
+我先并行侦察。让我用 glob 找文件。
+
+注意工作目录是 D:\DSH\TillRoads，Flutter 项目在 tillroad_app 下。之前的文件路径都是 tillroad_app/lib/pages/xxx.dart。
+
+让我开始。为了效率，我用 workflow 或 subagent 做大规模侦察？不，先自己做轻量侦察，因为需要精确理解代码才能写补丁。
+
+先并行：
+- glob tillroad_app/lib/pages/*.dart
+- grep "practice-sessions" in tillroad_app/lib
+- grep "review-cycles" in tillroad_app/lib
+- grep "setMastery" in tillroad_app
+- glob tillroad_app/lib/local/dao/*.dart
+
+这些是独立的，可以并行。让我发起。
+
+[assistant]
+<acp tokens="41" type="text" time="2026-12-16 20:29:46">m66134</acp>
+阶段2b-2 是一个涉及多文件的本地化改造任务。先建立任务清单，然后并行侦察各页面的当前实现。
+
+[assistant • todo_write]
+{"todos":[{"content":"侦察：练习/复盘/档案/题目页面当前云端调用点与本地 DAO 能力","status":"in_progress"},{"content":"练习会话落库：交卷写 practice_sessions + attempts、统计落库","status":"pending"},{"content":"掌握状态：practice_result_page 改调 QuestionDao.setMastery","status":"pending"},{"content":"练习历史：practice_history_page 读本地 sessions + attempts JOIN questions","status":"pending"},{"content":"复盘本地化：review_page 改读本地聚合（defect_tickets/verifications/practice_sessions）","status":"pending"},{"content":"exam_config_page 删档案本地级联 subjects/knowledge_nodes","status":"pending"},{"content":"question_edit_page 新建/编辑题目写本地 QuestionDao","status":"pending"},{"content":"写操作后 kLocalDataRevision++ 补齐","status":"pending"},{"content":"测试补齐：交卷落库/历史查询/掌握状态/复盘聚合","status":"pending"},{"content":"flutter analyze 0 error/warning + 全量 test 绿 + build 号+1","status":"pending"}]}
+
+[tool • todo_write]
+<acp tokens="15" type="todo_write" time="2026-12-16 20:29:46">m66136</acp>
+Updated todo list: 9 pending, 1 in progress, 0 completed.
+
+[assistant • glob]
+{"pattern":"**/lib/pages/practice_*.dart","path":"D:\\DSH\\TillRoads\\tillroad_app"}
+
+[tool • glob]
+<acp tokens="50" type="glob" time="2026-12-16 20:29:46">m66138</acp>
+tillroad_app\lib\pages\practice_history_page.dart
+tillroad_app\lib\pages\practice_answering_page.dart
+tillroad_app\lib\pages\practice_result_page.dart
+tillroad_app\lib\pages\practice_config_page.dart
+
+[assistant • glob]
+{"pattern":"**/lib/pages/{review_page,exam_config_page,question_edit_page}*.dart","path":"D:\\DSH\\TillRoads\\tillroad_app"}
+
+[tool • glob]
+<acp tokens="33" type="glob" time="2026-12-16 20:29:46">m66140</acp>
+tillroad_app\lib\pages\review_page.dart
+tillroad_app\lib\pages\question_edit_page.dart
+tillroad_app\lib\pages\exam_config_page.dart
+
+[assistant]
+Let me think about this task. It's a large multi-file localization task. Given my context budget and the complexity, I should consider delegating the reconnaissance to subagents in parallel, but the edits need to be done carefully and coherently. 
+
+Let me be strategic. The task has several distinct parts:
+1. Practice session persistence (answering page + result page mastery + history page)
+2. Review localization (review_page + review_api aggregation)
+3. Remaining write paths (exam_config_page cascade delete, question_edit_page local writes)
+4. Tests + analyze + build number
+
+This is a big task. I should do reconnaissance first myself to understand the codebase, then potentially delegate independent slices. But delegation risks conflicts since everything shares the filesystem. Let me think about write scopes - the files are mostly disjoint:
+- practice_answering_page.dart, practice_result_page.dart, practice_history_page.dart
+- review_page.dart, review_api.dart, review aggregation
+- exam_config_page.dart, question_edit_page.dart
+- tests
+
+Actually, these are fairly disjoint file sets. I could delegate to subagents with disjoint write scopes. But I need to first understand the current state to write good prompts. Let me do a focused reconnaissance.
+
+Let me look at the key files. Given context is at a premium, let me use grep to find the cloud call points across all these pages efficiently, then decide.
+
+Actually, let me reconsider the approach. The task is complex and I have limited context. Let me use subagents for reconnaissance (parallel, read-only) to gather the current implementation details of each page group, then I integrate and write the edits myself, OR delegate the edits with disjoint scopes.
+
+Given the shared filesystem and the need for coherence (e.g., kLocalDataRevision++ across all write paths), I think the cleanest approach is:
+1. Parallel reconnaissance via subagents (read-only) to gather details of each page group
+2. Then I make the edits myself in a coordinated way
+
+But that doubles token cost. Alternatively, I read the files directly with grep/read and make edits. Let me start with grep to map the cloud call points.
+
+Let me be efficient and gather the key info in parallel with multiple grep calls.
+
+[assistant]
+<acp tokens="29" type="text" time="2026-12-16 20:29:46">m66142</acp>
+
+This is a large multi-page task. Let me map the cloud call points across all target pages efficiently in parallel.
+
+[assistant • grep]
+{"pattern":"practice-sessions|review-cycles|\\.post\\(|\\.patch\\(|\\.get\\(|\\.delete\\(|setMastery|kLocalDataRevision","path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\pages\\practice_answering_page.dart"}
+
+[tool • grep]
+<acp tokens="66" type="grep" time="2026-12-16 20:29:46">m66144</acp>
+Found 2 matches
+
+tillroad_app\lib\pages\practice_answering_page.dart
+Line 17: //   · 整轮每道题都有云端 uuid（`serverId`）→ 照旧 `POST /practice-sessions`，
+Line 215:   /// 提交：把每题的作答汇总调 `POST /practice-sessions`。
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\pages\\practice_answering_page.dart","offset":1,"limit":60}
+
+[tool • read]
+<acp tokens="879" type="read" time="2026-12-16 20:29:46">m66146</acp>
+<path>D:\DSH\TillRoads\tillroad_app\lib\pages\practice_answering_page.dart</path>
+<type>file</type>
+<content>
+1: // 练习答题页（练习 R1 · 任务 C2）。
+2: //
+3: // 职责：逐题作答 → 客户端判分 → 提交一次练习。
+4: //
+5: // ── 三条设计决定 ──────────────────────────────────────────────────────────
+6: // 1) **不限时**：练习不是模考，不设倒计时，也不在离开时自动交卷。
+7: //    用户可以中途退出（退出就当没提交，不留半截记录）。
+8: // 2) **客户端判分**：自己的题后端下发了 answer，本地就能判对错，
+9: //    提交后立刻能看到结果；公共题没有答案，必须由用户「自评」对/错。
+10: // 3) **判分口径与服务端一致**：`is_correct` 只有三种值 ——
+11: //    true（对）/ false（错）/ null（未判定）。
+12: //    跳过未作答的题、以及还没自评的公共题，都记 null，
+13: //    服务端把它们计入 total 但不计 correct/wrong（unjudged）。
+14: //
+15: // ── 本地轮次（任务 D1）────────────────────────────────────────────────────
+16: // 题目已改为从本机 SQLite 抽，所以「要不要上传云端会话」变成一个需要判断的事：
+17: //   · 整轮每道题都有云端 uuid（`serverId`）→ 照旧 `POST /practice-sessions`，
+18: //     云端是账本，历史页能回看；
+19: //   · 只要有一道「只在本机」的题 → **整轮不上传**。云端
+20: //     `practice_answers.question_id` 是外键，缺一道就整次会话都提交不了；
+21: //     而部分上传会落一条题数对不上的半截记录，比不建更糟。此时用
+22: //     `submitPracticeLocally` 在本地汇总，直接把结果交给结果页。
+23: import 'package:flutter/cupertino.dart';
+24: 
+25: import '../api/api_client.dart';
+26: import '../api/practice_api.dart';
+27: import '../local/local.dart'
+28:     show LocalPracticeSubmit, submitPracticeLocally;
+29: import '../theme/app_theme.dart';
+30: import '../widgets/form_field.dart';
+31: import 'practice_result_page.dart';
+32: 
+33: class PracticeAnsweringPage extends StatefulWidget {
+34:   const PracticeAnsweringPage({
+35:     super.key,
+36:     required this.questions,
+37:     required this.source,
+38:     this.subjectId,
+39:     this.knowledgeNodeId,
+40:     this.examProfileId,
+41:     this.subjectName,
+42:     this.localOnlyQuestionIds = const <String>{},
+43:   });
+44: 
+45:   final List<PracticeQuestion> questions;
+46:   final PracticeSource source;
+47:   final String? subjectId;
+48:   final String? knowledgeNodeId;
+49:   final String? examProfileId;
+50:   final String? subjectName;
+51: 
+52:   /// 「只在本机、云端没有」的题 id（来自 `pickPracticeQuestions` 的
+53:   /// `isLocalOnly`）。
+54:   ///
+55:   /// 为什么由配置页传进来而不是在这里自己查：这个信息在抽题那一刻是确定的，
+56:   /// 重建一遍要再查库、而且抽题是随机的，重查未必对得上同一批题。
+57:   /// 空集合 = 整轮都是云端题（也是「从云端抽题」那条老路径的默认值）。
+58:   final Set<String> localOnlyQuestionIds;
+59: 
+60:   @override
+
+(Showing lines 1-60 of 802. Use offset=61 to continue.)
+</content>
+
+[assistant]
+The task is large. Let me think about the best strategy. There are many files to modify. Given the complexity, I should consider delegating independent slices to subagents with disjoint write scopes. But the writes are interdependent (shared local.dart, DAOs, etc.).
+
+Actually, let me first understand the codebase thoroughly before deciding. The task involves:
+1. practice_answering_page.dart - 交卷写本地 (practice_sessions + attempts)
+2. practice_result_page.dart - 掌握状态 setMastery
+3. practice_history_page.dart - 读本地 sessions + attempts JOIN questions
+4. review_page.dart / review_api.dart - 复盘本地化
+5. exam_config_page.dart - 删档案级联
+6. question_edit_page.dart - 题目写本地
+7. kLocalDataRevision++ 补齐
+8. tests + analyze + build +1
+
+This is a lot. Let me look at the existing local submit mechanism first - there's already `submitPracticeLocally` and `LocalPracticeSubmit`. Let me understand what exists. Maybe much of the DAO work is already done in 2a.
+
+Let me read the practice_api.dart and local.dart to understand the existing abstractions. Then I can decide how to delegate.
+
+Given the scale, I think using subagents for reconnaissance in parallel makes sense, but implementation should be carefully coordinated. Actually, since the files are largely independent (different pages), I could delegate implementation slices to subagents with disjoint write scopes. But they share local.dart / DAO files which could create conflicts. Let me first understand the structure.
+
+Let me do efficient reconnaissance myself first - read the key files. Actually given context budget, let me use subagents for parallel reconnaissance of the different page groups, then synthesize and implement. But subagent results come back as text, consuming context too.
+
+Let me be pragmatic. Let me read the core files directly with grep to find call points, then read specific ranges. Let me look at:
+- local.dart exports (what DAOs/helpers exist)
+- practice_api.dart
+- review_api.dart / review_page.dart
+- The submit logic in practice_answering_page.dart
+
+Let me batch several greps/reads.
+
+[assistant]
+<acp tokens="42" type="text" time="2026-12-16 20:29:46">m66148</acp>
+This is a large task spanning many independent pages. Let me understand existing local abstractions first, then decide on parallel implementation with disjoint scopes.
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\pages\\practice_answering_page.dart","offset":200,"limit":120}
+
+[tool • read]
+<acp tokens="1.3K" type="read" time="2026-12-16 20:29:46">m66150</acp>
+<path>D:\DSH\TillRoads\tillroad_app\lib\pages\practice_answering_page.dart</path>
+<type>file</type>
+<content>
+200:       // 改了答案就作废之前的自评。
+201:       s.selfJudged = null;
+202:     });
+203:   }
+204: 
+205:   void _selfJudge(bool correct) {
+206:     setState(() => _current.selfJudged = correct);
+207:   }
+208: 
+209:   void _go(int delta) {
+210:     setState(() {
+211:       _index = (_index + delta).clamp(0, _states.length - 1);
+212:     });
+213:   }
+214: 
+215:   /// 提交：把每题的作答汇总调 `POST /practice-sessions`。
+216:   Future<void> _submit() async {
+217:     if (_submitting) return;
+218: 
+219:     // 有没自评的公共题 → 先提醒一次（不强制，跳过就记未判定）。
+220:     final List<int> pendingSelf = <int>[];
+221:     for (int i = 0; i < _states.length; i += 1) {
+222:       final _AnswerState s = _states[i];
+223:       // ★ m42080：文本作答题的作答在 textAnswer 里，不在 selected 里。
+224:       if (!s.question.hasAnswer &&
+225:           (s.selected.isNotEmpty || s.textAnswer.isNotEmpty) &&
+226:           s.selfJudged == null) {
+227:         pendingSelf.add(i);
+228:       }
+229:     }
+230:     if (pendingSelf.isNotEmpty) {
+231:       final bool? ok = await _confirmPendingSelf(pendingSelf.length);
+232:       if (!mounted) return;
+233:       if (ok != true) {
+234:         setState(() => _index = pendingSelf.first);
+235:         return;
+236:       }
+237:     }
+238: 
+239:     setState(() {
+240:       _submitting = true;
+241:       _bannerError = null;
+242:     });
+243: 
+244:     final List<PracticeAnswerInput> answers = _states.map((_AnswerState s) {
+245:       return PracticeAnswerInput(
+246:         questionId: s.question.id,
+247:         userAnswer: s.userAnswerText.isEmpty ? null : s.userAnswerText,
+248:         isCorrect: s.isCorrect,
+249:         durationMs: s.elapsedMs,
+250:       );
+251:     }).toList(growable: false);
+252: 
+253:     final List<PracticeLocalAnswer> localStates = _states
+254:         .map(
+255:           (_AnswerState s) => PracticeLocalAnswer(
+256:             questionId: s.question.id,
+257:             userAnswer: s.userAnswerText,
+258:             correctAnswer: s.question.answer,
+259:             isCorrect: s.isCorrect,
+260:             hasAnswer: s.question.hasAnswer,
+261:           ),
+262:         )
+263:         .toList(growable: false);
+264: 
+265:     try {
+266:       if (!_canUploadToCloud) {
+267:         await _submitLocallyOnly(localStates);
+268:         return;
+269:       }
+270:       final PracticeSubmitResult result = await _api.submitSession(
+271:         answers: answers,
+272:         subjectId: widget.subjectId,
+273:         knowledgeNodeId: widget.knowledgeNodeId,
+274:         source: widget.source,
+275:       );
+276:       if (!mounted) return;
+277:       await Navigator.of(context).pushReplacement<void, void>(
+278:         appRoute<void>(
+279:           context,
+280:           PracticeResultPage(
+281:             sessionId: result.sessionId,
+282:             questions: widget.questions,
+283:             states: localStates,
+284:             submitResult: result,
+285:             source: widget.source,
+286:             subjectId: widget.subjectId,
+287:             knowledgeNodeId: widget.knowledgeNodeId,
+288:             examProfileId: widget.examProfileId,
+289:             subjectName: widget.subjectName,
+290:             localOnlyQuestionIds: widget.localOnlyQuestionIds,
+291:           ),
+292:         ),
+293:       );
+294:     } on ApiException catch (e) {
+295:       if (!mounted) return;
+296:       setState(() {
+297:         _submitting = false;
+298:         _bannerError = e.isNetworkError
+299:             ? '${e.message}\n练习记录没有保存成功，请确认后端在运行后重试。'
+300:             : e.message;
+301:       });
+302:     }
+303:   }
+304: 
+305:   /// 本地轮次：不上传云端，只在本地汇总后直接进结果页。
+306:   ///
+307:   /// 为什么不在这里「尽力上传能上传的那部分」：一次会话要么整体存在、
+308:   /// 要么整体不存在。半个会话会让历史页显示一条题数对不上的记录，
+309:   /// 用户回头复盘时看到的是错的账 —— 比不上传更糟。
+310:   ///
+311:   /// 为什么不在跳转前弹「本轮练习已保存在本地」：那要在写操作中间插一个
+312:   /// 需要用户点「知道了」的弹窗，纯粹挡路。这句话交给结果页顶部的说明条
+313:   /// 说 —— 用户到那儿本来就要看成绩，顺带就看到归属了。
+314:   Future<void> _submitLocallyOnly(List<PracticeLocalAnswer> localStates) async {
+315:     final LocalPracticeSubmit local;
+316:     try {
+317:       local = await submitPracticeLocally(answers: localStates);
+318:     } catch (e) {
+319:       // 本地汇总本身不联网、也不抛 ApiException，但它是 Future（以后改成落库
+
+(Showing lines 200-319 of 802. Use offset=320 to continue.)
+</content>
+
+[assistant]
+There's already a `submitPracticeLocally` that does local aggregation but maybe not DB write. Let me check the local.dart abstractions and the practice submit logic. Let me look at more of this file and the local helpers.
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\pages\\practice_answering_page.dart","offset":314,"limit":90}
+
+[tool • read]
+<acp tokens="1.0K" type="read" time="2026-12-16 20:29:46">m66153</acp>
+<path>D:\DSH\TillRoads\tillroad_app\lib\pages\practice_answering_page.dart</path>
+<type>file</type>
+<content>
+314:   Future<void> _submitLocallyOnly(List<PracticeLocalAnswer> localStates) async {
+315:     final LocalPracticeSubmit local;
+316:     try {
+317:       local = await submitPracticeLocally(answers: localStates);
+318:     } catch (e) {
+319:       // 本地汇总本身不联网、也不抛 ApiException，但它是 Future（以后改成落库
+320:       // 就会真的失败）。单独兜住，别让用户卡在「提交中」的转圈上。
+321:       if (!mounted) return;
+322:       setState(() {
+323:         _submitting = false;
+324:         _bannerError = '练习结果没能生成：$e';
+325:       });
+326:       return;
+327:     }
+328:     if (!mounted) return;
+329:     await Navigator.of(context).pushReplacement<void, void>(
+330:       appRoute<void>(
+331:         context,
+332:         PracticeResultPage(
+333:           // 本地轮次没有云端会话 id：交给 `LocalPracticeSubmit` 生成
+334:           // `local-<uuid>`，历史页据此能看出「这条不是云端记录」。
+335:           sessionId: local.toSubmitResult().sessionId,
+336:           questions: widget.questions,
+337:           states: localStates,
+338:           // 只给 localSubmit、不给 submitResult：结果页据此知道「这条成绩
+339:           // 是本地算的」，提示文案与可用的写操作都不一样。
+340:           localSubmit: local,
+341:           source: widget.source,
+342:           subjectId: widget.subjectId,
+343:           knowledgeNodeId: widget.knowledgeNodeId,
+344:           examProfileId: widget.examProfileId,
+345:           subjectName: widget.subjectName,
+346:           localOnlyQuestionIds: widget.localOnlyQuestionIds,
+347:         ),
+348:       ),
+349:     );
+350:   }
+351: 
+352:   Future<bool?> _confirmPendingSelf(int count) {
+353:     return showCupertinoDialog<bool>(
+354:       context: context,
+355:       builder: (BuildContext ctx) => CupertinoAlertDialog(
+356:         title: const Text(
+357:           '还有题没自评',
+358:           style: TextStyle(fontFamily: kFontFamily, fontSize: 17),
+359:         ),
+360:         content: Text(
+361:           '$count 道公共题还没有标对错。没标的会算作「未判定」，不计入正确率。\n'
+362:           '现在要提交吗？',
+363:           style: const TextStyle(fontFamily: kFontFamily, fontSize: 14),
+364:         ),
+365:         actions: <Widget>[
+366:           CupertinoDialogAction(
+367:             onPressed: () => Navigator.of(ctx).pop(false),
+368:             child: const Text('去自评', style: TextStyle(fontFamily: kFontFamily)),
+369:           ),
+370:           CupertinoDialogAction(
+371:             isDefaultAction: true,
+372:             onPressed: () => Navigator.of(ctx).pop(true),
+373:             child: const Text('仍然提交', style: TextStyle(fontFamily: kFontFamily)),
+374:           ),
+375:         ],
+376:       ),
+377:     );
+378:   }
+379: 
+380:   @override
+381:   Widget build(BuildContext context) {
+382:     final _AnswerState s = _current;
+383:     final PracticeQuestion q = s.question;
+384:     final bool isLast = _index == _states.length - 1;
+385: 
+386:     return CupertinoPageScaffold(
+387:       backgroundColor: AppColors.groupedBackground,
+388:       child: SafeArea(
+389:         bottom: false,
+390:         child: Column(
+391:           children: <Widget>[
+392:             _buildHeader(s),
+393:             Expanded(
+394:               child: ListView(
+395:                 physics: const BouncingScrollPhysics(
+396:                   parent: AlwaysScrollableScrollPhysics(),
+397:                 ),
+398:                 padding: const EdgeInsets.fromLTRB(
+399:                   AppSpacing.page,
+400:                   12,
+401:                   AppSpacing.page,
+402:                   24,
+403:                 ),
+
+(Showing lines 314-403 of 802. Use offset=404 to continue.)
+</content>
+
+[assistant]
+Let me look at the local practice submit helper and the `_canUploadToCloud` logic. Let me search for these in local.dart and related.
+
+[assistant • grep]
+{"pattern":"_canUploadToCloud|submitPracticeLocally|LocalPracticeSubmit|PracticeSubmitResult","path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\pages\\practice_answering_page.dart"}
+
+[tool • grep]
+<acp tokens="184" type="grep" time="2026-12-16 20:29:46">m66156</acp>
+Found 9 matches
+
+tillroad_app\lib\pages\practice_answering_page.dart
+Line 22: //     `submitPracticeLocally` 在本地汇总，直接把结果交给结果页。
+Line 28:     show LocalPracticeSubmit, submitPracticeLocally;
+Line 158:   bool get _canUploadToCloud => widget.localOnlyQuestionIds.isEmpty;
+Line 266:       if (!_canUploadToCloud) {
+Line 270:       final PracticeSubmitResult result = await _api.submitSession(
+Line 315:     final LocalPracticeSubmit local;
+Line 317:       local = await submitPracticeLocally(answers: localStates);
+Line 333:           // 本地轮次没有云端会话 id：交给 `LocalPracticeSubmit` 生成
+Line 407:                   if (!_canUploadToCloud) _buildLocalOnlyHint(),
+
+[assistant]
+阶段2b-2 的核心是把云端提交路径全改成走本地落库。当前 practice_answering_page 有两条路径：
+1. `_canUploadToCloud`（整轮都是云端题）→ `_api.submitSession` POST /practice-sessions
+2. 否则 → `submitPracticeLocally`（只汇总，可能不落库）
+
+任务要求：交卷时拦截 POST /practice-sessions，改为本地事务写入 practice_sessions + attempts。
+
+我需要先看清楚整个本地 DAO 层的能力（practice_sessions/attempts DAO 在阶段2a 建好了），以及 submitPracticeLocally 当前的实现。这是一个大任务，涉及很多文件。
+
+考虑到任务的规模（7-8 个页面改造 + 测试），我应该考虑用 subagent 并行处理独立的页面。但页面之间共享 local.dart、DAO 等，写作用域可能重叠。让我先完成侦察，把工作拆成不重叠的写作用域，再决定。
+
+不过，先做侦察。我要读：
+1. local.dart 的导出（知道有哪些 DAO/helper 可用）
+2. practice_sessions/attempts DAO
+3. submitPracticeLocally 实现
+4. practice_result_page 掌握状态
+5. practice_history_page
+6. review_page + review_api
+7. exam_config_page 删除档案
+8. question_edit_page
+
+这个侦察量很大。我可以用 subagent 并行侦察多个页面组，返回精确的改动点。但 subagent 结果会消耗我的上下文。或者我自己读关键文件。
+
+考虑到上下文已经压缩到最小，我应该谨慎。让我用 subagent 做侦察（它们返回摘要，不占用我读原始文件的上下文），然后自己写改动。但改动本身也很大。
+
+其实更有效的方式：把这任务拆成几个独立的部分，用 subagent 并行实现（每个负责不重叠的文件集），我来整合和测试。但 subagent 可能无法保证质量，且需要它们理解本地 DAO 约定。
+
+让我先快速侦察核心的本地 DAO 能力和 submitPracticeLocally，这是所有改动的基础。然后决定拆分策略。
+
+我用 workflow 或 subagent？任务说明里提到 Agent Teams 已启用。我可以派多个 subagent 各负责一组文件的实现，写作用域不重叠。但先要理解代码约定。
+
+让我先读 local.dart 导出和 DAO，快速掌握全貌。让我读关键文件。
+
+实际上，为了高效，我先派几个侦察 subagent 并行读取不同页面并返回"精确改动点 + 当前云端调用 + 可用本地 DAO + 建议改法"，然后我基于这些结果自己实现，或再派实现 subagent。
+
+让我先自己读 local.dart 和 DAO（基础），同时派 subagent 侦察页面组。不，我应该先掌握基础再派。
+
+先读 local.dart。
+
+[assistant]
+<acp tokens="26" type="text" time="2026-12-16 20:29:46">m66158</acp>
+
+
+Let me examine the local DAO layer that phase 2a built, which is the foundation for all these changes.
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\local\\local.dart"}
+
+[tool • read]
+<acp tokens="1.8K" type="read" time="2026-12-16 20:29:46">m66160</acp>
+<path>D:\DSH\TillRoads\tillroad_app\lib\local\local.dart</path>
+<type>file</type>
+<content>
+1: // 本地库的公开入口（barrel）。
+2: //
+3: // 为什么需要 barrel：R2 起页面会同时用到 `LocalDb`、若干 DAO 与常量，
+4: // 一个 `import 'package:tillroad_app/local/local.dart';` 比 6 行分散 import 好读，
+5: // 也避免页面层出现 `dao/` 这种实现细节路径。
+6: 
+7: export 'dao/dao_base.dart' show Col, LocalQuery, PendingStatus, SyncState, nowIso, toLocalValue;
+8: export 'dao/local_meta_dao.dart' show LocalMetaDao, MetaKey;
+9: export 'dao/pending_operations_dao.dart' show PendingOperation, PendingOperationsDao;
+10: export 'dao/sync_table_dao.dart' show SyncTableDao;
+11: export 'dao/table_daos.dart'
+12:     show
+13:         ActionsDao,
+14:         DefectTicketsDao,
+15:         ExamProfilesDao,
+16:         KnowledgeNodesDao,
+17:         LocalDaos,
+18:         MockExamsDao,
+19:         ReviewCyclesDao,
+20:         SubjectsDao,
+21:         VerificationsDao,
+22:         QuestionSnapshotRow;
+23: export 'dao/practice_dao.dart' show AttemptsDao, PracticeSessionsDao;
+24: export 'local_db.dart' show LocalDb, LocalDbInventory;
+25: export 'package:tillroad_app/config/local_config.dart'
+26:     show
+27:         kLocalDbFileName,
+28:         kLocalDbReady,
+29:         kLocalDbUnavailableReason,
+30:         kLocalFirstEnabled;
+31: export 'local_schema.dart'
+32:     show
+33:         kLocalDefectQuestionsSchemaStatements,
+34:         kLocalIndexNames,
+35:         kLocalSchemaStatements,
+36:         kLocalSchemaVersion,
+37:         kLocalTableNames;
+38: 
+39: // v5 第二轮：缺陷单题面快照工具。
+40: export 'question_snapshot.dart'
+41:     show QuestionSnapshot, buildQuestionSnapshot, snapshotFromRow, writeQuestionSnapshot;
+42: export 'verify_window.dart'
+43:     show
+44:         Urgency,
+45:         UrgencyResult,
+46:         computeUrgency,
+47:         computeUrgencyForStage,
+48:         isUrgency,
+49:         isVerifyStage,
+50:         kDayMs,
+51:         kDueSoonDays,
+52:         kVerifyStages,
+53:         kVerifyWindows,
+54:         parseLocalTime,
+55:         windowDaysFor;
+56: export 'first_fill.dart'
+57:     show
+58:         LocalCache,
+59:         ensureInitialData,
+60:         isFirstFillComplete,
+61:         kFillPageSize,
+62:         kLocalDataRevision,
+63:         kFillMaxDetailTickets,
+64:         localDefectCount;
+65: export 'local_refresh.dart'
+66:     show
+67:         checkLocalStatusConsistency,
+68:         clearLocalCache,
+69:         isRefreshingFromCloud,
+70:         kRefreshMaxPages,
+71:         kRefreshPageSize,
+72:         refreshLocalFromCloud;
+73: export 'local_queries.dart'
+74:     show
+75:         loadActiveExamProfile,
+76:         loadDefectStats,
+77:         loadDefectTicketById,
+78:         loadDefectTickets,
+79:         loadExamProfiles,
+80:         loadFirstSubject,
+81:         loadKnowledgeNodes,
+82:         syncCreatedKnowledgeNodeLocally,
+83:         loadVerificationSummary,
+84:         loadVerificationTasks,
+85:         localHasAnyData;
+86: export 'sha256.dart' show Sha256;
+87: 
+88: // ── v3/v4：本地题库 / 导入 / 练习 / 模考（任务书 A1–D1） ─────────────────────
+89: // 页面层只 import 这一个 barrel，因此这些符号必须在这里出口，
+90: // 否则页面会退化成 `import '.../local/local_import.dart'` 这种实现细节路径。
+91: 
+92: export 'dao/question_dao.dart'
+93:     show LocalQuestion, LocalQuestionOption, LocalQuestionSource, QuestionDao;
+94: export 'dao/defect_questions_dao.dart'
+95:     show DefectQuestionsDao, LocalDefectQuestion;
+96: export 'question_hash.dart'
+97:     show
+98:         kFullwidthPunctMap,
+99:         normalizePunctForHash,
+100:         normalizeQuestionText,
+101:         questionContentHash,
+102:         stableOptionsForHash;
+103: export 'local_import.dart'
+104:     show
+105:         ImportLocalDuplicate,
+106:         ImportLocalPhase,
+107:         ImportLocalPreview,
+108:         ImportLocalProgress,
+109:         ImportLocalResult,
+110:         ImportLocalSubjectCount,
+111:         ImportLocalSubjectMatch,
+112:         importQuestionsLocally,
+113:         kImportDuplicateOverwrite,
+114:         kImportDuplicateSkip,
+115:         kImportFallbackProfileLabel,
+116:         kImportFallbackSubjectName,
+117:         kImportMaxDuplicateDetails,
+118:         kImportProgressStride,
+119:         kImportSubjectModeFromFile,
+120:         kImportSubjectModeUniform,
+121:         localImportSubjectMatch,
+122:         previewImportLocally;
+123: export 'local_practice.dart'
+124:     show
+125:         LocalPracticePick,
+126:         LocalPracticeQuestion,
+127:         LocalPracticeSubmit,
+128:         loadPracticeSubjects,
+129:         localHasAnyQuestion,
+130:         localPracticeNow,
+131:         localQuestionCount,
+132:         pickPracticeQuestions,
+133:         submitPracticeLocally;
+134: export 'local_mock.dart'
+135:     show
+136:         InsufficientQuestionsException,
+137:         LocalDbUnavailableException,
+138:         LocalMockExam,
+139:         LocalMockExamException,
+140:         LocalMockQuestion,
+141:         LocalMockStatus,
+142:         buildLocalMockReport,
+143:         createLocalMockExam,
+144:         getLocalMockExam,
+145:         kMockUngrouped,
+146:         listLocalMockExams,
+147:         listLocalMockExamsAsApi,
+148:         listLocalMockQuestions,
+149:         loadLocalMockReport,
+150:         mockTypeLabel,
+151:         readLocalMockReportJson,
+152:         saveLocalMockAnswer,
+153:         submitLocalMockExam;
+154: export 'private_question_migration.dart'
+155:     show
+156:         PrivateQuestionMigrationResult,
+157:         kPrivateMigrateMaxDetails,
+158:         kPrivateQuestionMigratedKey,
+159:         migratePrivateQuestions;
+160: export 'local_state_machine.dart'
+161:     show
+162:         LocalActionState,
+163:         LocalTicketState,
+164:         LocalValidationException,
+165:         ReanalyzeDecision,
+166:         VerificationDecision,
+167:         assertAnalyzable,
+168:         assertBeginVerification,
+169:         assertCanBeginVerification,
+170:         assertNoForbiddenPhrase,
+171:         assertTransition,
+172:         applyVerification,
+173:         canTransition,
+174:         containsForbiddenPhrase,
+175:         describeLocalStateMachine,
+176:         findForbiddenPhrases,
+177:         kDefectStatuses,
+178:         kDefectTransitions,
+179:         kForbiddenPhrases,
+180:         kStageVerifyTypes,
+181:         kVerifyResults,
+182:         kVerifyTypes,
+183:         reanalyze,
+184:         validateVerifyType;
+185: 
+186: export 'write_queue.dart'
+187:     show WriteQueue, WriteQueueResult, WriteQueueStatus, newLocalId;
+188: 
+189: export 'push_engine.dart'
+190:     show
+191:         PushEngine,
+192:         PushOutcome,
+193:         PushReport,
+194:         PushScheduler,
+195:         kPushBackoffCapSeconds,
+196:         kPushBackoffBaseSeconds,
+197:         kPushMaxRetry;
+
+(End of file - total 197 lines)
+</content>
+
+[assistant]
+The local.dart barrel exports PracticeSessionsDao, AttemptsDao, QuestionDao.setMastery. Let me understand the current submitPracticeLocally — whether it actually writes to DB or just aggregates in memory. The task says "交卷写本地：practice_answering_page 交卷时，拦截 POST /practice-sessions。改为本地事务写入". Currently there are two paths: if all questions are cloud-backed, POST to cloud; else submitPracticeLocally (in-memory only per comment). I need to route ALL submissions through local DB writes.
+
+Let me look at local_practice.dart submitPracticeLocally and practice_dao.dart.
+
+[assistant • grep]
+{"pattern":"submitPracticeLocally|class LocalPracticeSubmit|toSubmitResult|Future<","path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\local\\local_practice.dart"}
+
+[tool • grep]
+<acp tokens="146" type="grep" time="2026-12-16 20:29:46">m66163</acp>
+Found 8 matches
+
+tillroad_app\lib\local\local_practice.dart
+Line 143: class LocalPracticeSubmit {
+Line 167:   PracticeSubmitResult toSubmitResult({String? sessionId}) {
+Line 208: Future<LocalPracticePick> pickPracticeQuestions({
+Line 301: Future<String?> _resolveLocalId(
+Line 324: Future<LocalPracticeSubmit> submitPracticeLocally({
+Line 363: Future<List<Map<String, Object?>>> loadPracticeSubjects(String examProfileId) async {
+Line 390: Future<bool> localHasAnyQuestion({required String userId}) async {
+Line 396: Future<int> localQuestionCount({required String userId}) async {
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\local\\local_practice.dart","offset":140,"limit":55}
+
+[tool • read]
+<acp tokens="664" type="read" time="2026-12-16 20:29:46">m66165</acp>
+<path>D:\DSH\TillRoads\tillroad_app\lib\local\local_practice.dart</path>
+<type>file</type>
+<content>
+140: ///     （后端：`Math.round(correct / total * 1000) / 10`）。
+141: /// 之所以严格对齐：不上传时用户看到的是这里的值，上传时看到的是后端的值，
+142: /// 两个口径不一致会让「同样的作答算出不同正确率」。
+143: class LocalPracticeSubmit {
+144:   const LocalPracticeSubmit({
+145:     required this.total,
+146:     required this.correct,
+147:     required this.wrong,
+148:     required this.unjudged,
+149:     required this.accuracy,
+150:     required this.createdAt,
+151:   });
+152: 
+153:   final int total;
+154:   final int correct;
+155:   final int wrong;
+156:   final int unjudged;
+157: 
+158:   /// 正确率百分比（0–100，一位小数）。
+159:   final double accuracy;
+160:   final DateTime createdAt;
+161: 
+162:   /// 转成结果页要的 `PracticeSubmitResult`。
+163:   ///
+164:   /// [sessionId] 允许为空串：本地模式没有云端会话 id，结果页的
+165:   /// 「查看历史详情」入口据此隐藏（页面不得因空串崩）。默认给
+166:   /// [newLocalSessionId] 的 `local-<uuid>` 形状，方便日志里区分本地轮次。
+167:   PracticeSubmitResult toSubmitResult({String? sessionId}) {
+168:     return PracticeSubmitResult(
+169:       sessionId: sessionId ?? newLocalSessionId(),
+170:       total: total,
+171:       correct: correct,
+172:       wrong: wrong,
+173:       unjudged: unjudged,
+174:       accuracy: accuracy,
+175:       createdAt: createdAt,
+176:     );
+177:   }
+178: }
+179: 
+180: /// 本地一次练习的会话 id（本地模式用，不是云端 uuid）。
+181: ///
+182: /// 形状 `local-<uuid v4>`：调试时一眼能看出「这条没有云端记录」。
+183: /// 不用 `write_queue.dart` 的 `newLocalId()` 是为了不让本地练习这一层
+184: /// 依赖写队列（它们在 R4 之后会各自演进）。
+185: String newLocalSessionId() {
+186:   final Random rng = Random.secure();
+187:   final List<int> bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+188:   bytes[6] = (bytes[6] & 0x0f) | 0x40;
+189:   bytes[8] = (bytes[8] & 0x3f) | 0x80;
+190:   String hex(int b) => b.toRadixString(16).padLeft(2, '0');
+191:   final String s = bytes.map(hex).join();
+192:   return 'local-${s.substring(0, 8)}-${s.substring(8, 12)}-'
+193:       '${s.substring(12, 16)}-${s.substring(16, 20)}-${s.substring(20)}';
+194: }
+
+(Showing lines 140-194 of 402. Use offset=195 to continue.)
+</content>
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\local\\local_practice.dart","offset":315,"limit":50}
+
+[tool • read]
+<acp tokens="658" type="read" time="2026-12-16 20:29:46">m66167</acp>
+<path>D:\DSH\TillRoads\tillroad_app\lib\local\local_practice.dart</path>
+<type>file</type>
+<content>
+315:   return rows.first['local_id'] as String? ?? wireId;
+316: }
+317: 
+318: /// 本地汇总一次练习（不落库、不联网）。
+319: ///
+320: /// [answers] 就是作答页手里那批 `PracticeLocalAnswer`（`isCorrect` 三态）。
+321: /// 抽成纯函数式的汇总而不是「提交本地会话」：本轮**不建**本地 practice 表
+322: /// （任务书明确说结果页只要当轮数据），所以这里不该有副作用 ——
+323: /// 页面拿到结果直接 pushReplacement 到结果页即可。
+324: Future<LocalPracticeSubmit> submitPracticeLocally({
+325:   required List<PracticeLocalAnswer> answers,
+326: }) async {
+327:   int correct = 0;
+328:   int wrong = 0;
+329:   int unjudged = 0;
+330:   for (final PracticeLocalAnswer a in answers) {
+331:     if (a.isCorrect == true) {
+332:       correct += 1;
+333:     } else if (a.isCorrect == false) {
+334:       wrong += 1;
+335:     } else {
+336:       unjudged += 1;
+337:     }
+338:   }
+339:   final int total = answers.length;
+340:   // 与后端同一公式：round(correct / total * 1000) / 10，保留一位小数。
+341:   final double accuracy =
+342:       total > 0 ? (correct / total * 1000).round() / 10 : 0.0;
+343: 
+344:   return LocalPracticeSubmit(
+345:     total: total,
+346:     correct: correct,
+347:     wrong: wrong,
+348:     unjudged: unjudged,
+349:     accuracy: accuracy,
+350:     createdAt: DateTime.now(),
+351:   );
+352: }
+353: 
+354: /// 某个考试目标下的科目（练习配置页的「科目」一级）。
+355: ///
+356: /// 为什么不是直接用 `loadFirstSubject`：那个接口是给「建单页只需要一个科目」
+357: /// 造的，只返回第一门；练习配置页要能选科目，得拿全。这里直接查本地
+358: /// `subjects` 表并翻成 wire 形状（`id` 用 `server_id ?? local_id`），
+359: /// 与 `loadKnowledgeNodes` 的返回形状保持一致，页面不必区分来源。
+360: ///
+361: /// 为什么不塞进 `local_queries.dart`：那个文件是别的任务的写作用域（D1 只准动
+362: /// 本文件与三个页面），放这里一样能复用，且语义上它只服务练习配置页。
+363: Future<List<Map<String, Object?>>> loadPracticeSubjects(String examProfileId) async {
+364:   final Database db = await LocalDb.instance.database;
+
+(Showing lines 315-364 of 402. Use offset=365 to continue.)
+</content>
+
+[assistant]
+现在我理解了现状。`submitPracticeLocally` 当前是纯汇总，不落库。阶段2b-2 需要：
+1. 交卷时把 practice_sessions + attempts 落库（本地事务）
+2. 掌握状态改本地
+3. 练习历史改读本地
+4. 复盘本地化
+5. exam_config_page 删档案级联
+6. question_edit_page 写本地
+7. kLocalDataRevision++
+
+这是一个大任务，涉及多个独立页面。考虑到：
+- 任务规模大（7 个子系统）
+- 各页面写路径相对独立
+- Agent Teams 已启用
+- 共享工作目录，需要划分不重叠的写作用域
+
+我应该用 subagent 并行处理独立的页面改造。但需要先理解 DAO 层能力和各页面现状，才能给 subagent 精确的任务。
+
+不过，考虑到上下文压力和任务复杂度，我更倾向于：
+1. 先自己完成核心的侦察（DAO 能力、各页面调用点）
+2. 然后把独立的页面改造分给 subagent（每个 subagent 负责不重叠的文件集）
+3. 我自己负责整合、测试、analyze、build
+
+让我先快速看 practice_dao.dart（sessions/attempts DAO 能力），以及各页面的调用点。这些是写补丁的基础。
+
+关键决策：用 subagent 并行。但要先确保每个 subagent 拿到足够的上下文（DAO 签名、现有约定）。
+
+让我先读 practice_dao.dart 和 question_dao.dart 的关键 API。然后看各页面。
+
+实际上，考虑到这个任务的规模和之前阶段的经验（阶段2b-1 我一个人做了 200 条消息），我应该分派 subagent 来做独立的页面改造，每个负责一个清晰的文件集，写作用域不重叠。
+
+让我规划写作用域：
+- Agent A: 练习会话落库（practice_answering_page.dart + local_practice.dart + practice_dao.dart + 交卷测试）—— 这是核心，我自己做可能更好
+- Agent B: 练习结果页掌握 + 练习历史页（practice_result_page.dart + practice_history_page.dart + 对应测试）
+- Agent C: 复盘本地化（review_page.dart + review_api.dart + review 聚合 + 测试）
+- Agent D: exam_config_page.dart + question_edit_page.dart（剩余写路径）
+
+但这些都是相互关联的，且我需要理解全貌才能写出好的 prompt。而且核心的"交卷落库"需要新增 DAO 方法，会影响其他 agent 的假设。
+
+让我重新考虑。任务的关键依赖链：
+1. 交卷落库的核心 helper（写 practice_sessions + attempts）是基础 —— 先做
+2. 其他页面读这个表 —— 依赖 1
+
+我倾向于自己先做核心 helper（在 local_practice.dart 新增落库函数 + practice_dao 补齐），然后并行分派页面改造。
+
+不过，先看看 DAO 现状和各页面规模，再决定。让我批量侦察。
+
+我需要控制上下文。让我用 grep 快速定位每个页面的云端调用点，用 read 看关键区域。
+
+先看 practice_dao.dart 全文（应该不长）。然后各页面。
+
+实际上让我更高效：直接派 subagent 去做侦察 + 实现，每个负责一个独立的、文件集不重叠的子任务，并给它们清晰的约束和共享的 DAO 上下文。我在最后整合。
+
+但是 subagent 需要知道 local_practice.dart 的落库 helper 长什么样。如果我让 Agent A 创建 helper，其他 agent 要等它完成才能用。
+
+方案：
+- 我自己先建立"交卷落库 helper"（在 local_practice.dart / practice_dao.dart），并定义清楚签名
+- 然后并行派 3 个 subagent：
+  - B: 结果页掌握 + 历史页（practice_result_page.dart, practice_history_page.dart, 测试）
+  - C: 复盘本地化（review_page.dart, review_api.dart 不改定义只改页面调用, review 聚合 helper, 测试）
+  - D: exam_config_page.dart + question_edit_page.dart（测试）
+- 我自己改 practice_answering_page.dart 用新 helper + 写核心测试
+- 我负责 analyze/test/build
+
+这样写作用域清晰不重叠。让我先侦察 DAO 和各页面，然后执行。
+
+让我读 practice_dao.dart。这是关键。
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\local\\dao\\practice_dao.dart"}
+
+[tool • read]
+<acp tokens="792" type="read" time="2026-12-16 20:29:46">m66170</acp>
+<path>D:\DSH\TillRoads\tillroad_app\lib\local\dao\practice_dao.dart</path>
+<type>file</type>
+<content>
+1: // v7 练习本地表 `practice_sessions` / `attempts` 的 DAO（阶段2a）。
+2: //
+3: // 为什么单独一个文件而不是并进 table_daos.dart：
+4: //   那两张表不是「云端投影的同步表」——attempts 的 session_id 是本地归组列，
+5: //   且阶段2a 只做本地奠基，不接同步（阶段3 才删云依赖）。放进 LocalDaos.all
+6: //   会让 R3 对账把它们当同步表遍历。故按 questions 的先例：独立 DAO + 独立
+7: //   静态常量，不进 all。
+8: //
+9: // 公共 CRUD 全部继承 SyncTableDao，子类只补「按用户 / 按会话」过滤。
+10: 
+11: import 'package:sqflite/sqflite.dart';
+12: 
+13: import 'dao_base.dart';
+14: import 'sync_table_dao.dart';
+15: 
+16: /// 一次练习的归组行（字段形状见 local_schema.dart 的 kLocalPracticeSchemaStatements）。
+17: class PracticeSessionsDao extends SyncTableDao {
+18:   const PracticeSessionsDao()
+19:       : super(table: 'practice_sessions', primaryKey: Col.localId);
+20: 
+21:   /// 某用户的练习会话，新的在前（对齐云端 list /practice-sessions 的排序）。
+22:   Future<List<Map<String, Object?>>> listByUser(
+23:     DatabaseExecutor db,
+24:     String userId, {
+25:     int? limit,
+26:     int? offset,
+27:   }) {
+28:     return list(
+29:       db,
+30:       query: LocalQuery(
+31:         where: <String, Object?>{Col.userId: userId},
+32:         orderBy: 'created_at DESC, local_id DESC',
+33:         limit: limit,
+34:         offset: offset,
+35:       ),
+36:     );
+37:   }
+38: }
+39: 
+40: /// 一次练习里每题的作答行。
+41: class AttemptsDao extends SyncTableDao {
+42:   const AttemptsDao() : super(table: 'attempts', primaryKey: Col.localId);
+43: 
+44:   /// 某用户的逐题作答，新的在前。
+45:   Future<List<Map<String, Object?>>> listByUser(
+46:     DatabaseExecutor db,
+47:     String userId, {
+48:     int? limit,
+49:     int? offset,
+50:   }) {
+51:     return list(
+52:       db,
+53:       query: LocalQuery(
+54:         where: <String, Object?>{Col.userId: userId},
+55:         orderBy: 'created_at DESC, local_id DESC',
+56:         limit: limit,
+57:         offset: offset,
+58:       ),
+59:     );
+60:   }
+61: 
+62:   /// 某次会话的逐题作答，按创建顺序（练习报告页要按答题顺序回放）。
+63:   Future<List<Map<String, Object?>>> listBySession(
+64:     DatabaseExecutor db,
+65:     String sessionId,
+66:   ) {
+67:     return list(
+68:       db,
+69:       query: LocalQuery(
+70:         where: <String, Object?>{'session_id': sessionId},
+71:         orderBy: 'created_at ASC, local_id ASC',
+72:       ),
+73:     );
+74:   }
+75: 
+76:   /// 删除某会话的全部作答（本地重做该会话时用）。
+77:   Future<int> deleteBySession(DatabaseExecutor db, String sessionId) =>
+78:       db.delete(table, where: 'session_id = ?', whereArgs: <Object?>[sessionId]);
+79: }
+
+(End of file - total 79 lines)
+</content>
+
+[assistant]
+Now let me look at the schema for practice_sessions and attempts so I know the exact columns, and check how PRACTICE columns are named.
+
+[assistant • grep]
+{"pattern":"practice_sessions|CREATE TABLE attempts|total|correct|wrong|accuracy|duration_ms|answer_text|session_id|mock_exam_id|mastery","path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\local\\local_schema.dart"}
+
+[tool • grep]
+<acp tokens="560" type="grep" time="2026-12-16 20:29:46">m66173</acp>
+Found 30 matches
+
+tillroad_app\lib\local\local_schema.dart
+Line 187:   // questions 存的是「条目」JSON（question_id/attempt_id/is_correct/duration_ms），
+Line 303: ///   · v7 新增 `mastery`：掌握度三态（NULL=未标记 / 1=已掌握 / 0=未掌握），
+Line 304: ///     与云端 `PATCH /questions/:id/mastery` 的 `{mastered: bool}` 对齐；
+Line 305: ///     本地用可空 INTEGER 一次表达三态，不必另建 question_mastery 表。
+Line 324:   mastery           INTEGER,
+Line 380:   // 题面快照。`user_answer` / `is_correct` / `duration_ms` / `self_judged`
+Line 381:   // 必须可空：未答题时它们没有值，`is_correct` 还要能表达「待判分」三态。
+Line 396:   is_correct          INTEGER,
+Line 397:   duration_ms         INTEGER,
+Line 437: /// v7 新增：练习会话归组 `practice_sessions` 与逐题作答 `attempts`（阶段2a）。
+Line 444: ///   · `practice_sessions` ← `PracticeSessionSummary` / `PracticeSubmitResult`
+Line 446: ///     total, correct, wrong, unjudged, accuracy, created_at；
+Line 447: ///   · `attempts` ← server/schema.sql 的 attempts + 本地归组列 session_id：
+Line 448: ///     question_id, user_id, is_correct, duration_ms, answer_text,
+Line 449: ///     mock_exam_id, session_id, created_at。
+Line 450: ///   云端 attempts 表本身**没有** session_id，本地加它纯粹为了把一次练习的
+Line 454: CREATE TABLE IF NOT EXISTS practice_sessions (
+Line 462:   total              INTEGER NOT NULL DEFAULT 0,
+Line 463:   correct            INTEGER NOT NULL DEFAULT 0,
+Line 464:   wrong              INTEGER NOT NULL DEFAULT 0,
+Line 466:   accuracy           REAL,
+Line 478:   session_id    TEXT,
+Line 479:   is_correct    INTEGER,
+Line 480:   duration_ms   INTEGER,
+Line 481:   answer_text   TEXT,
+Line 482:   mock_exam_id  TEXT,
+Line 488:   'CREATE UNIQUE INDEX IF NOT EXISTS uq_ps_server ON practice_sessions(server_id) WHERE server_id IS NOT NULL',
+Line 489:   'CREATE INDEX IF NOT EXISTS idx_ps_user ON practice_sessions(user_id, created_at DESC)',
+Line 494:   'CREATE INDEX IF NOT EXISTS idx_attempt_session ON attempts(session_id)',
+Line 529:   'practice_sessions',
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\local\\local_schema.dart","offset":437,"limit":62}
+
+[tool • read]
+<acp tokens="876" type="read" time="2026-12-16 20:29:46">m66175</acp>
+<path>D:\DSH\TillRoads\tillroad_app\lib\local\local_schema.dart</path>
+<type>file</type>
+<content>
+437: /// v7 新增：练习会话归组 `practice_sessions` 与逐题作答 `attempts`（阶段2a）。
+438: ///
+439: /// 全新库口径：所有低于 v7 的本地库在 onUpgrade 里一次性 DROP 全表重建，
+440: /// 因此这两张表**只在 CREATE TABLE 里声明**，不写 ALTER 补列分支。
+441: /// 此后（v7 → v8+）恢复常规增量迁移。
+442: ///
+443: /// 字段形状来源：
+444: ///   · `practice_sessions` ← `PracticeSessionSummary` / `PracticeSubmitResult`
+445: ///     （lib/api/practice_api.dart）：id, subject_id, knowledge_node_id, source,
+446: ///     total, correct, wrong, unjudged, accuracy, created_at；
+447: ///   · `attempts` ← server/schema.sql 的 attempts + 本地归组列 session_id：
+448: ///     question_id, user_id, is_correct, duration_ms, answer_text,
+449: ///     mock_exam_id, session_id, created_at。
+450: ///   云端 attempts 表本身**没有** session_id，本地加它纯粹为了把一次练习的
+451: ///   逐题作答归组（云端靠 practice-sessions 详情接口返回，本地无网络依赖）。
+452: const List<String> kLocalPracticeSchemaStatements = <String>[
+453:   '''
+454: CREATE TABLE IF NOT EXISTS practice_sessions (
+455:   local_id           TEXT PRIMARY KEY,
+456:   server_id          TEXT,
+457:   sync_state         INTEGER NOT NULL DEFAULT 0,
+458:   user_id            TEXT NOT NULL,
+459:   subject_id         TEXT,
+460:   knowledge_node_id  TEXT,
+461:   source             TEXT,
+462:   total              INTEGER NOT NULL DEFAULT 0,
+463:   correct            INTEGER NOT NULL DEFAULT 0,
+464:   wrong              INTEGER NOT NULL DEFAULT 0,
+465:   unjudged           INTEGER NOT NULL DEFAULT 0,
+466:   accuracy           REAL,
+467:   created_at         TEXT,
+468:   updated_at         TEXT,
+469:   version            INTEGER NOT NULL DEFAULT 1
+470: )''',
+471:   '''
+472: CREATE TABLE IF NOT EXISTS attempts (
+473:   local_id      TEXT PRIMARY KEY,
+474:   server_id     TEXT,
+475:   sync_state    INTEGER NOT NULL DEFAULT 0,
+476:   question_id   TEXT NOT NULL,
+477:   user_id       TEXT NOT NULL,
+478:   session_id    TEXT,
+479:   is_correct    INTEGER,
+480:   duration_ms   INTEGER,
+481:   answer_text   TEXT,
+482:   mock_exam_id  TEXT,
+483:   created_at    TEXT,
+484:   updated_at    TEXT,
+485:   version       INTEGER NOT NULL DEFAULT 1
+486: )''',
+487:   // 阶段3 接云同步时按 server_id upsert；唯一索引带 WHERE 保留离线 NULL 行。
+488:   'CREATE UNIQUE INDEX IF NOT EXISTS uq_ps_server ON practice_sessions(server_id) WHERE server_id IS NOT NULL',
+489:   'CREATE INDEX IF NOT EXISTS idx_ps_user ON practice_sessions(user_id, created_at DESC)',
+490:   'CREATE UNIQUE INDEX IF NOT EXISTS uq_attempt_server ON attempts(server_id) WHERE server_id IS NOT NULL',
+491:   // 任务点名的 user_id 索引：按用户列作答/统计走它。
+492:   'CREATE INDEX IF NOT EXISTS idx_attempt_user ON attempts(user_id, created_at DESC)',
+493:   'CREATE INDEX IF NOT EXISTS idx_attempt_q ON attempts(question_id)',
+494:   'CREATE INDEX IF NOT EXISTS idx_attempt_session ON attempts(session_id)',
+495: ];
+496: 
+497: /// 全量建库脚本：`onCreate` 一次跑完（v1/v2 基线 + v3 questions + v4 模考）。
+498: ///
+
+(Showing lines 437-498 of 581. Use offset=499 to continue.)
+</content>
+
+[assistant]
+Now I understand the schema. This is a large task with many independent parts. Given the scope, let me use subagents to parallelize the reconnaissance and implementation across disjoint page files. But first, I need to understand the full picture to write good prompts.
+
+Actually, the task is very large. Let me think about strategy:
+
+1. I've mapped the local DAO layer (practice_dao.dart, local_schema.dart, local_practice.dart).
+2. I need to understand each page's current cloud calls.
+
+Given the scale (7+ files, tests, analyze), I should delegate independent chunks to subagents with disjoint write scopes. But I need to be careful — they share files like `local.dart` barrel, `local_practice.dart`, tests. Let me think about write-scope separation:
+
+- Practice submit/history/result: `practice_answering_page.dart`, `practice_result_page.dart`, `practice_history_page.dart`, plus a new local helper (could go in local_practice.dart), plus tests.
+- Review: `review_page.dart`, `review_api.dart` (only remove page calls, keep definitions), maybe new aggregation helper file.
+- exam_config_page.dart delete cascade
+- question_edit_page.dart local writes
+
+These are mostly disjoint by page file. The shared files are:
+- `local.dart` barrel — needs new exports for any new helper
+- `local_practice.dart` — practice submit helper
+- tests directory
+
+To avoid conflicts, I'll do the core design myself (the local write helper + barrel exports), then delegate page-by-page implementation. Actually, given the complexity and that I need to verify everything, let me consider doing it in a controlled way.
+
+Actually, let me first do a thorough reconnaissance of all target pages and the API files, so I can write precise instructions. Given context budget, let me delegate reconnaissance to subagents in parallel — they can read files and report back the exact call points and shapes. Then I implement.
+
+Let me use subagents for reconnaissance of distinct page groups. This keeps my context small while gathering the info I need. Let me spawn several recon subagents in parallel:
+
+1. Recon practice pages (answering submit full path, result page mastery, history page) + practice_api.dart shapes
+2. Recon review_page.dart + review_api.dart + review_cycles DAO + how defect_tickets/verifications store data
+3. Recon exam_config_page.dart delete + question_edit_page.dart CRUD + question_dao.dart write API
+
+Then I'll implement. Actually, since implementation is large too, maybe I should have the same subagents implement after recon. But coordination on shared files (local.dart, tests) is needed.
+
+Let me think about what's the most efficient. The task says Agent Teams enabled, and I'm root "lead". I can create shared tasks and delegate.
+
+Given the size, I'll:
+1. Spawn 3 recon subagents in parallel (read-only) to map exact code.
+2. Based on findings, split implementation into disjoint write scopes and delegate OR do myself.
+
+Actually — a cleaner approach: since these page changes are fairly independent, I'll delegate each group as a self-contained implementation task to a subagent with explicit write scope, after I understand the shared contracts (DAO methods, barrel). But subagents need to know the exact DAO APIs. I already know practice_dao, question_dao (setMastery exists), etc.
+
+Let me first quickly check question_edit_page and review current state myself with targeted greps, and check the API files, then decide. Actually let me just delegate recon — it's the fastest way to get comprehensive info without bloating my context.
+
+Let me spawn recon subagents.
+
+[assistant]
+<acp tokens="49" type="text" time="2026-12-16 20:29:46">m66177</acp>
+
+
+This is a large task spanning 7+ pages. I'll delegate reconnaissance of three independent page groups to parallel subagents, keeping my context lean while gathering exact call points and shapes.
+
+[assistant • subagent]
+{"description":"侦察练习三页面写路径","name":"recon-practice","prompt":"只读侦察任务，不修改任何文件。工作目录 D:\\DSH\\TillRoads，Flutter 项目在 tillroad_app。\n\n我要把练习模块彻底本地化（阶段2b-2）。请精读以下三个页面并汇报精确的行号和调用点：\n\n1. tillroad_app/lib/pages/practice_answering_page.dart —— 交卷提交路径。已看到：_submit() 在 :216，若 _canUploadToCloud(整轮云端题)则调 _api.submitSession (POST /practice-sessions) :270，否则 _submitLocallyOnly :314 调 submitPracticeLocally(纯汇总不落库)。请报告：imports、_api 字段声明与类型、PracticeSubmitResult/PracticeAnswerInput 的形状定义所在文件与字段、交卷里「转缺陷单」入口在哪、以及 PracticeResultPage 构造参数全清单。\n\n2. tillroad_app/lib/pages/practice_result_page.dart —— 标记掌握/取消掌握。请报告：当前如何调云端 PATCH /questions/:id/mastery（精确行号、方法、request body）、可用的本地 QuestionDao.setMastery 签名、页面 imports、构造参数、以及「查看历史详情」入口如何拼 sessionId。\n\n3. tillroad_app/lib/pages/practice_history_page.dart —— 练习历史。请报告：当前如何 GET /practice-sessions 列表与详情（精确行号、方法、分页参数）、页面 imports、有没有详情页是同一个文件还是另一个文件、历史项展示哪些字段。\n\n另外读 tillroad_app/lib/api/practice_api.dart：报告 PracticeSessionSummary / PracticeSubmitResult / PracticeAnswerInput / PracticeQuestion 等所有类的字段形状与 session 详情接口返回结构。\n\n本地已有能力（供参考）：lib/local/dao/practice_dao.dart 有 PracticeSessionsDao.listByUser(db,userId,{limit,offset}) 和 AttemptsDao.listBySession(db,sessionId)/listByUser；lib/local/dao/question_dao.dart 有 setMastery(db,id,true/false)。lib/local/local_schema.dart :452-495 定义了 practice_sessions 与 attempts 表字段。lib/local/local_practice.dart 的 submitPracticeLocally 目前是纯汇总不落库（:324）。\n\n请用紧凑的中文汇报，带绝对路径和行号，不要贴大段代码，只要字段形状清单和调用点坐标。"}
+
+[tool • subagent]
+<acp tokens="8" type="subagent" time="2026-12-16 20:29:46">m66179</acp>
+started subagent recon-practice
+
+[assistant • subagent]
+{"description":"侦察复盘页面与聚合数据源","name":"recon-review","prompt":"只读侦察任务，不修改任何文件。工作目录 D:\\DSH\\TillRoads，Flutter 项目在 tillroad_app。\n\n我要把复盘模块彻底本地化（阶段2b-2）。请精读并汇报精确行号：\n\n1. tillroad_app/lib/pages/review_page.dart 全文结构：imports、当前如何调 review_api 的 GET/POST /review-cycles（精确行号、方法名、参数）、页面展示哪些复盘指标字段、日/周/月切换如何实现、数据源变量类型。\n\n2. tillroad_app/lib/api/review_api.dart 全文：所有类定义（如 ReviewCycle、ReviewMetrics 等）的字段形状、所有接口方法签名与返回结构。注意：任务要求保留这些接口定义，只移除页面调用，所以我需要知道字段形状以便本地聚合结果对齐。\n\n3. 本地数据源能力：读 tillroad_app/lib/local/dao/table_daos.dart 里 DefectTicketsDao / VerificationsDao / ReviewCyclesDao 的可用查询方法（尤其按状态、按时间、count、list）；读 tillroad_app/lib/local/local_queries.dart 里 loadDefectStats / loadVerificationSummary 的返回形状；读 lib/local/dao/practice_dao.dart 的 listByUser 形状。目标是用本地 defect_tickets + verifications + practice_sessions 实时聚合出复盘指标。\n\n4. tillroad_app/lib/local/local_schema.dart 里 review_cycles 表字段（若有）。\n\n请用紧凑中文汇报，带绝对路径和行号，给出「复盘指标名 → 本地数据怎么算」的映射建议。不要贴大段代码。"}
+
+[tool • subagent]
+<acp tokens="8" type="subagent" time="2026-12-16 20:29:46">m66181</acp>
+started subagent recon-review
+
+[assistant • subagent]
+{"description":"侦察档案级联与题目编辑写路径","name":"recon-writepaths","prompt":"只读侦察任务，不修改任何文件。工作目录 D:\\DSH\\TillRoads，Flutter 项目在 tillroad_app。\n\n我要把剩余页面写路径本地化（阶段2b-2）。请精读并汇报精确行号：\n\n1. tillroad_app/lib/pages/exam_config_page.dart —— 删除考试档案。请报告：删除档案当前如何调用（云端 DELETE 还是本地）、精确行号与方法、删除时有没有级联删除关联的 subjects / knowledge_nodes（task 要求补本地级联）；页面 imports；SubjectsDao / KnowledgeNodesDao 是否有按 profileId / examProfileId 删除的方法（去 lib/local/dao/table_daos.dart 查）。同时报告 ExamProfilesDao 的删除方法签名。\n\n2. tillroad_app/lib/pages/question_edit_page.dart —— 新建/编辑题目。请报告：当前如何 POST/PATCH /questions（精确行号、方法、request body、imports）、QuestionDao 的写入方法有哪些（去 lib/local/dao/question_dao.dart 查 insert/update/upsert 系列方法签名与参数形状）、本地题目行需要哪些字段（lib/local/local_schema.dart 的 questions 表定义）。还要报告建题时如何拿 user_id（kDemoUserId?）、contentHash 如何算（questionContentHash）。\n\n3. 全局搜 kLocalDataRevision.value++ 出现在哪些文件行号，以及 kLocalDataRevision 的定义位置（应在 lib/local/first_fill.dart）。\n\n请用紧凑中文汇报，带绝对路径和行号，给出每个页面「现在怎么调云端 → 应该改成调哪个本地方法」的映射。不要贴大段代码。"}
+
+[tool • subagent]
+<acp tokens="9" type="subagent" time="2026-12-16 20:29:46">m66183</acp>
+started subagent recon-writepaths
+
+[assistant]
+<acp tokens="37" type="text" time="2026-12-16 20:29:46">m66184</acp>
+While reconnaissance runs in parallel, let me examine the key API shapes and existing test patterns myself so I can design the local write helper.
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\api\\practice_api.dart","offset":1,"limit":120}
+
+[tool • read]
+<acp tokens="1.2K" type="read" time="2026-12-16 20:29:46">m66186</acp>
+<path>D:\DSH\TillRoads\tillroad_app\lib\api\practice_api.dart</path>
+<type>file</type>
+<content>
+1: // 练习模式 API（练习 R1）。
+2: //
+3: // 职责：把后端四个练习端点映射成界面模型 ——
+4: //   · GET  /questions/practice?subject_id=&knowledge_node_id=&count=&source=  抽题
+5: //   · POST /practice-sessions                                            提交一次练习
+6: //   · GET  /practice-sessions?limit=&offset=                              练习历史
+7: //   · GET  /practice-sessions/:id                                        单次详情
+8: //
+9: // ── 三条与后端契约对齐的要点 ───────────────────────────────────────────────
+10: // 1) **归属只认 token**：请求体里没有 user_id，前端也不该传（传了也会被
+11: //    server/index.mjs 改写成 token 用户）。归属隔离在服务端做。
+12: // 2) **公共题没有答案**：后端在仓储层就把公共题（owner_user_id IS NULL）的
+13: //    answer 置 null，所以前端拿到的 `answer == null` 时必须显示「请自评」，
+14: //    不能当成「这题没答案」。
+15: // 3) **统计口径在服务端**：correct/wrong/accuracy 由服务端按作答明细算，
+16: //    客户端传什么都改不了。前端本地判分只用于「让用户立刻看到结果」。
+17: import 'api_client.dart';
+18: 
+19: /// 抽题来源。
+20: enum PracticeSource {
+21:   /// 只抽自己的题（有标准答案，可自动判分）。
+22:   mine('mine', '我导入的'),
+23: 
+24:   /// 只抽公共题（没有标准答案，要自评）。
+25:   public('public', '公共题'),
+26: 
+27:   /// 公共题 + 自己的题。
+28:   all('all', '全部');
+29: 
+30:   const PracticeSource(this.wire, this.label);
+31: 
+32:   final String wire;
+33:   final String label;
+34: 
+35:   static PracticeSource fromWire(String? value) {
+36:     for (final PracticeSource s in PracticeSource.values) {
+37:       if (s.wire == value) return s;
+38:     }
+39:     return PracticeSource.all;
+40:   }
+41: }
+42: 
+43: /// 练习里的一道题。
+44: ///
+45: /// 与 `BankQuestion` 的区别：**带 answer**（自己的题才有），
+46: /// 并且多一个 `hasAnswer` 告诉前端「能不能自动判分」。
+47: class PracticeQuestion {
+48:   const PracticeQuestion({
+49:     required this.id,
+50:     required this.stem,
+51:     required this.type,
+52:     this.subjectId,
+53:     this.knowledgeNodeId,
+54:     this.options = const <PracticeOption>[],
+55:     this.answer,
+56:     this.analysis,
+57:     this.difficulty,
+58:     this.isSubjective = false,
+59:     this.isMine = false,
+60:     this.hasAnswer = false,
+61:   });
+62: 
+63:   final String id;
+64:   final String stem;
+65:   final String type;
+66:   final String? subjectId;
+67:   final String? knowledgeNodeId;
+68:   final List<PracticeOption> options;
+69: 
+70:   /// 标准答案（自己的题才有；公共题恒为 null）。
+71:   final String? answer;
+72:   final String? analysis;
+73:   final String? difficulty;
+74:   final bool isSubjective;
+75: 
+76:   /// 是否是自己的题。
+77:   final bool isMine;
+78: 
+79:   /// 是否有标准答案 → false 时前端要「请自评」。
+80:   final bool hasAnswer;
+81: 
+82:   /// 题型标签（跟题库页保持同一套说法）。
+83:   String get typeLabel {
+84:     switch (type) {
+85:       case 'choice':
+86:         return '选择题';
+87:       case 'multi':
+88:         return '多选题';
+89:       case 'judge':
+90:         return '判断题';
+91:       case 'fill':
+92:         return '填空题';
+93:       case 'calculation':
+94:         return '计算题';
+95:       case 'short_answer':
+96:         return '简答题';
+97:       case 'subjective':
+98:         return '主观题';
+99:       case 'essay':
+100:         return '论述题';
+101:       case 'material':
+102:         return '材料题';
+103:       default:
+104:         return type;
+105:     }
+106:   }
+107: 
+108:   /// 是不是多选（多选判分要按集合比，不能按字符串比）。
+109:   bool get isMulti => type == 'multi';
+110: 
+111:   /// 主观题没有选项，只能自评。
+112:   bool get isObjective =>
+113:       !isSubjective &&
+114:       type != 'short_answer' &&
+115:       type != 'subjective' &&
+116:       type != 'essay' &&
+117:       type != 'material';
+118: 
+119:   /// 该题是不是「写文本作答」而不是「点选项」。
+120:   ///
+
+(Showing lines 1-120 of 581. Use offset=121 to continue.)
+</content>
+
+[assistant • grep]
+{"pattern":"^class |final |PracticeSubmitResult|PracticeAnswerInput|PracticeSessionSummary|submitSession|listSessions|getSession","path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\api\\practice_api.dart"}
+
+[tool • grep]
+<acp tokens="1.4K" type="grep" time="2026-12-16 20:29:46">m66188</acp>
+Found 115 matches
+
+tillroad_app\lib\api\practice_api.dart
+Line 32:   final String wire;
+Line 33:   final String label;
+Line 36:     for (final PracticeSource s in PracticeSource.values) {
+Line 47: class PracticeQuestion {
+Line 63:   final String id;
+Line 64:   final String stem;
+Line 65:   final String type;
+Line 66:   final String? subjectId;
+Line 67:   final String? knowledgeNodeId;
+Line 68:   final List<PracticeOption> options;
+Line 71:   final String? answer;
+Line 72:   final String? analysis;
+Line 73:   final String? difficulty;
+Line 74:   final bool isSubjective;
+Line 77:   final bool isMine;
+Line 80:   final bool hasAnswer;
+Line 133:     final Object? rawOptions = json['options'];
+Line 134:     final List<PracticeOption> options = <PracticeOption>[];
+Line 137:       for (final Object? item in rawOptions) {
+Line 138:         final String fallbackKey = String.fromCharCode(65 + index);
+Line 141:           final String text = item.trim();
+Line 143:           final RegExpMatch? m = RegExp(
+Line 153:           final Map<String, Object?> m = item.cast<String, Object?>();
+Line 154:           final String key = _str(m['key']).trim();
+Line 155:           final String text = _str(m['text']).trim().isNotEmpty
+Line 186: class PracticeOption {
+Line 189:   final String key;
+Line 190:   final String text;
+Line 194: class PracticePick {
+Line 202:   final List<PracticeQuestion> items;
+Line 205:   final int requested;
+Line 208:   final int available;
+Line 209:   final PracticeSource source;
+Line 216: class PracticeSubmitResult {
+Line 217:   const PracticeSubmitResult({
+Line 227:   final String sessionId;
+Line 228:   final int total;
+Line 229:   final int correct;
+Line 230:   final int wrong;
+Line 233:   final int unjudged;
+Line 236:   final double accuracy;
+Line 237:   final DateTime? createdAt;
+Line 241: class PracticeSessionSummary {
+Line 242:   const PracticeSessionSummary({
+Line 254:   final String id;
+Line 255:   final String? subjectId;
+Line 256:   final String? knowledgeNodeId;
+Line 257:   final String? source;
+Line 258:   final int total;
+Line 259:   final int correct;
+Line 260:   final int wrong;
+Line 261:   final double accuracy;
+Line 262:   final DateTime? createdAt;
+Line 266: class PracticeAnswerRecord {
+Line 280:   final String questionId;
+Line 281:   final String stem;
+Line 282:   final String type;
+Line 285:   final String? userAnswer;
+Line 288:   final String? correctAnswer;
+Line 289:   final String? analysis;
+Line 292:   final bool? isCorrect;
+Line 293:   final int? durationMs;
+Line 294:   final List<PracticeOption> options;
+Line 297:   final bool isMine;
+Line 303: class PracticeSessionDetail {
+Line 309:   final PracticeSessionSummary session;
+Line 310:   final List<PracticeAnswerRecord> answers;
+Line 329: class PracticeLocalAnswer {
+Line 338:   final String questionId;
+Line 341:   final String? userAnswer;
+Line 344:   final String? correctAnswer;
+Line 347:   final bool? isCorrect;
+Line 350:   final bool hasAnswer;
+Line 356: class PracticeAnswerInput {
+Line 357:   const PracticeAnswerInput({
+Line 364:   final String questionId;
+Line 365:   final String? userAnswer;
+Line 368:   final bool? isCorrect;
+Line 369:   final int? durationMs;
+Line 379: class PracticeApi {
+Line 382:   final ApiClient _client;
+Line 394:     final Map<String, String> query = <String, String>{
+Line 401:     final Object? raw = await _client.get('/questions/practice', query: query);
+Line 402:     final Map<String, Object?> map = _asMap(raw);
+Line 403:     final List<Object?> rawItems =
+Line 417:   Future<PracticeSubmitResult> submitSession({
+Line 418:     required List<PracticeAnswerInput> answers,
+Line 423:     final Map<String, Object?> body = <String, Object?>{
+Line 425:       'answers': answers.map((PracticeAnswerInput a) => a.toJson()).toList(),
+Line 430:     final Object? raw = await _client.post('/practice-sessions', body: body);
+Line 431:     final Map<String, Object?> map = _asMap(raw);
+Line 432:     return PracticeSubmitResult(
+Line 444:   Future<List<PracticeSessionSummary>> listSessions({int limit = 20, int offset = 0}) async {
+Line 445:     final Object? raw = await _client.get(
+Line 449:     final Map<String, Object?> map = _asMap(raw);
+Line 450:     final List<Object?> items =
+Line 460:     final Object? raw = await _client.get('/practice-sessions/$id');
+Line 461:     final Map<String, Object?> map = _asMap(raw);
+Line 462:     final Map<String, Object?> session = _asMap(map['session']);
+Line 463:     final List<Object?> rawAnswers =
+Line 474:   PracticeSessionSummary _summaryFromJson(Map<String, Object?> json) {
+Line 475:     final int total = _int(json['total'], 0);
+Line 476:     final int correct = _int(json['correct'], 0);
+Line 477:     return PracticeSessionSummary(
+Line 494:     final Object? rawOptions = json['options'];
+Line 495:     final List<PracticeOption> options = <PracticeOption>[];
+Line 498:       for (final Object? item in rawOptions) {
+Line 499:         final String fallbackKey = String.fromCharCode(65 + index);
+Line 502:           final String text = item.trim();
+Line 504:           final RegExpMatch? m = RegExp(
+Line 514:           final Map<String, Object?> m = item.cast<String, Object?>();
+Line 515:           final String key = _str(m['key']).trim();
+Line 516:           final String text = _str(m['text']).trim().isNotEmpty
+Line 555:   final String s = _str(v).trim();
+Line 573:   final String s = _str(v).trim();
+
+[assistant]
+Let me look at the PracticeSubmitResult/PracticeSessionSummary/PracticeAnswerRecord shapes in detail and how toJson works.
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\api\\practice_api.dart","offset":216,"limit":100}
+
+[tool • read]
+<acp tokens="760" type="read" time="2026-12-16 20:29:46">m66191</acp>
+<path>D:\DSH\TillRoads\tillroad_app\lib\api\practice_api.dart</path>
+<type>file</type>
+<content>
+216: class PracticeSubmitResult {
+217:   const PracticeSubmitResult({
+218:     required this.sessionId,
+219:     required this.total,
+220:     required this.correct,
+221:     required this.wrong,
+222:     required this.unjudged,
+223:     required this.accuracy,
+224:     this.createdAt,
+225:   });
+226: 
+227:   final String sessionId;
+228:   final int total;
+229:   final int correct;
+230:   final int wrong;
+231: 
+232:   /// 没有标准答案、用户还没自评的题数。
+233:   final int unjudged;
+234: 
+235:   /// 正确率（百分比，一位小数）。
+236:   final double accuracy;
+237:   final DateTime? createdAt;
+238: }
+239: 
+240: /// 练习历史里的一条。
+241: class PracticeSessionSummary {
+242:   const PracticeSessionSummary({
+243:     required this.id,
+244:     required this.total,
+245:     required this.correct,
+246:     required this.wrong,
+247:     required this.accuracy,
+248:     this.subjectId,
+249:     this.knowledgeNodeId,
+250:     this.source,
+251:     this.createdAt,
+252:   });
+253: 
+254:   final String id;
+255:   final String? subjectId;
+256:   final String? knowledgeNodeId;
+257:   final String? source;
+258:   final int total;
+259:   final int correct;
+260:   final int wrong;
+261:   final double accuracy;
+262:   final DateTime? createdAt;
+263: }
+264: 
+265: /// 一次练习里的单题作答（详情口径）。
+266: class PracticeAnswerRecord {
+267:   const PracticeAnswerRecord({
+268:     required this.questionId,
+269:     required this.stem,
+270:     required this.type,
+271:     this.userAnswer,
+272:     this.correctAnswer,
+273:     this.analysis,
+274:     this.isCorrect,
+275:     this.durationMs,
+276:     this.options = const <PracticeOption>[],
+277:     this.isMine = false,
+278:   });
+279: 
+280:   final String questionId;
+281:   final String stem;
+282:   final String type;
+283: 
+284:   /// 用户选了什么（没作答时为 null）。
+285:   final String? userAnswer;
+286: 
+287:   /// 标准答案（公共题为 null）。
+288:   final String? correctAnswer;
+289:   final String? analysis;
+290: 
+291:   /// 对错；null = 没判定（公共题未自评）。
+292:   final bool? isCorrect;
+293:   final int? durationMs;
+294:   final List<PracticeOption> options;
+295: 
+296:   /// 是否是自己的题。
+297:   final bool isMine;
+298: 
+299:   bool get isWrong => isCorrect == false;
+300: }
+301: 
+302: /// 一次练习的详情。
+303: class PracticeSessionDetail {
+304:   const PracticeSessionDetail({
+305:     required this.session,
+306:     required this.answers,
+307:   });
+308: 
+309:   final PracticeSessionSummary session;
+310:   final List<PracticeAnswerRecord> answers;
+311: 
+312:   List<PracticeAnswerRecord> get wrongAnswers => answers
+313:       .where((PracticeAnswerRecord a) => a.isCorrect == false)
+314:       .toList(growable: false);
+315: 
+
+(Showing lines 216-315 of 581. Use offset=316 to continue.)
+</content>
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\lib\\api\\practice_api.dart","offset":316,"limit":65}
+
+[tool • read]
+<acp tokens="578" type="read" time="2026-12-16 20:29:46">m66193</acp>
+<path>D:\DSH\TillRoads\tillroad_app\lib\api\practice_api.dart</path>
+<type>file</type>
+<content>
+316:   List<PracticeAnswerRecord> get rightAnswers => answers
+317:       .where((PracticeAnswerRecord a) => a.isCorrect == true)
+318:       .toList(growable: false);
+319: 
+320:   List<PracticeAnswerRecord> get unjudgedAnswers => answers
+321:       .where((PracticeAnswerRecord a) => a.isCorrect == null)
+322:       .toList(growable: false);
+323: }
+324: 
+325: /// 一次练习里的单题作答（客户端本地口径）。
+326: ///
+327: /// 与服务端返回的 `PracticeAnswerRecord` 结构对齐，但字段更少 ——
+328: /// 提交后立刻就能显示结果，不必再等一次网络往返。
+329: class PracticeLocalAnswer {
+330:   const PracticeLocalAnswer({
+331:     required this.questionId,
+332:     this.userAnswer,
+333:     this.correctAnswer,
+334:     this.isCorrect,
+335:     this.hasAnswer = false,
+336:   });
+337: 
+338:   final String questionId;
+339: 
+340:   /// 用户选了什么（没作答为 null）。
+341:   final String? userAnswer;
+342: 
+343:   /// 标准答案（公共题为 null）。
+344:   final String? correctAnswer;
+345: 
+346:   /// 对错；null = 未判定。
+347:   final bool? isCorrect;
+348: 
+349:   /// 是否有标准答案（false = 公共题，只能自评）。
+350:   final bool hasAnswer;
+351: 
+352:   bool get isWrong => isCorrect == false;
+353: }
+354: 
+355: /// 提交一次练习时的单题作答。
+356: class PracticeAnswerInput {
+357:   const PracticeAnswerInput({
+358:     required this.questionId,
+359:     this.userAnswer,
+360:     this.isCorrect,
+361:     this.durationMs,
+362:   });
+363: 
+364:   final String questionId;
+365:   final String? userAnswer;
+366: 
+367:   /// null = 没判定（跳过 / 公共题没自评）。
+368:   final bool? isCorrect;
+369:   final int? durationMs;
+370: 
+371:   Map<String, Object?> toJson() => <String, Object?>{
+372:     'question_id': questionId,
+373:     'user_answer': userAnswer,
+374:     'is_correct': isCorrect,
+375:     'duration_ms': durationMs,
+376:   };
+377: }
+378: 
+379: class PracticeApi {
+380:   PracticeApi({ApiClient? client}) : _client = client ?? ApiClient();
+
+(Showing lines 316-380 of 581. Use offset=381 to continue.)
+</content>
+
+[assistant]
+Now I understand the key data shapes. Let me think about the design.
+
+I need to design a local helper that:
+1. `submitPracticeSessionLocally()` - writes practice_sessions + attempts in a transaction, with total/correct/wrong/unjudged/accuracy pre-computed, returns LocalPracticeSubmit + sessionId.
+
+Note the current `submitPracticeLocally` is a pure function that just aggregates. The task says "交卷写本地：practice_answering_page 交卷时，拦截 POST /practice-sessions。改为本地事务写入". So all submissions (both cloud-capable and local-only) should now write locally.
+
+Key design decisions:
+- Need to add a `writePracticeSessionLocally` helper that does transaction insert.
+- Need user_id from kDemoUserId.
+- Need kLocalDataRevision++.
+- Need to handle question_id resolution (cloud id vs local id). Actually attempts.question_id is just a text field.
+- session_id local id via newLocalSessionId()
+
+Let me wait for the recon agents. Meanwhile, let me look at how the DB transactions are done in local_import.dart for reference, and how kLocalDataRevision is incremented.
+
+Actually, since I have 3 recon agents running, let me not duplicate. Let me look at the existing tests structure to understand test setup conventions, and examine how the local write patterns (transaction) are done.
+
+Let me check the question_dao insert patterns and the kLocalDataRevision increment pattern - actually recon-writepaths is covering that. Let me focus on the transaction pattern in local_import (already have it in summary) and the test setup.
+
+Let me look at the first_fill_question_test.dart for the test setup pattern (kLocalDbReady, initializeApiToken, mock prefs).
+
+Actually, I have enough on test setup from the summary. Let me think about the overall implementation strategy given the scale.
+
+Given the size of this task (7+ pages, tests, analyze, build), and that I have agent teams enabled, I should:
+1. Finish recon (3 agents running)
+2. Design the shared local helpers myself (practice session write, review aggregation) since these are core and cross-cutting
+3. Delegate page-level edits to subagents with disjoint write scopes
+4. Integrate, test, analyze, build
+
+But actually the recon agents are just reconnaissance (read-only). Let me think about whether to delegate implementation too. The write scopes:
+- practice_answering_page.dart, practice_result_page.dart, practice_history_page.dart + a new local helper — but I need session write helper
+- review_page.dart + review aggregation helper
+- exam_config_page.dart, question_edit_page.dart
+
+These are fairly disjoint. But the risk is coordination on shared files (local.dart barrel, local_practice.dart, etc.). I should own the shared helper files and barrel exports, and delegate only page files.
+
+Actually, let me reconsider. Given the complexity and that correctness matters, maybe I should do the core implementation myself but use subagents for the independent page groups. But that could create conflicts on shared files like local.dart barrel, local_practice.dart, local_queries.dart.
+
+Let me plan the file ownership:
+- Me (lead): local_practice.dart (add write helper), local.dart (barrel exports), local_queries.dart (add review aggregation + history queries + cascade helpers if needed), all tests, pubspec build号, final analyze/test/build
+- Subagent A: practice_answering_page.dart + practice_result_page.dart + practice_history_page.dart (practice trio)
+- Subagent B: review_page.dart (review page data source switch)
+- Subagent C: exam_config_page.dart + question_edit_page.dart (write paths)
+
+But subagents need the helper APIs to exist before they can call them. So I should implement helpers FIRST, then delegate page edits with precise API signatures.
+
+Actually, this creates a dependency ordering. Let me:
+1. Get recon results
+2. Implement local helpers (session write, history queries, review aggregation, cascade delete methods) — I own these
+3. Then delegate page edits in parallel with the exact helper signatures
+4. Integrate tests
+
+Hmm, but that's a lot of sequential work. Alternatively, I define the helper APIs as a contract first, delegate page edits AND helper implementation together but with disjoint scopes where each subagent owns its helper files.
+
+Let me think about what's cleanest:
+
+Group 1 (practice): owns practice_answering_page.dart, practice_result_page.dart, practice_history_page.dart, AND local_practice.dart (add write helper there). Also may need practice_dao.dart additions.
+Group 2 (review): owns review_page.dart AND a new file local_review.dart (aggregation) + local.dart barrel... conflict on barrel.
+Group 3 (writepaths): owns exam_config_page.dart, question_edit_page.dart, and table_daos.dart (cascade methods) + question_dao... 
+
+The barrel local.dart is a conflict point for all. I should own the barrel and let agents tell me what exports they need.
+
+Actually — let me simplify. Given the scale and my context budget, let me delegate the three groups as near-complete implementation tasks, but explicitly assign:
+- Each agent owns its page files + its own new helper file(s)
+- No one touches local.dart barrel, local_schema.dart, pubspec.yaml, or tests — I do those centrally after integrating.
+- Each agent reports the exact new public symbols I need to export from the barrel.
+
+But there's a dependency: practice agent needs session write helper; it can put it in local_practice.dart which is its own scope. Review agent needs aggregation — put in new local_review.dart. Writepaths agent needs cascade methods in table_daos.dart + question_dao writes — its own scope.
+
+Wait, but local_practice.dart is imported by local.dart barrel with a specific `show` list. If practice agent adds a new public function there, I need to add it to the barrel's show list. That's fine — agent reports it, I add it.
+
+But the practice page currently imports `LocalPracticeSubmit, submitPracticeLocally` from local.dart barrel. If agent adds a write helper and wants the page to use it, either:
+(a) page imports directly from local_practice.dart (violates the "pages only import barrel" rule), or
+(b) I add the export to barrel.
+
+Better to have agent add helper to local_practice.dart, use it via direct import within the same group's code OR report to me. Hmm, but the page file needs it at compile time. If I add barrel export after, compile works. Let me have agents write code assuming the barrel WILL export their new symbols (they tell me the names), and I add exports before running analyze/test.
+
+Actually the cleanest: I add the barrel exports proactively based on a naming convention I dictate up front. E.g.:
+- `submitPracticeSessionLocally` in local_practice.dart
+- `loadLocalPracticeHistory`, `loadLocalPracticeDetail` in local_practice.dart (or local_queries)
+- `computeLocalReviewMetrics` in new local_review.dart
+- cascade delete helpers in table_daos.dart already exported via LocalDaos
+
+Let me wait for recon and then decide concretely. Let me check on the agents.
+
+Actually, let me be pragmatic. The recon agents will return soon. Let me meanwhile read the current practice_result_page.dart and history page briefly myself — no wait, recon-practice covers those. Let me not duplicate.
+
+Let me instead look at the test conventions and write_queue local create API (for the "转缺陷单" entry) since that's cross-cutting.
+
+Let me check on the agents first.
+
+[assistant]
+<acp tokens="37" type="text" time="2026-12-16 20:29:46">m66195</acp>
+Reconnaissance is running in parallel. Let me check test conventions and the local write-queue API for the "转缺陷单" path while waiting.
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\test\\first_fill_question_test.dart","offset":1,"limit":100}
+
+[tool • read]
+<acp tokens="1.1K" type="read" time="2026-12-16 20:29:46">m66197</acp>
+<path>D:\DSH\TillRoads\tillroad_app\test\first_fill_question_test.dart</path>
+<type>file</type>
+<content>
+1: // 阶段2b-1（F3）：题库纯本地化后首填不再拉 /questions。
+2: //
+3: // 用 sqflite ffi 真库 + MockClient 假 HTTP，覆盖：
+4: //   1. 全新填充：不请求 /questions，questions 表为空、row_count 记 0；
+5: //   2. 重复填充：不产生题目行；
+6: //   3. 其它端点失败：仍标记 incomplete（不影响题目步骤）；
+7: //   4. 本地题（含未同步）不被首填改写。
+8: 
+9: import 'dart:convert';
+10: import 'dart:io';
+11: 
+12: import 'package:flutter_test/flutter_test.dart';
+13: import 'package:http/http.dart' as http;
+14: import 'package:http/testing.dart';
+15: import 'package:path/path.dart' as p;
+16: import 'package:shared_preferences/shared_preferences.dart';
+17: import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+18: import 'package:tillroad_app/api/api_client.dart';
+19: import 'package:tillroad_app/config/api_config.dart';
+20: import 'package:tillroad_app/config/local_config.dart' show kLocalDbReady;
+21: import 'package:tillroad_app/local/dao/dao_base.dart';
+22: import 'package:tillroad_app/local/dao/question_dao.dart';
+23: import 'package:tillroad_app/local/dao/table_daos.dart';
+24: import 'package:tillroad_app/local/first_fill.dart';
+25: import 'package:tillroad_app/local/local_db.dart';
+26: 
+27: void main() {
+28:   setUpAll(() {
+29:     sqfliteFfiInit();
+30:     LocalDb.debugFactoryOverride = databaseFactoryFfi;
+31:     SharedPreferences.setMockInitialValues(<String, Object>{
+32:       'api_token': 'unit-test-token',
+33:     });
+34:   });
+35: 
+36:   late Directory tempDir;
+37:   late String dbPath;
+38: 
+39:   setUp(() async {
+40:     await initializeApiToken();
+41:     tempDir = await Directory.systemTemp.createTemp('tillroad_fill_q_test_');
+42:     dbPath = p.join(tempDir.path, 'test.db');
+43:     LocalDb.debugPathOverride = dbPath;
+44:     await LocalDb.instance.close();
+45:     kLocalDbReady = true;
+46:   });
+47: 
+48:   tearDown(() async {
+49:     await LocalDb.instance.close();
+50:     LocalDb.debugPathOverride = null;
+51:     kLocalDbReady = false;
+52:     if (tempDir.existsSync()) {
+53:       tempDir.deleteSync(recursive: true);
+54:     }
+55:   });
+56: 
+57:   /// 题库以外的端点一律返回空列表；/questions 若被调用则断言失败。
+58:   ApiClient fakeApi({bool subjectsFails = false}) {
+59:     final MockClient mock = MockClient((http.Request request) async {
+60:       final String path = request.url.path;
+61:       if (path == '/questions') {
+62:         fail('F3：题库已本地化，首填不应请求 /questions');
+63:       }
+64:       if (subjectsFails &&
+65:           (path.contains('subject') || path.contains('profile'))) {
+66:         return http.Response('server exploded', 500);
+67:       }
+68:       return http.Response(
+69:         jsonEncode(<String, Object?>{'items': <Object>[], 'total': 0}),
+70:         200,
+71:         headers: <String, String>{'content-type': 'application/json'},
+72:       );
+73:     });
+74:     return ApiClient(baseUrl: 'http://fake', client: mock);
+75:   }
+76: 
+77:   Future<List<Map<String, Object?>>> localRows() =>
+78:       LocalDb.instance.database.then((db) => db.query('questions'));
+79: 
+80:   Future<String?> metaValue(String key) =>
+81:       LocalDb.instance.database.then((db) => LocalDaos.meta.getMeta(db, key));
+82: 
+83:   test('fresh fill does not pull cloud questions (local-only)', () async {
+84:     final ApiClient client = fakeApi();
+85:     try {
+86:       expect(await ensureInitialData(client: client), isTrue);
+87:       expect(await localRows(), isEmpty);
+88:       expect(await metaValue('sync.questions.row_count'), '0');
+89:       expect(await metaValue('sync.first_fill.completed'), '1');
+90:     } finally {
+91:       client.close();
+92:     }
+93:   });
+94: 
+95:   test('repeat fill still creates no question rows', () async {
+96:     final Database db = await LocalDb.instance.database;
+97:     final ApiClient first = fakeApi();
+98:     try {
+99:       expect(await ensureInitialData(client: first), isTrue);
+100:       await LocalDaos.meta.setMeta(db, 'sync.first_fill.completed', '0');
+
+(Showing lines 1-100 of 165. Use offset=101 to continue.)
+</content>

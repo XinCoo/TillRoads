@@ -2,12 +2,19 @@
 //
 // 职责：列出自己的练习会话，点进去看每题对错，底部可「重做这次练习」。
 //
-// 归属：接口按 token 映射 userId，服务端只返回自己的会话，
-// 所以这里不需要（也不应该）传 user_id。
+// 归属：所有练习会话都写在本机 SQLite，按 user_id 隔离;
+// 阶段2b-2 起列表与详情都从本地库读，不再调云端 practice 接口。
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart';
-import '../api/practice_api.dart';
+import '../api/practice_api.dart'
+    show
+        PracticeAnswerRecord,
+        PracticeSessionDetail,
+        PracticeSessionSummary,
+        PracticeSource;
+import '../config/api_config.dart' show kDemoUserId;
+import '../local/local_practice.dart'
+    show loadLocalPracticeSessionDetail, loadLocalPracticeSessions;
 import '../theme/app_theme.dart';
 import 'practice_config_page.dart';
 
@@ -19,7 +26,6 @@ class PracticeHistoryPage extends StatefulWidget {
 }
 
 class _PracticeHistoryPageState extends State<PracticeHistoryPage> {
-  final PracticeApi _api = PracticeApi();
 
   List<PracticeSessionSummary> _sessions = const <PracticeSessionSummary>[];
   bool _loading = true;
@@ -31,11 +37,6 @@ class _PracticeHistoryPageState extends State<PracticeHistoryPage> {
     _load();
   }
 
-  @override
-  void dispose() {
-    _api.close();
-    super.dispose();
-  }
 
   Future<void> _load() async {
     setState(() {
@@ -43,19 +44,18 @@ class _PracticeHistoryPageState extends State<PracticeHistoryPage> {
       _error = null;
     });
     try {
-      final List<PracticeSessionSummary> list = await _api.listSessions();
+      final List<PracticeSessionSummary> list =
+          await loadLocalPracticeSessions(kDemoUserId);
       if (!mounted) return;
       setState(() {
         _sessions = list;
         _loading = false;
       });
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e.isNetworkError
-            ? '${e.message}\n请确认后端在运行，然后重试。'
-            : e.message;
+        _error = '练习记录读取失败：$e';
       });
     }
   }
@@ -264,8 +264,7 @@ class _PracticeHistoryPageState extends State<PracticeHistoryPage> {
 /// 单次练习详情（任务 D1 的「点击进详情」）。
 ///
 /// 与「练习结果页」的区别：结果页是刚提交完的即时反馈（本地数据），
-/// 这里是从服务端重新拉的历史记录 —— 所以逐题数据来自
-/// `GET /practice-sessions/:id`。
+/// 这里是点历史卡片后从本机 SQLite 读出的完整记录（含逐题作答）。
 class PracticeSessionDetailPage extends StatefulWidget {
   const PracticeSessionDetailPage({super.key, required this.sessionId});
 
@@ -277,7 +276,6 @@ class PracticeSessionDetailPage extends StatefulWidget {
 }
 
 class _PracticeSessionDetailPageState extends State<PracticeSessionDetailPage> {
-  final PracticeApi _api = PracticeApi();
 
   PracticeSessionDetail? _detail;
   bool _loading = true;
@@ -289,11 +287,6 @@ class _PracticeSessionDetailPageState extends State<PracticeSessionDetailPage> {
     _load();
   }
 
-  @override
-  void dispose() {
-    _api.close();
-    super.dispose();
-  }
 
   Future<void> _load() async {
     setState(() {
@@ -301,19 +294,25 @@ class _PracticeSessionDetailPageState extends State<PracticeSessionDetailPage> {
       _error = null;
     });
     try {
-      final PracticeSessionDetail d = await _api.fetchSession(widget.sessionId);
+      final PracticeSessionDetail? d =
+          await loadLocalPracticeSessionDetail(widget.sessionId, kDemoUserId);
       if (!mounted) return;
+      if (d == null) {
+        setState(() {
+          _loading = false;
+          _error = '这条练习记录不存在，或不属于当前用户。';
+        });
+        return;
+      }
       setState(() {
         _detail = d;
         _loading = false;
       });
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = e.isNetworkError
-            ? '${e.message}\n请确认后端在运行，然后重试。'
-            : e.message;
+        _error = '练习详情读取失败：$e';
       });
     }
   }

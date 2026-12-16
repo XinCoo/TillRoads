@@ -23,6 +23,17 @@ import 'sync_table_dao.dart';
 /// T1 `exam_profiles`。
 class ExamProfilesDao extends SyncTableDao {
   const ExamProfilesDao() : super(table: 'exam_profiles', primaryKey: Col.localId);
+  /// 按展示 id（server_id 或 local_id）删除一条考试目标。
+  ///
+  /// 页面拿到的是 wire id（`server_id ?? local_id`），本地行的主键却是 local_id，
+  /// 所以两条键都要认，否则云端下发的档案在本地删不掉。
+  Future<int> deleteByIdentity(DatabaseExecutor db, String id) {
+    return db.delete(
+      table,
+      where: '${Col.localId} = ? OR ${Col.serverId} = ?',
+      whereArgs: <Object?>[id, id],
+    );
+  }
 }
 
 /// T2 `subjects`。
@@ -39,6 +50,14 @@ class SubjectsDao extends SyncTableDao {
       ),
     );
   }
+  /// 级联删除某档案下的全部科目，返回受影响行数。
+  Future<int> deleteByProfile(DatabaseExecutor db, String examProfileId) {
+    return db.delete(
+      table,
+      where: 'exam_profile_id = ?',
+      whereArgs: <Object?>[examProfileId],
+    );
+  }
 }
 
 /// T3 `knowledge_nodes`。
@@ -53,6 +72,20 @@ class KnowledgeNodesDao extends SyncTableDao {
         where: <String, Object?>{'subject_id': subjectId},
         orderBy: 'created_at ASC, local_id ASC',
       ),
+    );
+  }
+  /// 级联删除给出的一组科目下的全部考点（空列表直接返回 0）。
+  ///
+  /// 一次 `IN (...)` 完成，避免逐条 delete 在科目多时反复往返；
+  /// [subjectIds] 是 `subjects.local_id` 集合（m61546 起 `subject_id` 存 local_id）。
+  Future<int> deleteBySubjectIds(DatabaseExecutor db, List<String> subjectIds) async {
+    if (subjectIds.isEmpty) return 0;
+    final String placeholders =
+        List<String>.filled(subjectIds.length, '?').join(', ');
+    return db.delete(
+      table,
+      where: 'subject_id IN ($placeholders)',
+      whereArgs: subjectIds,
     );
   }
 }
@@ -409,6 +442,64 @@ class LocalDaos {
   LocalDaos._();
 
   static const ExamProfilesDao examProfiles = ExamProfilesDao();
+
+  /// 删除一套考试目标（exam_profiles → subjects → knowledge_nodes）的纯本地级联。
+  ///
+  /// [profileId] 可以是云端 wire id（server_id）或本地 local_id：先按
+  /// `local_id = ? OR server_id = ?` 解析真实 local_id 后再逐层删除。
+  /// 子表外键历史上存过云端 id、m61546 起统一存 local_id，因此查询时两套 id
+  /// 都带上，避免「首填下来的行」漏删。
+  /// 返回 false 表示本地没有这条目标，调用方据此提示；
+  /// 本方法**不**动 [kLocalDataRevision]（那在 local/first_fill.dart）——
+  /// 由调用方在事务成功后 +1，保证一次用户操作只通知一次。
+  static Future<bool> deleteExamProfileCascade(
+    DatabaseExecutor db,
+    String profileId,
+  ) async {
+    final List<Map<String, Object?>> profileRows = await db.query(
+      'exam_profiles',
+      columns: <String>[Col.localId, Col.serverId],
+      where: '${Col.localId} = ? OR ${Col.serverId} = ?',
+      whereArgs: <Object?>[profileId, profileId],
+      limit: 1,
+    );
+    if (profileRows.isEmpty) return false;
+
+    final String localProfileId = '${profileRows.first[Col.localId]}';
+    final Object? serverIdRaw = profileRows.first[Col.serverId];
+    final Set<String> profileIds = <String>{localProfileId};
+    if (serverIdRaw != null && '$serverIdRaw'.isNotEmpty) {
+      profileIds.add('$serverIdRaw');
+    }
+    final String inClause =
+        List<String>.filled(profileIds.length, '?').join(', ');
+
+    final List<Map<String, Object?>> subjectRows = await db.query(
+      'subjects',
+      columns: <String>[Col.localId, Col.serverId],
+      where: 'exam_profile_id IN ($inClause)',
+      whereArgs: profileIds.toList(growable: false),
+    );
+    final Set<String> subjectIds = <String>{};
+    for (final Map<String, Object?> row in subjectRows) {
+      final Object? localId = row[Col.localId];
+      final Object? serverId = row[Col.serverId];
+      if (localId != null) subjectIds.add('$localId');
+      if (serverId != null && '$serverId'.isNotEmpty) {
+        subjectIds.add('$serverId');
+      }
+    }
+
+    await knowledgeNodes.deleteBySubjectIds(
+      db,
+      subjectIds.toList(growable: false),
+    );
+    for (final String id in profileIds) {
+      await subjects.deleteByProfile(db, id);
+    }
+    await examProfiles.delete(db, localProfileId);
+    return true;
+  }
   static const SubjectsDao subjects = SubjectsDao();
   static const KnowledgeNodesDao knowledgeNodes = KnowledgeNodesDao();
   static const DefectTicketsDao defectTickets = DefectTicketsDao();

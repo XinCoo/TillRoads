@@ -1,24 +1,29 @@
 // 复盘列表页（FE-06 任务 C）——替换 FE-01 的空状态。
 //
-// ── 为什么一次拉全量、类型切换在本地过滤 ─────────────────────────────────
-// 后端 `GET /review-cycles` 支持 `cycle_type` 服务端过滤，但这里刻意不带：
-//   ① 切换「日 / 周 / 月」chip 不需要等网络，手感与缺陷单页的筛选条一致；
-//   ② 只有拿到全量才能区分「一条复盘都没有」与「该类型下没有记录」这两种
-//      空态（任务 C6 明确要求区分），否则得为三种类型各发一次请求来探空。
-// 代价是列表一次拉全量 —— MVP 的复盘量级（每人每周一条）完全可接受。
+// ── 复盘数据全部来自本地 ─────────────────────────────────────────────────
+// 指标由 local_review.dart 从本地表实时聚合，列表直接读 review_cycles 表，
+// 不再请求云端 /review-cycles。切换「日 / 周 / 月」chip 只做本地过滤，
+// 不等网络；一次读出全量才能区分「一条复盘都没有」与「该类型下没有记录」
+// 两种空态。
 //
-// ── 生成流程（任务 C4/C5）──────────────────────────────────────────────
-// 右上角「生成复盘」→ ActionSheet 选周期类型 → POST。
+// ── 生成流程 ─────────────────────────────────────────────────────────────
+// 右上角「生成复盘」→ ActionSheet 选周期类型 → 本地计算 + 写 review_cycles。
 //   · 成功：刷新列表 + 直接进详情（用户刚点「生成」，想看的必然是它）。
-//   · 409 ALREADY_EXISTS：后端 body 带 `existing_id`，弹窗告知「该周期已有
-//     复盘」并提供「查看已有」——直接把那条拉出来进详情，而不是把用户
-//     晾在一个错误文案上。
-//   · 其余错误：区分「连不上后端」与「HTTP 4xx/5xx」两种文案。
+//   · 该周期已有：弹窗告知并提供「查看已有」——直接把那条本地记录打开。
 import 'package:flutter/cupertino.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import '../api/api_client.dart';
 import '../api/review_api.dart';
 import '../config/api_config.dart';
+import '../config/local_config.dart' show kLocalDbReady;
+import '../local/first_fill.dart' show kLocalDataRevision;
+import '../local/local_db.dart' show LocalDb;
+import '../local/local_review.dart'
+    show
+        buildLocalReviewCycle,
+        currentLocalPeriod,
+        loadLocalReviewCycles,
+        saveLocalReviewCycle;
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/defect_badges.dart';
@@ -32,28 +37,23 @@ class ReviewPage extends StatefulWidget {
 }
 
 class _ReviewPageState extends State<ReviewPage> {
-  final ReviewApi _api = ReviewApi();
+  /// 首启种子标记：用户主动删光复盘后不应再被自动补回。
+  static const String _kSeededKey = 'review_local_seeded_v1';
 
   /// 当前选中的周期类型。默认「周」——备考最常见的复盘粒度。
   ReviewCycleType _type = ReviewCycleType.weekly;
 
   /// null = 正在加载；非 null = 已拿到全量结果（可能是空列表）。
   List<ReviewCycle>? _all;
-  ApiException? _error;
+  String? _error;
 
-  /// 生成请求在飞时禁掉按钮，避免连点造出两份（虽然后端会用 409 兜住）。
+  /// 生成本地复盘在飞时禁掉按钮，避免连点造出两份。
   bool _creating = false;
 
   @override
   void initState() {
     super.initState();
     _load();
-  }
-
-  @override
-  void dispose() {
-    _api.close();
-    super.dispose();
   }
 
   /// [silent] 为 true 时不清空 `_all`：用于从详情页返回后的静默刷新，
@@ -66,30 +66,44 @@ class _ReviewPageState extends State<ReviewPage> {
       });
     }
 
-    if (kUseMock) {
-      // 离线演示：复盘没有 mock 数据（它天然依赖真实历史），给空列表。
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      if (!mounted) return;
-      setState(() => _all = const <ReviewCycle>[]);
+    if (!kLocalDbReady) {
+      if (!silent && mounted) {
+        setState(() => _error = '本地数据库尚未就绪，暂无法读取复盘。');
+      }
       return;
     }
 
     try {
-      final ReviewCyclePage page =
-          await _api.fetchReviewCycles(kDemoUserId, limit: 100);
+      final db = await LocalDb.instance.database;
+      List<ReviewCycle> cycles = await loadLocalReviewCycles(db, kDemoUserId);
+      if (cycles.isEmpty) {
+        // 仅首次进入时按本地口径生成日 / 周 / 月三条快照存库；
+        // 用户主动删光后不再自动补回，保证删除结果可见。
+        final SharedPreferences prefs = await SharedPreferences.getInstance();
+        if (prefs.getBool(_kSeededKey) != true) {
+          final DateTime now = DateTime.now();
+          for (final ReviewCycleType type in ReviewCycleType.values) {
+            final ReviewCycle cycle = await buildLocalReviewCycle(
+              db,
+              userId: kDemoUserId,
+              type: type,
+              now: now,
+            );
+            await saveLocalReviewCycle(db, cycle);
+          }
+          await prefs.setBool(_kSeededKey, true);
+          kLocalDataRevision.value++;
+          cycles = await loadLocalReviewCycles(db, kDemoUserId);
+        }
+      }
       if (!mounted) return;
       setState(() {
-        _all = page.items;
+        _all = cycles;
         _error = null;
       });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      if (silent) return; // 静默刷新失败就保持旧数据，不打断用户
-      setState(() => _error = e);
-    } catch (_) {
-      if (!mounted) return;
-      if (silent) return;
-      setState(() => _error = ApiException('加载复盘记录时出现未知错误'));
+    } catch (e) {
+      if (!mounted || silent) return;
+      setState(() => _error = '读取本地复盘失败：$e');
     }
   }
 
@@ -114,9 +128,8 @@ class _ReviewPageState extends State<ReviewPage> {
 
   Future<void> _generate() async {
     if (_creating) return;
-
-    if (kUseMock) {
-      _toast('当前是离线演示模式（kUseMock=true），生成复盘不会真的提交。');
+    if (!kLocalDbReady) {
+      _toast('本地数据库尚未就绪，请稍后再试。');
       return;
     }
 
@@ -144,9 +157,7 @@ class _ReviewPageState extends State<ReviewPage> {
         actions: <Widget>[
           for (final ReviewCycleType t in ReviewCycleType.values)
             CupertinoActionSheetAction(
-              // 不在按钮上预告具体周期字符串：ISO 周/月的计算在后端
-              // （review_period.mjs，含 Asia/Shanghai 日界），前端重算一遍
-              // 只会引入两处口径不一致的风险。
+              // 周期标签由本地 currentLocalPeriod 计算（Asia/Shanghai 日界）。
               onPressed: () => Navigator.of(ctx).pop(t),
               child: Text(
                 '生成${t.label}',
@@ -178,10 +189,28 @@ class _ReviewPageState extends State<ReviewPage> {
 
     setState(() => _creating = true);
     try {
-      final ReviewCycle created = await _api.createReviewCycle(
+      final db = await LocalDb.instance.database;
+      final String period = currentLocalPeriod(picked);
+      final List<ReviewCycle> existing =
+          (await loadLocalReviewCycles(db, kDemoUserId, type: picked))
+              .where((ReviewCycle c) => c.period == period)
+              .toList(growable: false);
+
+      if (existing.isNotEmpty) {
+        if (!mounted) return;
+        setState(() => _creating = false);
+        await _handleAlreadyExists(existing.first, picked);
+        return;
+      }
+
+      final ReviewCycle created = await buildLocalReviewCycle(
+        db,
         userId: kDemoUserId,
-        cycleType: picked.wire,
+        type: picked,
+        now: DateTime.now(),
       );
+      await saveLocalReviewCycle(db, created);
+      kLocalDataRevision.value++;
       if (!mounted) return;
       setState(() {
         _creating = false;
@@ -190,25 +219,6 @@ class _ReviewPageState extends State<ReviewPage> {
       await _load(silent: true);
       if (!mounted) return;
       await _openDetail(created);
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _creating = false);
-
-      // 409 ALREADY_EXISTS 是「这一周期的复盘已经存在」，语义上不是错误，
-      // 而是「去查看那份」——body 里有 existing_id 就直接导航过去。
-      final Object? body = e.body;
-      final Object? existing =
-          body is Map ? (body as Map<Object?, Object?>)['existing_id'] : null;
-      if (e.statusCode == 409 && existing is String && existing.isNotEmpty) {
-        await _handleAlreadyExists(existing, picked);
-        return;
-      }
-
-      if (e.isNetworkError) {
-        _toast('无法连接后端，请确认服务已启动（node scripts/dev-start.mjs）。');
-      } else {
-        _toast('生成复盘失败（HTTP ${e.statusCode}）：${e.message}');
-      }
     } catch (_) {
       if (!mounted) return;
       setState(() => _creating = false);
@@ -216,7 +226,7 @@ class _ReviewPageState extends State<ReviewPage> {
     }
   }
 
-  Future<void> _handleAlreadyExists(String existingId, ReviewCycleType type) async {
+  Future<void> _handleAlreadyExists(ReviewCycle existing, ReviewCycleType type) async {
     final bool? go = await showCupertinoDialog<bool>(
       context: context,
       builder: (BuildContext ctx) => CupertinoAlertDialog(
@@ -270,17 +280,10 @@ class _ReviewPageState extends State<ReviewPage> {
     );
     if (go != true || !mounted) return;
 
-    try {
-      final ReviewCycle cycle = await _api.fetchReviewCycle(existingId);
-      if (!mounted) return;
-      setState(() => _type = cycle.cycleType);
-      await _load(silent: true);
-      if (!mounted) return;
-      await _openDetail(cycle);
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      _toast('打开已有复盘失败（HTTP ${e.statusCode}）：${e.message}');
-    }
+    setState(() => _type = existing.cycleType);
+    await _load(silent: true);
+    if (!mounted) return;
+    await _openDetail(existing);
   }
 
   Future<void> _openDetail(ReviewCycle cycle) async {
@@ -385,7 +388,7 @@ class _ReviewPageState extends State<ReviewPage> {
           else if (failed)
             SliverFillRemaining(
               hasScrollBody: false,
-              child: _LoadErrorView(error: _error!, onRetry: _load),
+              child: _LoadErrorView(message: _error!, onRetry: _load),
             )
           else if ((_all ?? const <ReviewCycle>[]).isEmpty)
             // 空态一：这个人从来没生成过复盘
@@ -708,20 +711,15 @@ String _relativeTime(DateTime t) {
 
 String _two(int v) => v < 10 ? '0$v' : '$v';
 
-/// 错误态：与缺陷单页保持同一套文案策略
-/// （连不上后端 → 提示启动命令；4xx/5xx → 暴露状态码便于排查）。
+/// 错误态：本地复盘读取失败时的提示（含重试）。
 class _LoadErrorView extends StatelessWidget {
-  const _LoadErrorView({required this.error, required this.onRetry});
+  const _LoadErrorView({required this.message, required this.onRetry});
 
-  final ApiException error;
+  final String message;
   final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
-    final String detail = error.isNetworkError
-        ? '后端似乎没有运行。启动方式：\nnode scripts/dev-start.mjs'
-        : '${error.message}\n（HTTP ${error.statusCode}）';
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 32),
       child: Column(
@@ -744,7 +742,7 @@ class _LoadErrorView extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            detail,
+            message,
             textAlign: TextAlign.center,
             style: const TextStyle(
               fontFamily: kFontFamily,

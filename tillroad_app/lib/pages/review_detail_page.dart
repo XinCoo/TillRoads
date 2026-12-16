@@ -1,7 +1,7 @@
 // 复盘详情页（FE-06 任务 D）。
 //
 // 六块 metrics 卡片 + 底部固定操作区。数据来自列表页传入的 `ReviewCycle`
-// 快照；这一页**不重新计算任何指标**，只负责把后端给的 JSON 画出来
+// 快照；这一页**不重新计算任何指标**，只负责把本地聚合出的指标画出来
 // （口径细节见 review_api.dart 里 ReviewMetrics 各字段的注释）。
 //
 // ── 三个刻意的展示决策 ────────────────────────────────────────────────
@@ -14,13 +14,17 @@
 //    用户以为页面缺了一块。
 //
 // ── 底部操作区 ────────────────────────────────────────────────────────
-// 未读 → 「标记已读」（PATCH completed=true，必经乐观锁 version）
-// 已读 → 绿色「已完成」+ 次要按钮「删除复盘」（DELETE 带 version，弹确认）
+// 未读 → 「标记已读」（本地 review_cycles 表 completed=1, version+1）
+// 已读 → 绿色「已完成」+ 次要按钮「删除复盘」（本地删行，弹确认）
 // 删完 pop 回列表，由列表静默刷新（因此这里不做本地列表维护）。
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart';
 import '../api/review_api.dart';
+import '../config/local_config.dart' show kLocalDbReady;
+import '../local/first_fill.dart' show kLocalDataRevision;
+import '../local/local_db.dart' show LocalDb;
+import '../local/local_review.dart'
+    show deleteLocalReviewCycle, markLocalReviewCompleted;
 import '../mock/defects_mock.dart';
 import '../theme/app_theme.dart';
 import '../widgets/defect_badges.dart';
@@ -35,44 +39,38 @@ class ReviewDetailPage extends StatefulWidget {
 }
 
 class _ReviewDetailPageState extends State<ReviewDetailPage> {
-  final ReviewApi _api = ReviewApi();
-
   late ReviewCycle _cycle = widget.cycle;
 
   /// 任一操作（标记已读 / 删除）在飞时锁住底部按钮，避免重复提交。
   bool _busy = false;
 
-  @override
-  void dispose() {
-    _api.close();
-    super.dispose();
-  }
-
   Future<void> _markCompleted() async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final ReviewCycle updated = await _api.markCompleted(
-        _cycle.id,
-        version: _cycle.version,
-      );
+      if (kLocalDbReady) {
+        final db = await LocalDb.instance.database;
+        await markLocalReviewCompleted(db, _cycle.id);
+        kLocalDataRevision.value++;
+      }
       if (!mounted) return;
       setState(() {
-        _cycle = updated;
+        _cycle = ReviewCycle(
+          id: _cycle.id,
+          userId: _cycle.userId,
+          cycleType: _cycle.cycleType,
+          period: _cycle.period,
+          metrics: _cycle.metrics,
+          completed: true,
+          version: _cycle.version + 1,
+          createdAt: _cycle.createdAt,
+          periodStartAt: _cycle.periodStartAt,
+          periodEndAt: _cycle.periodEndAt,
+          timeZone: _cycle.timeZone,
+        );
         _busy = false;
       });
       _toast('已标记为完成');
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      if (e.statusCode == 409) {
-        // 乐观锁冲突：本地 version 过期，正确的下一步是回列表重新拉。
-        _toast('这条复盘已在别处被修改，请返回列表刷新后再操作。');
-      } else if (e.isNetworkError) {
-        _toast('无法连接后端，请确认服务已启动。');
-      } else {
-        _toast('标记失败（HTTP ${e.statusCode}）：${e.message}');
-      }
     } catch (_) {
       if (!mounted) return;
       setState(() => _busy = false);
@@ -138,20 +136,14 @@ class _ReviewDetailPageState extends State<ReviewDetailPage> {
 
     setState(() => _busy = true);
     try {
-      await _api.deleteReviewCycle(_cycle.id, version: _cycle.version);
+      if (kLocalDbReady) {
+        final db = await LocalDb.instance.database;
+        await deleteLocalReviewCycle(db, _cycle.id);
+        kLocalDataRevision.value++;
+      }
       if (!mounted) return;
       // 回列表并告知列表这次需要刷新
       Navigator.of(context).pop(true);
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      if (e.statusCode == 409) {
-        _toast('这条复盘已在别处被修改，请返回列表刷新后再删除。');
-      } else if (e.isNetworkError) {
-        _toast('无法连接后端，请确认服务已启动。');
-      } else {
-        _toast('删除失败（HTTP ${e.statusCode}）：${e.message}');
-      }
     } catch (_) {
       if (!mounted) return;
       setState(() => _busy = false);

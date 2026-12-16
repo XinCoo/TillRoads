@@ -2,7 +2,7 @@
 //
 // ── 为什么建题与编辑共用一页 ────────────────────────────────────────────
 // 两边的字段完全一样（题型 / 题干 / 选项 / 答案 / 解析 / 难度 / 标签 / 科目 / 考点），
-// 只有「提交时是 POST 还是 PATCH」不同。拆成两页会让同一套表单维护两遍，
+// 只有「提交时是本地 insert 还是 update」不同。拆成两页会让同一套表单维护两遍，
 // 迟早出现「建题页能填的字段编辑页不能填」的漂移。
 //
 // ── 为什么选项要单独编辑而不是塞进一个 TextField ────────────────────────
@@ -11,13 +11,24 @@
 // 同一道题从「导入」和「手动录入」进去形状会不一样，答案解析要写两套。
 // 所以这里让用户按「A / B / C」逐条填，key 由前端给出，不让用户操心。
 //
-// ── 乐观锁 ────────────────────────────────────────────────────────────
-// 编辑与删除都要带 `version`。别人改过这题就会 409 conflict，
-// 这时提示「题已被修改」并让用户重新载入，而不是静默覆盖别人的改动。
+// ── 版本号 ──────────────────────────────────────────────────────────────
+// 编辑时保留本地行的 version 并 +1；本地写不再产生云端 409。这条基线仍
+// 供后续同步对账使用。
+
+import 'dart:convert';
 
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart' show ApiException;
+import '../local/local.dart'
+    show
+        LocalDb,
+        LocalQuestion,
+        LocalQuestionOption,
+        QuestionDao,
+        kLocalDataRevision,
+        newLocalId,
+        nowIso,
+        questionContentHash;
 import '../api/defect_api.dart';
 import '../api/question_api.dart';
 import '../config/api_config.dart';
@@ -79,7 +90,6 @@ class QuestionEditPage extends StatefulWidget {
 }
 
 class _QuestionEditPageState extends State<QuestionEditPage> {
-  final QuestionApi _api = QuestionApi();
   final DefectApi _defectApi = DefectApi();
 
   final TextEditingController _stem = TextEditingController();
@@ -144,7 +154,6 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
     for (final _OptionDraft o in _options) {
       o.dispose();
     }
-    _api.close();
     _defectApi.close();
     super.dispose();
   }
@@ -240,46 +249,88 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
     try {
       final List<Map<String, String>> options = _buildOptions();
       final List<String> tags = _buildTags();
+      final String stem = _stem.text.trim();
+      final String answer = _answer.text.trim();
+      final String analysis = _analysis.text.trim();
+      final String formula = _formula.text.trim();
+      final String? subjectId = _subjectId.isEmpty ? null : _subjectId;
+      final String? knowledgeNodeId =
+          _knowledgeNodeId.isEmpty ? null : _knowledgeNodeId;
+      final List<LocalQuestionOption> localOptions = options
+          .map(
+            (Map<String, String> o) => LocalQuestionOption(
+              key: o['key'] ?? '',
+              text: o['text'] ?? '',
+            ),
+          )
+          .toList(growable: false);
+      final String optionsJson = jsonEncode(
+        localOptions.map((LocalQuestionOption o) => o.toJson()).toList(),
+      );
+      final String? tagsJson = tags.isEmpty ? null : jsonEncode(tags);
+
+      final db = await LocalDb.instance.database;
+      const QuestionDao dao = QuestionDao();
 
       if (_isEditing) {
-        await _api.updateQuestion(
-          id: widget.existing!.id,
-          version: _version,
-          type: _type,
-          stem: _stem.text.trim(),
-          subjectId: _subjectId,
-          knowledgeNodeId: _knowledgeNodeId,
-          options: options,
-          answer: _answer.text.trim(),
-          analysis: _analysis.text.trim(),
-          formulaText: _formula.text.trim(),
-          difficulty: _difficulty,
-          tags: tags,
-          isSubjective: _isSubjective,
-        );
+        // 展示 id 可能是 server_id 也可能是 local_id，交给 DAO 兼容解析。
+        final LocalQuestion? current =
+            await dao.getByIdentity(db, widget.existing!.id);
+        if (current == null) {
+          if (!mounted) return;
+          setState(() {
+            _busy = false;
+            _bannerError = '保存失败：本地没有找到这道题，请刷新题库后重试';
+          });
+          return;
+        }
+        // updateQuestion 内部强制写 updated_at，且不碰
+        // created_at / content_hash（判重身份保持不变）。
+        await dao.updateQuestion(db, current.localId, <String, Object?>{
+          'type': _type,
+          'stem': stem,
+          'options': localOptions.isEmpty ? null : optionsJson,
+          'answer': answer,
+          'analysis': analysis,
+          'formula_text': formula,
+          'difficulty': _difficulty,
+          'tags': tagsJson,
+          'is_subjective': _isSubjective ? 1 : 0,
+          'subject_id': subjectId,
+          'knowledge_node_id': knowledgeNodeId,
+          'version': _version + 1,
+        });
       } else {
-        await _api.createQuestion(
+        final String now = nowIso();
+        final LocalQuestion question = LocalQuestion(
+          localId: newLocalId(),
+          userId: kDemoUserId,
           type: _type,
-          stem: _stem.text.trim(),
-          subjectId: _subjectId,
-          knowledgeNodeId: _knowledgeNodeId,
-          options: options,
-          answer: _answer.text.trim(),
-          analysis: _analysis.text.trim(),
-          formulaText: _formula.text.trim(),
+          stem: stem,
+          contentHash: questionContentHash(
+            stem,
+            options: options,
+            formula: formula.isEmpty ? null : formula,
+          ),
+          subjectId: subjectId,
+          knowledgeNodeId: knowledgeNodeId,
+          options: localOptions,
+          answer: answer,
+          analysis: analysis,
+          formulaText: formula,
           difficulty: _difficulty,
           tags: tags,
           isSubjective: _isSubjective,
+          isOfficial: false,
+          createdAt: now,
+          updatedAt: now,
+          version: 1,
         );
+        await dao.insertQuestion(db, question);
       }
+      kLocalDataRevision.value++;
       if (!mounted) return;
       Navigator.of(context).pop(true);
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _applyError(e);
-      });
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -289,45 +340,6 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
     }
   }
 
-  /// 把后端错误映射到字段（能定位就内联红字，定位不了就顶部条）。
-  void _applyError(ApiException e) {
-    final String code = e.body is Map
-        ? '${(e.body! as Map)['error'] ?? ''}'
-        : '';
-    final String message = e.body is Map
-        ? '${(e.body! as Map)['message'] ?? e.message}'
-        : e.message;
-
-    switch (code) {
-      case 'MISSING_QUESTION_STEM':
-        _errors['stem'] = '题干不能为空';
-        return;
-      case 'INVALID_QUESTION_TYPE':
-        _errors['type'] = '题型不受支持，请重新选择';
-        return;
-      case 'INVALID_DIFFICULTY':
-        _errors['difficulty'] = '难度取值不合法';
-        return;
-      case 'INVALID_OPTIONS':
-        _errors['options'] = '选项格式不合法';
-        return;
-      case 'DUPLICATE_QUESTION':
-        _errors['stem'] = '题库里已有同样的题干（同一科目下不重复建题）';
-        return;
-      case 'INVALID_BASE_VERSION':
-        _bannerError = '缺少版本号，请重新打开这一页再试';
-        return;
-      case 'conflict':
-        _bannerError = '这道题在你编辑期间被改过（版本冲突）。'
-            '请关闭本页重新打开，以免覆盖别人的修改。';
-        return;
-      case 'unauthorized':
-        _bannerError = '登录状态已失效，请到「我的 → 设置」重新填 Token';
-        return;
-      default:
-        _bannerError = message;
-    }
-  }
 
   @override
   Widget build(BuildContext context) {

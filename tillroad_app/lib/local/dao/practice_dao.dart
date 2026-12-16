@@ -58,6 +58,21 @@ class AttemptsDao extends SyncTableDao {
       ),
     );
   }
+  /// 按本地 id + 用户取一条会话（详情入口；非该用户的会话视为不存在）。
+  Future<Map<String, Object?>?> getByIdentity(
+    DatabaseExecutor db,
+    String localId,
+    String userId,
+  ) async {
+    final List<Map<String, Object?>> rows = await list(
+      db,
+      query: LocalQuery(
+        where: <String, Object?>{Col.localId: localId, Col.userId: userId},
+        limit: 1,
+      ),
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
 
   /// 某次会话的逐题作答，按创建顺序（练习报告页要按答题顺序回放）。
   Future<List<Map<String, Object?>>> listBySession(

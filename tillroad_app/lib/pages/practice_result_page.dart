@@ -13,23 +13,25 @@
 //    概要。练习 R2 在展开后的每道对题上加了「已掌握 / 未掌握」标记按钮 ——
 //    用户答对之后最想做的事就是「记住了」，让这一步立刻落地。
 //
-// ── 本地轮次（任务 D1）────────────────────────────────────────────────────
-// 4) **本地轮次自己算账**：题目改成从本机 SQLite 抽之后，一轮练习里可能混着
-//    「云端没有」的题（用户离线导入的）。这类轮次整轮不上传，也就没有
-//    `PracticeSubmitResult`，统计得从本地汇总（`LocalPracticeSubmit`）来。
-//    所以本页的分数不再只有一个来源，按「云端 → 本地 → 现算」的顺序取。
-// 5) **云端写操作在本地题上降级**：`setMastery` / `createDefectTicket` 的
-//    `question_id` 是云端外键，本地题拿去请求只会 404/400。与其让用户看到
-//    「服务器错误」这种误导文案，不如当场说清「这道题还没同步到云端」，
-//    其余题照常可用 —— 一道本地题不该拖垮整页。
+// ── 本地轮次（任务 D1 / 阶段2b-2）───────────────────────────────────────────
+// 4) **全部落本地**：练习会话、掌握度、缺陷单都写本机 SQLite，彻底不调云端
+//    practice/question/defect 接口。统计按「submitResult → localSubmit → 现算」取。
+// 5) **question_id 需解析**：练习里的 id 可能是 server_id 或 local_id，
+//    写 mastery 前统一解析成 questions.local_id。
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart' show ApiException;
-import '../api/defect_api.dart';
+import '../api/defect_api.dart' show kPracticeDefaultErrorLayer;
 import '../api/practice_api.dart';
-import '../api/question_api.dart';
 import '../config/api_config.dart';
-import '../local/local.dart' show LocalPracticeSubmit;
+import '../local/local.dart'
+    show
+        kLocalDataRevision,
+        LocalDb,
+        LocalPracticeSubmit,
+        PushScheduler,
+        QuestionDao,
+        WriteQueue;
+import '../logging/app_logger.dart' show AppLogger;
 import '../theme/app_theme.dart';
 import 'defect_create_page.dart';
 
@@ -92,20 +94,28 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
   /// 正在标记中的题（防止重复点）。
   final Set<String> _marking = <String>{};
 
-  final QuestionApi _questionApi = QuestionApi();
-  final DefectApi _defectApi = DefectApi();
+  /// questions 表 DAO（setMastery 是实例方法）。
+  static const QuestionDao _questionDao = QuestionDao();
 
-  @override
-  void dispose() {
-    _questionApi.close();
-    _defectApi.close();
-    super.dispose();
-  }
 
   bool get _isLocalRound => widget.localOnlyQuestionIds.isNotEmpty;
 
   bool _isLocalOnly(String questionId) =>
       widget.localOnlyQuestionIds.contains(questionId);
+
+  /// question_id 可能是 server_id，也可能是 local_id；统一解析成本机
+  /// questions.local_id，才能写 mastery / 缺陷单快照。
+  Future<String?> _resolveQuestionLocalId(String questionId) async {
+    final db = await LocalDb.instance.database;
+    final List<Map<String, Object?>> rows = await db.query(
+      'questions',
+      columns: const <String>['local_id'],
+      where: 'local_id = ? OR server_id = ?',
+      whereArgs: <Object?>[questionId, questionId],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : '${rows.first['local_id']}';
+  }
 
   /// 本页要展示的统计，三个来源按优先级取：
   /// 云端返回值 → 本地汇总 → 从 [widget.states] 现算。
@@ -203,44 +213,32 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
     );
   }
 
-  /// 「标记已掌握」（练习 R2）：PATCH mastery(true)。
-  ///
-  /// 后端只允许标记自己的题；公共题会 403 —— 那时提示用户
-  /// 「公共题不能标记」，而不是静默失败。
+  /// 「标记已掌握」（练习 R2）：直接写本地 questions.mastery = 1。
   Future<void> _markMastered(PracticeLocalAnswer a) async {
     if (_marking.contains(a.questionId)) return;
-    // 先拦本地题：不值得为它发一个注定 404 的请求，用户看到的会是
-    // 「服务器错误」，而真正的原因是「这道题云端还没有」。
-    if (_isLocalOnly(a.questionId)) {
-      _showLocalOnlyNotice('标记掌握度');
-      return;
-    }
     setState(() => _marking.add(a.questionId));
     try {
-      await _questionApi.setMastery(id: a.questionId, mastered: true);
+      final String? localId = await _resolveQuestionLocalId(a.questionId);
+      if (localId == null) {
+        _showMessage('标记失败', '本机题库里找不到这道题，无法写入掌握状态。');
+        return;
+      }
+      final db = await LocalDb.instance.database;
+      await _questionDao.setMastery(db, localId, true);
+      kLocalDataRevision.value++;
       if (!mounted) return;
       setState(() => _mastery[a.questionId] = true);
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
-      _showMessage('标记失败', _masteryErrorText(e));
+      _showMessage('标记失败', '$e');
     } finally {
       if (mounted) setState(() => _marking.remove(a.questionId));
     }
   }
 
-  /// 「标记未掌握」（练习 R2）：确认后 PATCH mastery(false) + 自动建缺陷单。
-  ///
-  /// 为什么自动建单：用户点「未掌握」的意思就是「这道题我没掌握」，
-  /// 而缺陷单就是「未掌握的题」的载体。让这一步顺手完成，比让用户
-  /// 自己去缺陷单页再选一次题省事得多。
+  /// 「标记未掌握」：确认后写本地 mastery=false，并入队一条缺陷单。
   Future<void> _markUnmastered(PracticeLocalAnswer a) async {
     if (_marking.contains(a.questionId)) return;
-    if (_isLocalOnly(a.questionId)) {
-      // 这条路径要写两次云端（mastery + 缺陷单），本地题两次都会失败，
-      // 所以连确认弹窗都不弹 —— 弹了也是白弹。
-      _showLocalOnlyNotice('标记未掌握并建缺陷单');
-      return;
-    }
     final PracticeQuestion q = _questionOf(a.questionId);
     final bool ok = await _confirm(
       '将创建一条缺陷单，并标记该题未掌握',
@@ -251,103 +249,93 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
 
     setState(() => _marking.add(a.questionId));
     try {
-      await _questionApi.setMastery(id: a.questionId, mastered: false);
-      await _createDefectForUnmastered(q);
+      final String? localId = await _resolveQuestionLocalId(a.questionId);
+      if (localId == null) {
+        _showMessage('操作失败', '本机题库里找不到这道题，无法写入掌握状态。');
+        return;
+      }
+      final db = await LocalDb.instance.database;
+      await _questionDao.setMastery(db, localId, false);
+      kLocalDataRevision.value++;
+      await _createDefectForUnmastered(q, localId);
       if (!mounted) return;
       setState(() => _mastery[a.questionId] = false);
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
-      _showMessage('操作失败', _masteryErrorText(e));
+      _showMessage('操作失败', '$e');
     } finally {
       if (mounted) setState(() => _marking.remove(a.questionId));
     }
   }
 
-  /// 给未掌握的题自动建一条缺陷单（question_id 带上，错因预填）。
-  Future<void> _createDefectForUnmastered(PracticeQuestion q) async {
-    if (widget.examProfileId == null ||
-        widget.subjectId == null ||
-        widget.subjectName == null) {
-      _showMessage(
-        '未标记',
-        '这道题已标为未掌握，但没能建缺陷单：'
-        '这次练习没有关联科目。先在「考试配置」里给科目建好考点，再来归因。',
-      );
+  /// 给未掌握的题入队一条本地缺陷单（question_id 与 local_id 都带上）。
+  Future<void> _createDefectForUnmastered(
+    PracticeQuestion q,
+    String questionLocalId,
+  ) async {
+    if (widget.examProfileId == null) {
+      _showMessage('未标记', '这次练习没有关联考试配置，无法创建缺陷单。');
       return;
     }
-    await _defectApi.createDefectTicket(
+    final queued = await WriteQueue.enqueueCreateDefect(
       userId: kDemoUserId,
       examProfileId: widget.examProfileId!,
       qType: q.stem.isEmpty ? '练习题' : q.stem,
       errorCause: '练习中未掌握，需复习',
       errorLayer: kPracticeDefaultErrorLayer,
-      questionId: q.id,
+      customReason: '',
+      knowledgeNodeId: widget.knowledgeNodeId,
       priority: 'P1',
+      questionId: q.id,
+      questionLocalId: questionLocalId,
+      actions: const <String>[],
     );
+    AppLogger.instance.info(
+      'LOCAL',
+      '练习未掌握入队 createDefect op_id=${queued.opId}'
+      '（本地 status=${queued.status}）',
+    );
+    kLocalDataRevision.value++;
+    PushScheduler.schedule();
   }
 
-  /// 「全部标记已掌握」（练习 R2）：把展开后的对题批量标为已掌握。
+  /// 「全部标记已掌握」：把展开后的对题批量写本地 mastery=true。
   Future<void> _markAllMastered() async {
-    // 本地题不进批处理：它们发出去也是失败，还会把「部分成功」的文案搅浑
-    // （用户会以为是自己网络的问题）。单独数出来，结尾如实告知。
-    final List<PracticeLocalAnswer> skippedLocal = _right
-        .where((PracticeLocalAnswer a) =>
-            _mastery[a.questionId] == null && _isLocalOnly(a.questionId))
-        .toList(growable: false);
     final List<PracticeLocalAnswer> pending = _right
         .where((PracticeLocalAnswer a) =>
-            _mastery[a.questionId] == null &&
-            !_isLocalOnly(a.questionId) &&
-            _questionOf(a.questionId).isMine)
+            _mastery[a.questionId] == null && _questionOf(a.questionId).isMine)
         .toList(growable: false);
     if (pending.isEmpty) {
-      _showMessage(
-        '无需标记',
-        skippedLocal.isEmpty
-            ? '本次答对的题都已经标为「已掌握」了。'
-            : '答对的题里没有可以标记的：${skippedLocal.length} 道还只在本机，'
-                '其余都已标过。',
-      );
+      _showMessage('无需标记', '本次答对的题都已经标为「已掌握」了。');
       return;
     }
     int ok = 0;
     int failed = 0;
+    final db = await LocalDb.instance.database;
     for (final PracticeLocalAnswer a in pending) {
       try {
-        await _questionApi.setMastery(id: a.questionId, mastered: true);
+        final String? localId = await _resolveQuestionLocalId(a.questionId);
+        if (localId == null) {
+          failed += 1;
+          continue;
+        }
+        await _questionDao.setMastery(db, localId, true);
         _mastery[a.questionId] = true;
         ok += 1;
-      } on ApiException {
+      } catch (e) {
         failed += 1;
       }
     }
+    if (ok > 0) kLocalDataRevision.value++;
     if (!mounted) return;
     setState(() {});
-    final String skippedNote = skippedLocal.isEmpty
-        ? ''
-        : '另有 ${skippedLocal.length} 道只在本机、还没同步到云端，暂不能标记。';
     if (failed == 0) {
-      _showMessage('已标记', '已把 $ok 道答对的题标为「已掌握」。$skippedNote');
+      _showMessage('已标记', '已把 $ok 道答对的题标为「已掌握」。');
     } else {
-      _showMessage(
-        '部分成功',
-        '$ok 道已标记，$failed 道没成功（可能是公共题）。$skippedNote',
-      );
+      _showMessage('部分成功', '$ok 道已标记，$failed 道没成功。');
     }
   }
 
-  /// 掌握度相关的错误文案。
-  String _masteryErrorText(ApiException e) {
-    final Object? body = e.body;
-    final String code =
-        body is Map && body['error'] != null ? '${body['error']}' : '';
-    if (code == 'FORBIDDEN_MASTERY') {
-      return '公共题不能标记掌握度 —— 这道题是别人上传的，标记只会影响你自己。\n'
-          '（实际后端仍会拒绝，所以这里如实告诉你不行。）';
-    }
-    if (e.statusCode == 403) return '这道题不属于你，不能标记掌握度。';
-    return e.message;
-  }
 
   /// 确认弹窗（返回 true 表示用户点了确认）。
   Future<bool> _confirm(String title, String message) async {
@@ -508,8 +496,8 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
         borderRadius: BorderRadius.circular(AppRadii.card),
       ),
       child: const Text(
-        '本轮练习已保存在本地。其中有题目还只在本机，所以这一轮没有上传云端，'
-        '成绩只按本地判分计算；这些题的掌握度标记与归因要等同步到云端后才能做。',
+        '本轮练习已保存在本地。成绩按本地判分计算；掌握度标记与缺陷单也都写入本机，'
+        '联网后会随本地队列一起同步。',
         style: TextStyle(
           fontFamily: kFontFamily,
           fontSize: 13,

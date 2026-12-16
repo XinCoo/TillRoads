@@ -27,6 +27,7 @@
 // 所以结论是「id 取云端身份优先、本地身份兜底」，而 `serverId` 单独留着，
 // 是因为「这道题能不能上传」这个判定不能靠 id 的字符串去猜 —— 见
 // [LocalPracticeQuestion.serverId] 的注释。
+import 'dart:convert' show jsonDecode;
 import 'dart:math';
 
 import 'package:sqflite/sqflite.dart';
@@ -35,6 +36,9 @@ import '../api/practice_api.dart';
 import 'dao/dao_base.dart';
 import 'dao/question_dao.dart';
 import 'local_db.dart';
+import 'dao/practice_dao.dart' show AttemptsDao, PracticeSessionsDao;
+import 'first_fill.dart' show kLocalDataRevision;
+import 'write_queue.dart' show newLocalId;
 
 import '../logging/app_logger.dart';
 /// 本轮练习里的一道题：本地题 + 它在云端的身份（若有）。
@@ -400,3 +404,204 @@ Future<int> localQuestionCount({required String userId}) async {
 
 /// 本地时间戳（与 DAO 层同一个格式化口径，导出一次方便页面复用）。
 String localPracticeNow() => nowIso();
+
+/// 把一次练习会话与逐题作答写进本地库（阶段2b-2）。
+///
+/// 云端题与本地题走同一条路径：不再调 `PracticeApi.submitSession`。
+Future<PracticeSubmitResult> persistPracticeSessionLocally({
+  required String userId,
+  required String sessionId,
+  required List<PracticeLocalAnswer> answers,
+  String? subjectId,
+  String? knowledgeNodeId,
+  String? source,
+  List<int?>? durationsMs,
+}) async {
+  int correct = 0;
+  int wrong = 0;
+  int unjudged = 0;
+  for (final PracticeLocalAnswer a in answers) {
+    if (a.isCorrect == true) {
+      correct += 1;
+    } else if (a.isCorrect == false) {
+      wrong += 1;
+    } else {
+      unjudged += 1;
+    }
+  }
+  final int total = answers.length;
+  final double accuracy =
+      total > 0 ? (correct / total * 1000).round() / 10 : 0.0;
+  final String now = nowIso();
+
+  const PracticeSessionsDao sessionsDao = PracticeSessionsDao();
+  const AttemptsDao attemptsDao = AttemptsDao();
+
+  final Database db = await LocalDb.instance.database;
+  await db.transaction((Transaction txn) async {
+    await sessionsDao.insert(txn, <String, Object?>{
+      Col.localId: sessionId,
+      Col.serverId: null,
+      Col.syncState: SyncState.pendingCreate,
+      Col.userId: userId,
+      'subject_id': subjectId,
+      'knowledge_node_id': knowledgeNodeId,
+      'source': source,
+      'total': total,
+      'correct': correct,
+      'wrong': wrong,
+      'unjudged': unjudged,
+      'accuracy': accuracy,
+      Col.createdAt: now,
+      Col.updatedAt: now,
+      Col.version: 1,
+    });
+    for (int i = 0; i < answers.length; i += 1) {
+      final PracticeLocalAnswer a = answers[i];
+      final bool? isCorrect = a.isCorrect;
+      final int? durationMs =
+          (durationsMs != null && i < durationsMs.length) ? durationsMs[i] : null;
+      await attemptsDao.insert(txn, <String, Object?>{
+        Col.localId: newLocalId(),
+        Col.serverId: null,
+        Col.syncState: SyncState.pendingCreate,
+        'question_id': a.questionId,
+        Col.userId: userId,
+        'session_id': sessionId,
+        'is_correct': isCorrect == null ? null : (isCorrect ? 1 : 0),
+        'duration_ms': durationMs,
+        'answer_text': a.userAnswer,
+        Col.createdAt: now,
+        Col.updatedAt: now,
+        Col.version: 1,
+      });
+    }
+  });
+  kLocalDataRevision.value += 1;
+  AppLogger.instance.info(
+    'LOCAL',
+    'persistPracticeSessionLocally(session: $sessionId, user: $userId, '
+        'total: $total, correct: $correct, wrong: $wrong, unjudged: $unjudged)',
+  );
+  return PracticeSubmitResult(
+    sessionId: sessionId,
+    total: total,
+    correct: correct,
+    wrong: wrong,
+    unjudged: unjudged,
+    accuracy: accuracy,
+    createdAt: DateTime.now(),
+  );
+}
+
+/// 本地练习历史列表（与云端 listSessions 的 20/0 分页默认口径一致）。
+Future<List<PracticeSessionSummary>> loadLocalPracticeSessions(
+  String userId, {
+  int limit = 20,
+  int offset = 0,
+}) async {
+  final Database db = await LocalDb.instance.database;
+  final List<Map<String, Object?>> rows =
+      await const PracticeSessionsDao().listByUser(
+        db,
+        userId,
+        limit: limit,
+        offset: offset,
+      );
+  return rows.map(_sessionSummaryFromRow).toList(growable: false);
+}
+
+PracticeSessionSummary _sessionSummaryFromRow(Map<String, Object?> row) {
+  return PracticeSessionSummary(
+    id: row[Col.localId]! as String,
+    subjectId: row['subject_id'] as String?,
+    knowledgeNodeId: row['knowledge_node_id'] as String?,
+    source: row['source'] as String?,
+    total: (row['total'] as int?) ?? 0,
+    correct: (row['correct'] as int?) ?? 0,
+    wrong: (row['wrong'] as int?) ?? 0,
+    accuracy: (row['accuracy'] as num?)?.toDouble() ?? 0.0,
+    createdAt: DateTime.tryParse(row[Col.createdAt] as String? ?? '')?.toLocal(),
+  );
+}
+
+/// 本地练习详情：会话不存在或不属于 [userId] 时返回 null。
+Future<PracticeSessionDetail?> loadLocalPracticeSessionDetail(
+  String sessionId,
+  String userId,
+) async {
+  final Database db = await LocalDb.instance.database;
+  final List<Map<String, Object?>> sessionRows = await db.query(
+    'practice_sessions',
+    where: 'local_id = ? AND user_id = ?',
+    whereArgs: <Object?>[sessionId, userId],
+    limit: 1,
+  );
+  final Map<String, Object?>? sessionRow =
+      sessionRows.isEmpty ? null : sessionRows.first;
+  if (sessionRow == null) return null;
+
+  final List<Map<String, Object?>> attemptRows =
+      await const AttemptsDao().listBySession(db, sessionId);
+  final List<PracticeAnswerRecord> answers = <PracticeAnswerRecord>[];
+  for (final Map<String, Object?> a in attemptRows) {
+    final String questionId = a['question_id'] as String? ?? '';
+    final List<Map<String, Object?>> qRows = await db.query(
+      'questions',
+      columns: <String>[
+        'local_id',
+        'server_id',
+        'stem',
+        'type',
+        'options',
+        'answer',
+        'analysis',
+        'user_id',
+        'is_official',
+      ],
+      where: 'server_id = ? OR local_id = ?',
+      whereArgs: <Object?>[questionId, questionId],
+      limit: 1,
+    );
+    final Map<String, Object?>? q = qRows.isEmpty ? null : qRows.first;
+    final bool isMine = q == null
+        ? false
+        : (q['user_id'] as String?) == userId ||
+            (q['is_official'] as int? ?? 0) == 0;
+    final int? rawCorrect = a['is_correct'] as int?;
+    answers.add(PracticeAnswerRecord(
+      questionId: questionId,
+      stem: (q?['stem'] as String?) ?? '',
+      type: (q?['type'] as String?) ?? 'choice',
+      userAnswer: a['answer_text'] as String?,
+      correctAnswer: q?['answer'] as String?,
+      analysis: q?['analysis'] as String?,
+      isCorrect: rawCorrect == null ? null : rawCorrect != 0,
+      durationMs: a['duration_ms'] as int?,
+      options: _practiceOptionsFromJson(q?['options']),
+      isMine: isMine,
+    ));
+  }
+  return PracticeSessionDetail(
+    session: _sessionSummaryFromRow(sessionRow),
+    answers: answers,
+  );
+}
+
+/// questions.options 的 JSON 解析；脏数据降级为空列表而不是让详情页崩掉。
+List<PracticeOption> _practiceOptionsFromJson(Object? raw) {
+  if (raw == null) return const <PracticeOption>[];
+  try {
+    final Object? decoded = raw is String ? jsonDecode(raw) : raw;
+    if (decoded is! List) return const <PracticeOption>[];
+    return decoded
+        .map(LocalQuestionOption.fromJson)
+        .whereType<LocalQuestionOption>()
+        .map((LocalQuestionOption o) => PracticeOption(key: o.key, text: o.text))
+        .toList(growable: false);
+  } on FormatException {
+    return const <PracticeOption>[];
+  } on TypeError {
+    return const <PracticeOption>[];
+  }
+}

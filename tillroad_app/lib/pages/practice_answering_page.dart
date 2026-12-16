@@ -22,10 +22,16 @@
 //     `submitPracticeLocally` 在本地汇总，直接把结果交给结果页。
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart';
-import '../api/practice_api.dart';
-import '../local/local.dart'
-    show LocalPracticeSubmit, submitPracticeLocally;
+import '../config/api_config.dart' show kDemoUserId;
+import '../api/practice_api.dart'
+    show
+        PracticeLocalAnswer,
+        PracticeOption,
+        PracticeQuestion,
+        PracticeSource,
+        PracticeSubmitResult;
+import '../local/local_practice.dart'
+    show newLocalSessionId, persistPracticeSessionLocally;
 import '../theme/app_theme.dart';
 import '../widgets/form_field.dart';
 import 'practice_result_page.dart';
@@ -148,7 +154,6 @@ class _AnswerState {
 }
 
 class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
-  final PracticeApi _api = PracticeApi();
   late final List<_AnswerState> _states;
 
   /// 本轮是否「整轮可上传」。
@@ -172,7 +177,6 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
     for (final _AnswerState s in _states) {
       s.dispose();
     }
-    _api.close();
     super.dispose();
   }
 
@@ -212,7 +216,7 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
     });
   }
 
-  /// 提交：把每题的作答汇总调 `POST /practice-sessions`。
+  /// 提交：把每题的作答汇总后写入本地库（阶段2b-2，不再上传云端）。
   Future<void> _submit() async {
     if (_submitting) return;
 
@@ -241,14 +245,6 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
       _bannerError = null;
     });
 
-    final List<PracticeAnswerInput> answers = _states.map((_AnswerState s) {
-      return PracticeAnswerInput(
-        questionId: s.question.id,
-        userAnswer: s.userAnswerText.isEmpty ? null : s.userAnswerText,
-        isCorrect: s.isCorrect,
-        durationMs: s.elapsedMs,
-      );
-    }).toList(growable: false);
 
     final List<PracticeLocalAnswer> localStates = _states
         .map(
@@ -263,15 +259,18 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
         .toList(growable: false);
 
     try {
-      if (!_canUploadToCloud) {
-        await _submitLocallyOnly(localStates);
-        return;
-      }
-      final PracticeSubmitResult result = await _api.submitSession(
-        answers: answers,
+      final String sessionId = newLocalSessionId();
+      final List<int?> durationsMs = _states
+          .map((_AnswerState s) => s.elapsedMs)
+          .toList(growable: false);
+      final PracticeSubmitResult result = await persistPracticeSessionLocally(
+        userId: kDemoUserId,
+        sessionId: sessionId,
+        answers: localStates,
         subjectId: widget.subjectId,
         knowledgeNodeId: widget.knowledgeNodeId,
-        source: widget.source,
+        source: widget.source.wire,
+        durationsMs: durationsMs,
       );
       if (!mounted) return;
       await Navigator.of(context).pushReplacement<void, void>(
@@ -291,63 +290,15 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
           ),
         ),
       );
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _submitting = false;
-        _bannerError = e.isNetworkError
-            ? '${e.message}\n练习记录没有保存成功，请确认后端在运行后重试。'
-            : e.message;
+        _bannerError = '练习记录没能保存到本地：$e';
       });
     }
   }
 
-  /// 本地轮次：不上传云端，只在本地汇总后直接进结果页。
-  ///
-  /// 为什么不在这里「尽力上传能上传的那部分」：一次会话要么整体存在、
-  /// 要么整体不存在。半个会话会让历史页显示一条题数对不上的记录，
-  /// 用户回头复盘时看到的是错的账 —— 比不上传更糟。
-  ///
-  /// 为什么不在跳转前弹「本轮练习已保存在本地」：那要在写操作中间插一个
-  /// 需要用户点「知道了」的弹窗，纯粹挡路。这句话交给结果页顶部的说明条
-  /// 说 —— 用户到那儿本来就要看成绩，顺带就看到归属了。
-  Future<void> _submitLocallyOnly(List<PracticeLocalAnswer> localStates) async {
-    final LocalPracticeSubmit local;
-    try {
-      local = await submitPracticeLocally(answers: localStates);
-    } catch (e) {
-      // 本地汇总本身不联网、也不抛 ApiException，但它是 Future（以后改成落库
-      // 就会真的失败）。单独兜住，别让用户卡在「提交中」的转圈上。
-      if (!mounted) return;
-      setState(() {
-        _submitting = false;
-        _bannerError = '练习结果没能生成：$e';
-      });
-      return;
-    }
-    if (!mounted) return;
-    await Navigator.of(context).pushReplacement<void, void>(
-      appRoute<void>(
-        context,
-        PracticeResultPage(
-          // 本地轮次没有云端会话 id：交给 `LocalPracticeSubmit` 生成
-          // `local-<uuid>`，历史页据此能看出「这条不是云端记录」。
-          sessionId: local.toSubmitResult().sessionId,
-          questions: widget.questions,
-          states: localStates,
-          // 只给 localSubmit、不给 submitResult：结果页据此知道「这条成绩
-          // 是本地算的」，提示文案与可用的写操作都不一样。
-          localSubmit: local,
-          source: widget.source,
-          subjectId: widget.subjectId,
-          knowledgeNodeId: widget.knowledgeNodeId,
-          examProfileId: widget.examProfileId,
-          subjectName: widget.subjectName,
-          localOnlyQuestionIds: widget.localOnlyQuestionIds,
-        ),
-      ),
-    );
-  }
 
   Future<bool?> _confirmPendingSelf(int count) {
     return showCupertinoDialog<bool>(

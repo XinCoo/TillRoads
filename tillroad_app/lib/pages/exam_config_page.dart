@@ -16,18 +16,19 @@
 // 不是 24 小时，用本地时间相减会出现 23/25 小时 -> inDays 截断成 0 天。
 //
 // ── 数据来源 ────────────────────────────────────────────────────────────
-// `GET /users/{userId}/exam-profiles`，走 `ExamApi.fetchExamProfiles`
-// （内部已做 Map{items:[]} / 裸 List 的容错）。返回的是 `List<Map>`，
-// 不是强类型模型 —— 字段按 map key 取，且每个值都可能是 null。
+// 本地库 `exam_profiles` 表，经 `loadExamProfiles(userId)` 读成与云端同形的
+// wire map（'id' = server_id ?? local_id，含 version）。返回 `List<Map>`，
+// 字段按 map key 取，且每个值都可能是 null。删除走本地事务级联，不回写云端。
 
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart' show ApiException;
-import '../api/exam_api.dart';
+import '../api/exam_api.dart' show kExamTypeLabels;
+
 import '../config/api_config.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart' show EmptyState, PressableCard;
-import '../local/local.dart' show kLocalFirstEnabled, refreshLocalFromCloud;
+import '../local/local.dart'
+    show LocalDb, LocalDaos, kLocalDataRevision, loadExamProfiles;
 import 'exam_profile_create_page.dart';
 import 'subject_config_page.dart';
 
@@ -46,7 +47,6 @@ class ExamConfigPage extends StatefulWidget {
 }
 
 class _ExamConfigPageState extends State<ExamConfigPage> {
-  final ExamApi _api = ExamApi();
 
   List<Map<String, Object?>> _profiles = const <Map<String, Object?>>[];
   bool _loading = true;
@@ -63,8 +63,6 @@ class _ExamConfigPageState extends State<ExamConfigPage> {
 
   @override
   void dispose() {
-    // ExamApi 内部持有一个 http.Client；不关会泄漏连接池。
-    _api.close();
     super.dispose();
   }
 
@@ -74,18 +72,10 @@ class _ExamConfigPageState extends State<ExamConfigPage> {
       _error = null;
     });
     try {
-      final List<Map<String, Object?>> list = await _api.fetchExamProfiles(
-        kDemoUserId,
-      );
+      final List<Map<String, Object?>> list = await loadExamProfiles(kDemoUserId);
       if (!mounted) return;
       setState(() {
         _profiles = list;
-        _loading = false;
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.message;
         _loading = false;
       });
     } catch (e) {
@@ -105,7 +95,6 @@ class _ExamConfigPageState extends State<ExamConfigPage> {
     if (!mounted) return;
     if (changed == true) {
       await _load();
-      await _syncLocalCache();
     }
   }
 
@@ -116,24 +105,8 @@ class _ExamConfigPageState extends State<ExamConfigPage> {
         SubjectConfigPage(profileId: profileId, targetLabel: label),
       ),
     );
-    await _syncLocalCache();
   }
 
-  /// 把云端最新的考试目标/科目/考点写回本地库（m27163 A1④）。
-  ///
-  /// 根因：新建或删除考试目标后，本地 `exam_profiles` 表还是旧的，
-  /// 首页读的是本地表，所以卡片还显示旧目标、甚至「还没有设置考试目标」。
-  /// `refreshLocalFromCloud()` 写回本地后会 `kLocalDataRevision++`，
-  /// 首页的监听器收到通知就会重读 —— 整个 App 只需这一处通知点。
-  Future<void> _syncLocalCache() async {
-    if (!kLocalFirstEnabled) return;
-    try {
-      await refreshLocalFromCloud();
-    } catch (e) {
-      // 本地同步失败不影响云端已成功的操作，只是首页可能晚一点才更新。
-      debugPrint('[exam-config] 写回本地失败：$e');
-    }
-  }
 
   /// 手动刷新（导航栏「刷新」按钮）。首页卡片不同步时用户可点这里拉最新数据。
   Future<void> _refresh() async {
@@ -142,7 +115,7 @@ class _ExamConfigPageState extends State<ExamConfigPage> {
 
   // ── 删除流程 ──────────────────────────────────────────────────────────
 
-  /// 删除某条目标：二次确认 → DELETE（带 version）→ 刷新列表。
+  /// 删除某条目标：二次确认 → 本地事务级联删除（科目/考点一并移除）→ 刷新列表。
   Future<void> _deleteProfile(Map<String, Object?> profile) async {
     final String id = '${profile['id'] ?? ''}'.trim();
     if (id.isEmpty) return;
@@ -151,8 +124,8 @@ class _ExamConfigPageState extends State<ExamConfigPage> {
     if (!confirmed) return;
     if (!mounted) return;
 
-    // 乐观锁：`version` 必填。取不到说明这条数据不是本次列表拉到的
-    // （例如后端尚未返回该列），此时不要瞎猜一个值去调删除。
+    // 乐观锁：`version` 由本地行提供（loadExamProfiles 已映射该列）。
+    // 取不到说明这条数据不完整，不猜值、直接拦下。
     final int? version = _versionOf(profile);
     if (version == null) {
       await _showMessage(
@@ -164,17 +137,22 @@ class _ExamConfigPageState extends State<ExamConfigPage> {
 
     setState(() => _deletingId = id);
     try {
-      await _api.deleteExamProfile(id, version: version);
+      final db = await LocalDb.instance.database;
+      final bool deleted = await db.transaction<bool>(
+        (txn) => LocalDaos.deleteExamProfileCascade(txn, id),
+      );
+      if (!deleted) {
+        if (!mounted) return;
+        setState(() => _deletingId = null);
+        await _showMessage('删除失败', '本地没有找到该考试目标，请刷新后重试');
+        return;
+      }
+      kLocalDataRevision.value++;
       if (!mounted) return;
       setState(() => _deletingId = null);
       await _load();
-      await _syncLocalCache();
       if (!mounted) return;
       await _showMessage('已删除', '该考试目标及其科目、考点已移除');
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _deletingId = null);
-      await _showMessage('删除失败', _deleteErrorText(e));
     } catch (e) {
       if (!mounted) return;
       setState(() => _deletingId = null);
@@ -182,23 +160,6 @@ class _ExamConfigPageState extends State<ExamConfigPage> {
     }
   }
 
-  /// 409（目标正被缺陷单/模考引用）→ 固定文案；其它错误 → 后端给的 e.message。
-  String _deleteErrorText(ApiException e) {
-    if (e.statusCode == 409 || _errorCodeOf(e) == 'exam_profile_in_use') {
-      return kExamProfileInUseMessage;
-    }
-    return e.message;
-  }
-
-  /// 从响应体里取业务错误码（`{ "error": "exam_profile_in_use" }`）。
-  String? _errorCodeOf(ApiException e) {
-    final Object? body = e.body;
-    if (body is Map) {
-      final Object? code = body['error'];
-      if (code != null) return '$code';
-    }
-    return null;
-  }
 
   /// 乐观锁版本号。后端给的是 int，但 json 解析出来也可能是数字字符串。
   int? _versionOf(Map<String, Object?> profile) {
