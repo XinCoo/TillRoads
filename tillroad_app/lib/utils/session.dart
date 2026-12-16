@@ -14,6 +14,12 @@
 //     清干净，避免「新 token + 旧账号数据」串号；
 //  4. 最后把新用户的 id 记到 `current_user_id`，供「我的」页展示真实 id。
 //
+// 任务 P0.4：第 3 步是否连带清许可缓存，改由「是否真的换了账号」决定——
+// 比较 `profile.id` 与切换前的 `kDemoUserId`。同一 token 重存（id 相同）
+// 时保留许可缓存：设备没变、账号没变，清掉只会把 5 天验证窗口打回零，
+// 让门禁白白多走一次 POST /auth/verify。换账号时照旧清（m53225 C3：
+// 上一个账号的许可有效期 / 验证时间不能带给新账号）。
+//
 // 为什么必须先验证：`ApiClient` 的 Authorization 头取自全局 `kApiToken`，
 // 没有单请求级 token 覆盖能力（api_client.dart 不在本次改动范围内）。
 // 若先写盘再校验，一旦新 token 无效，旧 token 已经被覆盖掉了 ——
@@ -25,6 +31,7 @@ import 'dart:io' show Directory, FileSystemEntity, Platform;
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+import 'package:http/http.dart' as http;
 
 import '../api/api_client.dart' show ApiException;
 import '../api/user_api.dart';
@@ -33,7 +40,8 @@ import '../local/local.dart';
 import '../logging/app_logger.dart';
 import '../storage/app_dirs.dart';
 import '../config/device_info.dart' show kDeviceIdPrefsKey;
-import 'license_cache.dart' show clearLicenseCache;
+import 'license_cache.dart'
+    show clearLicenseCache, kLastVerifiedAtPrefsKey, kLicenseExpiresAtPrefsKey;
 
 /// Token 在 shared_preferences 里的键名（与 api_config.dart 一致）。
 const String kApiTokenPrefsKey = 'api_token';
@@ -62,25 +70,45 @@ class SwitchTokenResult {
 /// 切换到新 token：校验 → 落盘 → 清旧账号残留 → 记新用户 id。
 ///
 /// 失败时抛异常（通常是 [ApiException]）且**不写盘**，旧 token 保持有效。
-Future<SwitchTokenResult> switchApiToken(String token) async {
+Future<SwitchTokenResult> switchApiToken(
+  String token, {
+  http.Client? httpClient,
+}) async {
   final String normalized = token.trim();
   if (normalized.isEmpty) {
     throw ApiException('Token 不能为空');
   }
 
   // ① 先校验：新 token 必须真的能取到用户，否则一切都不动。
-  final UserProfile profile = await UserApi.fetchMeWithToken(normalized);
+  final UserProfile profile =
+      await UserApi.fetchMeWithToken(normalized, httpClient: httpClient);
 
   // ② 校验通过才写盘。
   await saveApiToken(normalized);
 
+  // 任务 P0.4：是否换了账号，以「新 profile.id ≠ 上一个 current_user_id」为准。
+  // /me 成功但没带 id（极端后端异常）时按「没换」处理——凭证没变，许可缓存
+  // 仍然可信；persistCurrentUserId 对空 id 不写盘，行为自洽。
+  final String previousUserId = kDemoUserId.trim();
+  final bool accountChanged =
+      profile.id.trim().isNotEmpty && profile.id.trim() != previousUserId;
+
   // ③ 清上一个账号的本机残留（串号防护）。
   final int removedFiles = await clearSessionLocalState();
-  final int removedPrefs = await _removeOtherPreferences();
-  // m53225 C3：上一个账号的许可有效期 / 验证时间不能带给新账号。
-  await clearLicenseCache();
+  final int removedPrefs =
+      await _removeOtherPreferences(keepLicenseCache: !accountChanged);
+  // m53225 C3：上一个账号的许可有效期 / 验证时间不能带给新账号——仅换账号
+  // 时清（P0.4 之前无条件清，同一 token 重存也会把 5 天窗口打回零）。
+  if (accountChanged) {
+    await clearLicenseCache();
+  }
   // ④ 记下新用户 id：「我的」页要显示真实 id（而不是硬编码的演示 id）。
-  await persistCurrentUserId(profile.id);
+  // P0.5 空 id 防护：/me 缺 id 时 UserProfile.fromJson 兜底空串，这里写盘前
+  // 显式判空——绝不把 kDemoUserId 写成空串（会让按 user_id 的查询全空）。
+  final String newUserId = profile.id.trim();
+  if (newUserId.isNotEmpty) {
+    await persistCurrentUserId(newUserId);
+  }
   return SwitchTokenResult(
     profile: profile,
     removedFiles: removedFiles,
@@ -182,8 +210,13 @@ Future<int> _purgeDirectory(Directory dir) async {
 /// 清掉 shared_preferences 里除 Token 之外的键。
 ///
 /// 保留：`api_token`（当前凭证）、`current_user_id`（当前用户 id，
-/// 由 `setCurrentUserId` 随后重写）。返回删除的键数。
-Future<int> _removeOtherPreferences() async {
+/// 由 `setCurrentUserId` 随后重写）、`device_id`（设备身份）。
+///
+/// 任务 P0.4：[keepLicenseCache] 为 true 时连许可缓存（license_expires_at /
+/// last_verified_at）一起保留——同一账号重存 token，5 天验证窗口不作废；
+/// 默认 false（换账号），许可缓存被清，新账号下次启动强制走一次自己的
+/// POST /auth/verify。返回删除的键数。
+Future<int> _removeOtherPreferences({bool keepLicenseCache = false}) async {
   final SharedPreferences prefs = await SharedPreferences.getInstance();
   final List<String> keys = prefs
       .getKeys()
@@ -191,12 +224,14 @@ Future<int> _removeOtherPreferences() async {
         (String key) =>
             key != kApiTokenPrefsKey &&
             key != kCurrentUserIdPrefsKey &&
-            // m53225 C3：设备身份与许可缓存不随账号切换而丢失。
-            // device_id 是「这台设备」的身份（同一物理设备换账号仍是同一台）；
-            // license_expires_at / last_verified_at 若保留，会让新账号跳过
-            // 一次针对自己的 /auth/verify —— 所以这两个键**不**保留，
-            // 由 switchApiToken 末尾的 clearLicenseCache() 显式清掉。
-            key != kDeviceIdPrefsKey,
+            // m53225 C3：device_id 是「这台设备」的身份（同一物理设备换账号
+            // 仍是同一台），永远保留；license_expires_at / last_verified_at
+            // 仅在「没换账号」时保留（keepLicenseCache），换账号时由
+            // switchApiToken 末尾的 clearLicenseCache() 显式清掉。
+            key != kDeviceIdPrefsKey &&
+            !(keepLicenseCache &&
+                (key == kLicenseExpiresAtPrefsKey ||
+                    key == kLastVerifiedAtPrefsKey)),
       )
       .toList();
   for (final String key in keys) {

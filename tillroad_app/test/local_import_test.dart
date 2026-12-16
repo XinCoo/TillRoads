@@ -35,6 +35,8 @@ import 'package:tillroad_app/local/dao/table_daos.dart';
 import 'package:tillroad_app/local/local_db.dart';
 import 'package:tillroad_app/local/local_import.dart';
 import 'package:tillroad_app/local/write_queue.dart' show newLocalId;
+import 'package:tillroad_app/pages/question_import_page.dart'
+    show importSubjectRowLabel;
 
 void main() {
   setUpAll(() {
@@ -1167,6 +1169,96 @@ void main() {
       expect(preview.newCount, 3);
       expect(preview.subjectCounts.single.name, kImportFallbackSubjectName);
       expect(preview.unmatchedSubjects, isEmpty);
+    });
+  });
+
+  // ── T4：subject_id 分布聚合 + 结果页科目行文案（纯函数，不碰 SQLite/网络）──
+  group('T4 subject_id 分布聚合', () {
+    test('null / 空 subjectId 落进同一个「null」桶且题数累加', () {
+      final Map<String, int> counts = summarizeSubjectIdDistribution(<
+          ImportLocalSubjectCount>[
+        const ImportLocalSubjectCount(name: '未分类', count: 3),
+        const ImportLocalSubjectCount(subjectId: '', name: '未分类', count: 2),
+        const ImportLocalSubjectCount(subjectId: 'abc', name: '数学', count: 1),
+      ]);
+      // P0.3 的核心回归：null 桶不再被 continue 吞掉，而是显式出现在日志。
+      expect(counts['null'], 5);
+      expect(counts['abc'], 1);
+      expect(counts.length, 2);
+    });
+
+    test('长 subject_id 只留前 8 位，同前缀的桶合并累加', () {
+      final Map<String, int> counts = summarizeSubjectIdDistribution(<
+          ImportLocalSubjectCount>[
+        const ImportLocalSubjectCount(
+          subjectId: '11111111-1111-4111-8111-111111111111',
+          name: '数学',
+          count: 4,
+        ),
+        const ImportLocalSubjectCount(
+          subjectId: '11111111-2222-4222-8222-222222222222',
+          name: '数学二',
+          count: 6,
+        ),
+      ]);
+      expect(counts, <String, int>{'11111111': 10});
+    });
+
+    test('短 subject_id（≤8 位）原样保留，不与 null 桶混淆', () {
+      final Map<String, int> counts = summarizeSubjectIdDistribution(<
+          ImportLocalSubjectCount>[
+        const ImportLocalSubjectCount(subjectId: 'sub-01', name: '语文', count: 2),
+        const ImportLocalSubjectCount(name: '未分类', count: 7),
+      ]);
+      expect(counts, <String, int>{'sub-01': 2, 'null': 7});
+    });
+  });
+
+  group('T4 结果页科目行文案', () {
+    test('subjectId 为 null / 空 → 「未归属（N）」，与「未分类」明确区分', () {
+      expect(
+        importSubjectRowLabel(
+          const ImportLocalSubjectCount(name: '未分类', count: 3),
+        ),
+        '未归属（3）',
+      );
+      expect(
+        importSubjectRowLabel(
+          const ImportLocalSubjectCount(subjectId: '', name: '未分类', count: 8),
+        ),
+        '未归属（8）',
+      );
+      // 真「未分类」科目行（subjectId 非空、名字空）不能被误标成未归属。
+      expect(
+        importSubjectRowLabel(
+          const ImportLocalSubjectCount(subjectId: 'subject-x', name: '', count: 3),
+        ),
+        kImportFallbackSubjectName,
+      );
+    });
+
+    test('正常科目显示名字，本次新建追加「（本次新建）」', () {
+      expect(
+        importSubjectRowLabel(
+          const ImportLocalSubjectCount(
+            subjectId: 'subject-math',
+            name: '数学',
+            count: 5,
+          ),
+        ),
+        '数学',
+      );
+      expect(
+        importSubjectRowLabel(
+          const ImportLocalSubjectCount(
+            subjectId: 'subject-new',
+            name: '物理',
+            count: 1,
+            created: true,
+          ),
+        ),
+        '物理（本次新建）',
+      );
     });
   });
 

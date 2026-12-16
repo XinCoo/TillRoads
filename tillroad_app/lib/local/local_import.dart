@@ -312,6 +312,32 @@ class ImportLocalSubjectCount {
   String toString() => 'ImportLocalSubjectCount($name, $count)';
 }
 
+/// 把一次导入的科目分布压缩成日志用的「短 subject_id → 题数」映射。
+///
+/// 供导出日志核对「导入时写的 subject_id」与「练习抽题时过滤的 subject_id」
+/// 是否同一口径（任务 m52673/F）。id 只留前 8 位，避免日志脱敏把整条打码。
+///
+/// 任务 P0.3：`subjectId` 为 null / 空的桶必须原样落成 `'null':n` ——以前这里
+/// 直接 `continue`，null 桶从日志里消失，导出日志看着「分布完美」，实际练习页
+/// 按科目筛题时这 n 道题永远抽不到。'null' 桶不截断、不参与短 id 归并，与
+/// 值类统计（server/export_diag.mjs）同一口径。
+///
+/// 抽成顶层纯函数，使 test/local_import_test.dart 能直接喂构造好的
+/// [ImportLocalSubjectCount] 列表断言边界，不依赖 SQLite / 网络。
+Map<String, int> summarizeSubjectIdDistribution(
+  Iterable<ImportLocalSubjectCount> tally,
+) {
+  final Map<String, int> counts = <String, int>{};
+  for (final ImportLocalSubjectCount c in tally) {
+    final String? sid = c.subjectId;
+    final String key = (sid == null || sid.isEmpty)
+        ? 'null'
+        : (sid.length <= 8 ? sid : sid.substring(0, 8));
+    counts[key] = (counts[key] ?? 0) + c.count;
+  }
+  return counts;
+}
+
 /// 导入结果。**不抛异常**：任何失败都收敛成 `error` 字段，UI 只判断非空。
 class ImportLocalResult {
   const ImportLocalResult({
@@ -568,32 +594,45 @@ _ParsedFile _parseBytes(List<int> bytes, String filename) {
       errors.add('第 $index 题：这一项不是对象');
       continue;
     }
-    final String stem = _trim(item['stem'] ?? item['question'] ?? item['title']);
+    // 任务 P0.2：同一字段常以 snake_case 与 camelCase 两种拼写混在同一份文件里
+    // （不同 AI 生成批次拼接）。jsonDecode 出来的 Map 键是精确匹配，逐字段双写
+    // 既啰嗦又漏得快；先把每题的键整体归一化成 snake_case，后面只写一种。
+    // 原有的 snake/camel 双写（_field）保持兼容——camelCase 键归一化后正是
+    // 对应的 snake_case；键名两侧的空白（手写 JSON）也在这里剥掉。
+    final Map<Object?, Object?> question = _normalizeQuestionKeys(item);
+    final String stem =
+        _trim(question['stem'] ?? question['question'] ?? question['title']);
     if (stem.isEmpty) {
       errors.add('第 $index 题：缺少题干');
       continue;
     }
 
-    final List<LocalQuestionOption> options = _normalizeOptions(item['options'] ?? item['choices']);
-    final String? answer = _normalizeAnswer(item['answer'] ?? item['correct_answer']);
+    final List<LocalQuestionOption> options =
+        _normalizeOptions(question['options'] ?? question['choices']);
+    final String? answer =
+        _normalizeAnswer(question['answer'] ?? question['correct_answer']);
     final String? analysis = _nullable(_trim(
-      item['analysis'] ?? item['explain'] ?? item['explanation'],
+      question['analysis'] ?? question['explain'] ?? question['explanation'],
     ));
-    final String? formulaText = _nullable(_field(item, 'formula_text', 'formulaText'));
-    final String? reviewNote = _nullable(_field(item, 'review_note', 'reviewNote'));
-    final String? difficulty = _normalizeDifficulty(item['difficulty']);
-    final List<String> tags = _normalizeTags(item['tags']);
+    final String? formulaText =
+        _nullable(_field(question, 'formula_text', 'formulaText'));
+    final String? reviewNote =
+        _nullable(_field(question, 'review_note', 'reviewNote'));
+    final String? difficulty = _normalizeDifficulty(question['difficulty']);
+    final List<String> tags = _normalizeTags(question['tags']);
 
     // 文件里显式声明了 type 就用它（与后端一致：declared 优先，不再启发式覆盖）。
-    final String? declared = _normalizeType(item['type']);
-    final bool flagged = _isTrueish(_field(item, 'needs_review', 'needsReview'));
+    final String? declared = _normalizeType(question['type']);
+    final bool flagged =
+        _isTrueish(_field(question, 'needs_review', 'needsReview'));
     final ({String type, bool needsReview, String confidence, String source}) detected =
         _detectType(declared: declared, options: options, answer: answer);
 
     // 科目：优先 `subject` 文本；否则把 `source_subject_id` 用文件自带 subjects 表翻译。
-    String subjectName = _trim(item['subject']);
+    String subjectName = _trim(question['subject']);
     if (subjectName.isEmpty) {
-      final String srcId = _field(item, 'source_subject_id', 'sourceSubjectId');
+      final String srcId =
+          _field(question, 'source_subject_id', 'sourceSubjectId');
       final String? mapped = subjectIdToName[srcId];
       if (mapped != null) subjectName = mapped;
     }
@@ -601,12 +640,14 @@ _ParsedFile _parseBytes(List<int> bytes, String filename) {
     // 考点：`node` 可能是标题字符串，也可能是 {title, path:[...]}，也可能是
     // `source_knowledge_node_id`（文件自带 knowledgeNodes 时按 id 翻译）。
     List<String> nodePath = const <String>[];
-    final Object? rawNode = item['node'] ?? item['knowledge_node'] ?? item['knowledgeNode'];
+    final Object? rawNode =
+        question['node'] ?? question['knowledge_node'] ?? question['knowledgeNode'];
     if (rawNode != null) {
       nodePath = rawNode is Map ? _nodePathOf(rawNode) : _splitNodePath(_trim(rawNode));
     }
     if (nodePath.isEmpty) {
-      final String srcNodeId = _field(item, 'source_knowledge_node_id', 'sourceKnowledgeNodeId');
+      final String srcNodeId =
+          _field(question, 'source_knowledge_node_id', 'sourceKnowledgeNodeId');
       final List<String>? mapped = nodeIdToPath[srcNodeId];
       if (mapped != null) nodePath = mapped;
     }
@@ -653,6 +694,55 @@ List<Object?> _pickArray(Map<Object?, Object?> data, List<String> keys) {
     }
   }
   return const <Object?>[];
+}
+
+/// 任务 P0.2：把一题的键名整体归一化成 snake_case。
+///
+/// 映射规则：驼峰边界（`correctAnswer` → `correct_answer`）、空格 / 连字符 /
+/// 点号（`correct answer`、`correct-answer`、`correct.answer` → `correct_answer`）、
+/// 键名两侧空白剥掉；snake_case 原样保留。值与出现顺序不动——归一化后撞车时
+/// （文件里同时有 `correct_answer` 与 `correctAnswer`）保留先出现的那个，与
+/// `??` 链「前者优先」的旧口径一致。非字符串键（理论上不会出现）原样透传。
+Map<Object?, Object?> _normalizeQuestionKeys(Map<Object?, Object?> raw) {
+  final Map<Object?, Object?> out = <Object?, Object?>{};
+  raw.forEach((Object? k, Object? v) {
+    if (k is! String) {
+      out[k] = v;
+      return;
+    }
+    final String key = _snakeizeJsonKey(k);
+    if (!out.containsKey(key)) out[key] = v;
+  });
+  return out;
+}
+
+/// 单个键名 → snake_case：
+///   · 驼峰边界：小写/数字后跟大写 → 插下划线（`correctAnswer` → `correct_answer`）；
+///   · 连续大写串后接「大写+小写」：边界落在大写串末位前（`URLPath` → `url_path`）；
+///   · 空格 / `\t` / 全角空格 / `-` / `.` / `_` → 统一为一个下划线；
+///   · 其余字符原样小写。
+String _snakeizeJsonKey(String key) {
+  final RegExp boundary = RegExp(r'([a-z0-9])([A-Z])|([A-Z]+)([A-Z][a-z])');
+  final String s = key.trim().replaceAllMapped(boundary, (Match m) {
+    final String head = m.group(1) ?? m.group(3) ?? '';
+    final String tail = m.group(2) ?? m.group(4) ?? '';
+    return '${head}_${tail}';
+  });
+  final StringBuffer sb = StringBuffer();
+  bool lastWasSeparator = true; // 首尾分隔符都要剥掉：按「上一个是分隔符」起步。
+  for (final int code in s.codeUnits) {
+    final String ch = String.fromCharCode(code);
+    final bool isSeparator =
+        ch == ' ' || ch == '\t' || ch == '\u3000' || ch == '-' || ch == '.' || ch == '_';
+    if (isSeparator) {
+      if (!lastWasSeparator) sb.write('_');
+      lastWasSeparator = true;
+      continue;
+    }
+    sb.write(ch.toLowerCase());
+    lastWasSeparator = false;
+  }
+  return sb.toString();
 }
 
 /// `pickField` 的 Dart 版：蛇形优先，其次驼峰；都没有返回空串。
@@ -1635,18 +1725,10 @@ Future<ImportLocalResult> importQuestionsLocally({
   // ── 阶段 4：完成 ────────────────────────────────────────────────────────
   report(ImportLocalPhase.done, total, total);
 
-  // 任务 m52673/F：把这次导入的 subject_id 分布写进日志，便于从导出日志
-  // 里直接核对「导入时写的 subject_id」与「练习抽题时过滤的 subject_id」。
-  // id 只留前 8 位，避免日志脱敏把整条打码（与调试面板同口径）。
-  final Map<String, int> subjectIdCounts = <String, int>{};
-  for (final ImportLocalSubjectCount c in subjectTally.values) {
-    final String? sid = c.subjectId;
-    if (sid == null || sid.isEmpty) continue;
-    final String key = sid.length <= 8
-        ? sid
-        : sid.substring(0, 8);
-    subjectIdCounts[key] = (subjectIdCounts[key] ?? 0) + c.count;
-  }
+  // 任务 m52673/F + P0.3：subject_id 分布（含 'null' 桶）写进日志，纯函数
+  // 实现见 summarizeSubjectIdDistribution，边界由 T4 单测覆盖。
+  final Map<String, int> subjectIdCounts =
+      summarizeSubjectIdDistribution(subjectTally.values);
   AppLogger.instance.info(
     'IMPORT',
     '导入完成：${added + overwritten} 题，subject_id 分布：$subjectIdCounts',

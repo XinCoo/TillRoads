@@ -20,6 +20,7 @@ export 'dao/table_daos.dart'
         SubjectsDao,
         VerificationsDao,
         QuestionSnapshotRow;
+export 'dao/practice_dao.dart' show AttemptsDao, PracticeSessionsDao;
 export 'local_db.dart' show LocalDb, LocalDbInventory;
 export 'package:tillroad_app/config/local_config.dart'
     show

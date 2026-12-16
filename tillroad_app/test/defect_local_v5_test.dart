@@ -63,9 +63,9 @@ void main() {
   }
 
   group('批次1 schema v5', () {
-    test('新建库版本号=5 且五列 + 索引齐全', () async {
+    test('新建库版本号=7 且五列 + 索引齐全', () async {
       final Database db = await openDb();
-      expect(kLocalSchemaVersion, 6);
+      expect(kLocalSchemaVersion, 7);
 
       final List<Map<String, Object?>> cols =
           await db.rawQuery('PRAGMA table_info(defect_tickets)');
@@ -88,7 +88,7 @@ void main() {
       expect(inv.missingTables, isEmpty);
     });
 
-    test('v4 老库升级到 v5：补列且不丢原有数据', () async {
+    test('v4 老库升级到 v7：全新口径全表重建、数据清零', () async {
       // 1) 先建一个 v4 形态的库（只有旧列），并写一行数据。
       final Database old = await databaseFactoryFfi.openDatabase(
         dbPath,
@@ -158,12 +158,12 @@ void main() {
           'question_type_snapshot',
         ]),
       );
+      // 全新库口径：存量数据一律放弃，v4 的旧行必须被清空。
       final Map<String, Object?>? oldRow =
           await LocalDaos.defectTickets.getByPk(upgraded, 'dt-old');
-      expect(oldRow, isNotNull, reason: '升级不能丢数据');
-      expect(oldRow!['status'], 'ANALYZED');
+      expect(oldRow, isNull, reason: '全新口径升级不保留存量数据');
 
-      // 关掉再开一次（版本已是 5，不会重跑迁移）——不应报重复列。
+      // 关掉再开一次（版本已是 7，不会重跑迁移）——不应报重复列。
       await LocalDb.instance.close();
       final Database reopened = await openDb();
       expect(

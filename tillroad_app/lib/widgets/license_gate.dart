@@ -15,11 +15,14 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
+import 'package:http/http.dart' as http;
 
 import '../api/api_client.dart' show ApiException;
 import '../api/auth_api.dart'
     show AuthApi, AuthDevice, LicenseVerifyResult;
-import '../config/api_config.dart' show kApiToken, kApiTimeout;
+import '../api/user_api.dart' show UserApi, UserProfile;
+import '../config/api_config.dart'
+    show kApiToken, kApiTimeout, persistCurrentUserId;
 import '../config/device_info.dart' show getDeviceName, getOrCreateDeviceId;
 import '../logging/app_logger.dart';
 import '../theme/app_theme.dart';
@@ -56,17 +59,47 @@ class LicenseVerifyOutcome {
   final LicenseVerifyResult? result;
 }
 
+/// 把 `/me` 拿到的资料结算成当前用户 id（写内存 + 落盘）。
+///
+/// P0.5 生产防护：`UserProfile.fromJson` 在 /me 缺 id 时兜底空串；这里在写盘前
+/// **显式判空**——绝不把 kDemoUserId 写成空串（否则 `JOIN ... WHERE user_id=''`
+/// 会全空，「我的」页也会显示空 id）。身份结算失败不影响许可验证结局。
+Future<void> settleIdentityFromProfile(UserProfile profile) async {
+  final String id = profile.id.trim();
+  if (id.isEmpty) return;
+  await persistCurrentUserId(id);
+}
+
 /// 用 [token] 验证许可并登记设备；遇到 409 设备上限时弹列表让用户删一台，
 /// 删除成功后自动重试 verify（最多循环到用户取消或成功）。
 ///
 /// 成功时写入许可缓存并清掉离线提示条。
+///
+/// 任务 P0.4：`settleIdentity` 非空时，与 POST /auth/verify **并行**发 GET /me
+/// （同一轮门禁把许可与身份一起结算，消灭旧流程「verify 成功后再补一刀 /me」
+/// 的第二次云请求）。/me 失败**不影响验证结局**：身份 settle 失败只记日志，
+/// 「我的」页会显示占位（或沿用上次的 current_user_id）。/me 与 verify 的
+/// 401 结论互不一致时（极罕见的 token 中途失效），以 verify 的结局为准，
+/// /me 的异常同样只记日志。
 Future<LicenseVerifyOutcome> verifyLicenseWithRetry(
   BuildContext context, {
   required String token,
   required String deviceId,
   required String deviceName,
   Duration timeout = kApiTimeout,
+  Future<void> Function(UserProfile profile)? settleIdentity,
+  http.Client? httpClient,
 }) async {
+  // 任务 P0.4：身份 settle（GET /me → persistCurrentUserId）与 verify 并行发。
+  // Future 在轮询循环外创建——409 重试会进入下一轮循环，若把创建放在循环内，
+  // 每轮都会再发一次 /me。失败被完整吞掉：身份结算失败绝不能让验证页报错。
+  final Future<void> meFuture = settleIdentity == null
+      ? Future<void>.value()
+      : UserApi.fetchMeWithToken(token, timeout: timeout, httpClient: httpClient)
+          .then(settleIdentity)
+          .catchError((Object e) {
+        AppLogger.instance.warn('LICENSE', '验证成功后拉取 /me 失败（身份沿用旧值）：$e');
+      });
   // 409 的删除重试是有界的：每轮用户必须显式选一台删除才继续；
   // 加一个硬上限防止后端异常反复 409 造成无限循环。
   for (int attempt = 0; attempt < 8; attempt++) {
@@ -76,12 +109,16 @@ Future<LicenseVerifyOutcome> verifyLicenseWithRetry(
         deviceId: deviceId,
         deviceName: deviceName,
         timeout: timeout,
+        httpClient: httpClient,
       );
       await saveLicenseCache(
         expiresAt: result.licenseExpiresAt,
         verifiedAt: DateTime.now().toUtc(),
       );
       kLicenseOfflineUntil.value = null;
+      // 任务 P0.4：等并行的 /me 结算完再放行（几乎总是已完成）。meFuture
+      // 内部已吞掉一切异常，这里 await 不会抛。
+      await meFuture;
       AppLogger.instance.info(
         'LICENSE',
         '验证成功：设备数 ${result.deviceCount}，许可有效至 ${formatLicenseDate(result.licenseExpiresAt)}',
@@ -116,6 +153,7 @@ Future<LicenseVerifyOutcome> verifyLicenseWithRetry(
             token,
             chosen.id,
             timeout: timeout,
+            httpClient: httpClient,
           );
           AppLogger.instance.info('LICENSE', '已删除设备 ${chosen.displayName}，自动重试验证');
         } on ApiException catch (delErr) {
@@ -232,6 +270,10 @@ class _LicenseVerifyPageState extends State<LicenseVerifyPage> {
       token: token,
       deviceId: deviceId,
       deviceName: deviceName,
+      // 任务 P0.4：单门禁身份结算——verify 成功的同一轮里（/me 已并行发出）
+      // 把真实 user id 写进 current_user_id。这是全应用唯一的生产写入点：
+      // api_token_page 不再自己拉 /me（P0.5），profile_page 的兜底写入保留。
+      settleIdentity: settleIdentityFromProfile,
     );
     if (!mounted) return;
     switch (outcome.kind) {
@@ -285,6 +327,8 @@ class _LicenseVerifyPageState extends State<LicenseVerifyPage> {
       kLicenseOfflineUntil.value = exp;
       AppLogger.instance.info('LICENSE', '用户跳过验证，离线使用至 ${formatLicenseDate(exp)}');
     }
+    // 任务 P0.4：离线跳过走的是本地缓存路径，没有 verify 成功回调，身份不在此
+    // 结算（缓存里的 current_user_id 上次启动已由 initializeCurrentUserId 恢复）。
     widget.onEnter();
   }
 

@@ -631,8 +631,8 @@ class QuestionDao extends SyncTableDao {
   ///   · [subjectId] 科目；[types] 题型（多个为「或」）；[importFilename] 导入批次；
   ///   · [includeDeleted]=false 时只回未删除的题，true 时只回已删除的墓碑。
   ///
-  /// 掌握度本地库**没有表**（见 local_schema.dart），所以这里不提供 mastered
-  /// 过滤；掌握度档由页面在本地二次筛选（本地题 mastered 恒 null）。
+  /// 掌握度是 v7 起 `questions.mastery` 的可空列（三态，见 [setMastery]），
+  /// 本方法不按掌握度过滤——页面若要「只看已掌握」走 [listByMastery]。
   Future<List<LocalQuestion>> listForManage(
     DatabaseExecutor db,
     String userId, {
@@ -676,6 +676,65 @@ class QuestionDao extends SyncTableDao {
     }
     final List<Map<String, Object?>> rows =
         await db.rawQuery(sql.toString(), args);
+    return rows.map(LocalQuestion.fromRow).toList(growable: false);
+  }
+
+  // ── 掌握度（v7：questions.mastery 三态）────────────────────────────────────
+
+  /// 设置一道题的掌握度（按本地题 id）。
+  ///
+  /// `true` → 1（已掌握）、`false` → 0（未掌握）、`null` → NULL（未标记，默认）。
+  /// 与云端 `PATCH /questions/:id/mastery {mastered: bool}` 的三态语义一致；
+  /// 本地只落 `mastery` 一列，不建 question_mastery 表，也不自动 +version
+  /// （掌握度是用户标记，不参与同步乐观锁）。
+  Future<int> setMastery(
+    DatabaseExecutor db,
+    String localId,
+    bool? mastered,
+  ) {
+    return db.rawUpdate(
+      'UPDATE $table SET mastery = ?, ${Col.updatedAt} = ? '
+      'WHERE ${Col.localId} = ?',
+      <Object?>[mastered == null ? null : (mastered ? 1 : 0), nowIso(), localId],
+    );
+  }
+
+  /// 读一道题的掌握度；`null` 表示未标记。
+  Future<bool?> getMastery(DatabaseExecutor db, String localId) async {
+    final List<Map<String, Object?>> rows = await db.query(
+      table,
+      columns: <String>['mastery'],
+      where: '${Col.localId} = ?',
+      whereArgs: <Object?>[localId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final Object? raw = rows.first['mastery'];
+    if (raw == null) return null;
+    return (raw as int) != 0;
+  }
+
+  /// 按掌握度列某用户的题（null = 只看未标记；非 null = 只看已掌握/未掌握）。
+  ///
+  /// 排序与 [listByUser] 一致；未删除的题才参与。
+  Future<List<LocalQuestion>> listByMastery(
+    DatabaseExecutor db,
+    String userId,
+    bool? mastered, {
+    int? limit,
+    int? offset,
+  }) async {
+    final List<Map<String, Object?>> rows = await db.query(
+      table,
+      where: 'user_id = ? AND deleted_at IS NULL AND mastery ${mastered == null ? 'IS NULL' : '= ?'}',
+      whereArgs: <Object?>[
+        userId,
+        if (mastered != null) (mastered ? 1 : 0),
+      ],
+      orderBy: 'created_at DESC, local_id DESC',
+      limit: limit,
+      offset: offset,
+    );
     return rows.map(LocalQuestion.fromRow).toList(growable: false);
   }
 

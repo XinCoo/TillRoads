@@ -16,6 +16,7 @@ import 'package:sqflite/sqflite.dart';
 import 'dao_base.dart';
 import 'local_meta_dao.dart';
 import 'pending_operations_dao.dart';
+import 'practice_dao.dart' show AttemptsDao, PracticeSessionsDao;
 import 'question_dao.dart';
 import 'sync_table_dao.dart';
 
@@ -415,6 +416,11 @@ class LocalDaos {
   static const VerificationsDao verifications = VerificationsDao();
   static const MockExamsDao mockExams = MockExamsDao();
   static const ReviewCyclesDao reviewCycles = ReviewCyclesDao();
+
+  /// v7 练习本地表（阶段2a）：**不进 [all]**——还不是云端投影，
+  /// 阶段3 接同步时再决定是否纳入对账。
+  static const PracticeSessionsDao practiceSessions = PracticeSessionsDao();
+  static const AttemptsDao attempts = AttemptsDao();
 
   /// 全部 8 张同步表的 DAO（不含 local_meta / pending_operations / questions，
   /// 它们不是「云端表的投影」，方法签名也不同）。

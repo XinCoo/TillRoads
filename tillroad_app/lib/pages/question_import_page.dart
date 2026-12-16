@@ -49,6 +49,25 @@ const int kMaxImportBytes = 10 * 1024 * 1024;
 /// 本地导入不联网，提醒的理由从「等上传」变成「解析要整份读进内存」。
 const int kLargeImportBytes = 2 * 1024 * 1024;
 
+/// 结果页「科目归属」每一行的展示文案（任务 P0.3 / T4）。
+///
+/// 三种状态必须肉眼可分，不能混为一谈：
+///   · `subjectId` 为 null / 空 → 「未归属（N）」：这些题按科目筛题时永远
+///     抽不到，是导入链路的 bug 症状，必须与「未分类」明确区分；
+///   · 名字为空但落在真实科目上 → 「未分类」（kImportFallbackSubjectName）：
+///     这是可查询的真实科目行，用户能到题库管理页搬题；
+///   · 正常科目 → 名字，本次新建的追加「（本次新建）」。
+///
+/// 抽成顶层纯函数，使 test/local_import_test.dart 能直接断言文案边界，
+/// 不必 pump 整个结果页 Widget 树。
+String importSubjectRowLabel(ImportLocalSubjectCount s) {
+  if (s.subjectId == null || s.subjectId!.isEmpty) {
+    return '未归属（${s.count}）';
+  }
+  if (s.name.isEmpty) return kImportFallbackSubjectName;
+  return s.created ? '${s.name}（本次新建）' : s.name;
+}
+
 /// 支持的文件类型（产品入口白名单）。
 ///
 /// ★ m36083 任务 A：入口收敛为 **只有两种**：
@@ -848,9 +867,7 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
               children: <Widget>[
                 for (final ImportLocalSubjectCount s in result.subjectMatches)
                   _ResultRow(
-                    label: s.name.isEmpty
-                        ? kImportFallbackSubjectName
-                        : (s.created ? '${s.name}（本次新建）' : s.name),
+                    label: importSubjectRowLabel(s),
                     value: '${s.count}',
                   ),
                 if (hasUnmatched)

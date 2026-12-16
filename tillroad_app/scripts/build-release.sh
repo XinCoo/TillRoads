@@ -16,14 +16,20 @@ else
 fi
 
 BUILD_NUMBER=$(git rev-list --count HEAD)
+# 任务 P0.1：构建指纹（与 build-release.ps1 同口径）。核对线上包以短 SHA
+# 为准——versionName（pubspec）常落后于实际代码，指纹不会。
+BUILD_SHA=$(git rev-parse --short=7 HEAD)
+BUILD_CHANNEL=release
 VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: //' | cut -d'+' -f1)
-echo "构建版本：${VERSION}+${BUILD_NUMBER}"
+echo "构建版本：${VERSION}+${BUILD_NUMBER}（${BUILD_SHA} ${BUILD_CHANNEL}）"
 
 "${FLUTTER[@]}" clean
 "${FLUTTER[@]}" pub get
 "${FLUTTER[@]}" build apk --release \
   --build-number="${BUILD_NUMBER}" \
-  --dart-define=API_BASE_URL=https://tillroads-production.up.railway.app
+  --dart-define=API_BASE_URL=https://tillroads-production.up.railway.app \
+  --dart-define=BUILD_SHA=${BUILD_SHA} \
+  --dart-define=BUILD_CHANNEL=${BUILD_CHANNEL}
 
 echo "APK: build/app/outputs/flutter-apk/app-release.apk"
-echo "版本：${VERSION}+${BUILD_NUMBER}"
+echo "版本：${VERSION}+${BUILD_NUMBER}（${BUILD_SHA} ${BUILD_CHANNEL}）"

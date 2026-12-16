@@ -78,9 +78,15 @@ Future<void> main() async {
   }
   final String appVersion = await getAppVersion();
   runApp(const TillRoadApp());
+  // 任务 P0.1：日志追加构建指纹（BUILD_SHA 短 SHA + BUILD_CHANNEL 渠道，由
+  // build-release.ps1/.sh 经 --dart-define 注入）。核对线上包以短 SHA 为准：
+  // versionName（pubspec）常落后于实际代码，指纹不会。
+  final String buildTag = kBuildTag;
   AppLogger.instance.info(
     'APP',
-    '启动 $kAppName v$appVersion（API=$kApiBaseUrl，mock=$kUseMock）',
+    '启动 $kAppName v$appVersion'
+    '${buildTag.isEmpty ? '' : '（$buildTag）'}'
+    '（API=$kApiBaseUrl，mock=$kUseMock）',
   );
 }
 
@@ -200,4 +206,3 @@ class TillRoadApp extends StatelessWidget {
 
 // 门禁（引导页 → Token → 许可）见 widgets/app_gate.dart：AppGate = 引导外层，
 // ApiTokenGate = Token + 许可门禁（m53225 C3）。
-

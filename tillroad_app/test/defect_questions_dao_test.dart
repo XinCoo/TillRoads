@@ -38,9 +38,9 @@ void main() {
   const DefectQuestionsDao dao = DefectQuestionsDao();
 
   group('v6 schema', () {
-    test('kLocalSchemaVersion=6 且新表/索引齐全', () async {
+    test('kLocalSchemaVersion=7 且新表/索引齐全', () async {
       final Database db = await openDb();
-      expect(kLocalSchemaVersion, 6);
+      expect(kLocalSchemaVersion, 7);
 
       final List<Map<String, Object?>> cols =
           await db.rawQuery('PRAGMA table_info(defect_questions)');
@@ -70,7 +70,7 @@ void main() {
         expect(inv.indexes, contains(name));
       }
       expect(kLocalTableNames, contains('defect_questions'));
-      expect(kLocalTableNames.length, 15);
+      expect(kLocalTableNames.length, 17);
     });
 
     test('onUpgrade v5→v6 幂等：重复跑建表语句不报错', () async {

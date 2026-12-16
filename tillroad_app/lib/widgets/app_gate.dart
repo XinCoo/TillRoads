@@ -27,10 +27,13 @@
 import 'dart:async' show Timer, unawaited;
 
 import 'package:flutter/cupertino.dart';
+import 'package:http/http.dart' as http;
 
 import '../api/api_client.dart' show ApiException;
 import '../api/auth_api.dart' show AuthApi, LicenseVerifyResult;
-import '../config/api_config.dart' show hasApiToken, kApiToken, kUseMock;
+import '../api/user_api.dart' show UserApi, UserProfile;
+import '../config/api_config.dart'
+    show hasApiToken, kApiToken, kUseMock;
 import '../config/device_info.dart' show getDeviceName, getOrCreateDeviceId;
 import '../logging/app_logger.dart';
 import '../pages/api_token_page.dart';
@@ -152,7 +155,10 @@ class _ApiTokenGateState extends State<ApiTokenGate> {
     _silentVerifyTimer?.cancel();
     _silentVerifyTimer = Timer(const Duration(milliseconds: 2500), () async {
       if (!mounted || kUseMock) return;
-      final LicenseVerifyOutcome outcome = await verifyLicenseSilently();
+      // 任务 P0.4：静默续验顺带结算身份（同一套 POST /auth/verify，不新增
+      // 云请求；/me 与 verify 并行，见 verifyLicenseSilently）。失败静默忽略。
+      final LicenseVerifyOutcome outcome =
+          await verifyLicenseSilently(settleIdentity: settleIdentityFromProfile);
       if (!mounted) return;
       if (outcome.kind == LicenseVerifyOutcomeKind.verified) {
         AppLogger.instance.info('LICENSE', '后台静默续验成功，已顺延 5 天验证窗口');
@@ -184,6 +190,8 @@ class _ApiTokenGateState extends State<ApiTokenGate> {
       case LicenseGateAction.forceVerify:
         return LicenseVerifyPage(
           allowSkip: false,
+          // 任务 P0.4：身份结算在 verifyLicenseWithRetry(settleIdentity:) 里
+          // 完成（/me 与 verify 并行），onEnter 只负责放行。
           onEnter: _onEnterRequested,
           onReenterToken: () =>
               setState(() => _action = LicenseGateAction.enterToken),
@@ -205,13 +213,29 @@ class _ApiTokenGateState extends State<ApiTokenGate> {
 /// （没有 BuildContext）——409 时直接放弃，等用户下次主动操作或启动时再处理。
 /// 成功时写入许可缓存并清空离线提示条。
 ///
+/// 任务 P0.4：`settleIdentity` 非空时并行发 GET /me 结算身份（成功 → 写
+/// current_user_id；失败只记日志，不影响续验结局）。网关侧与
+/// verifyLicenseWithRetry 完全同构：同一轮请求把许可与身份一起结算，
+/// 不新增第二次云请求。
+///
 /// 为什么不复用 verifyLicenseWithRetry：它需要 BuildContext 来弹 409 的设备
 /// 列表弹窗；后台静默续验不能弹窗（用户可能正在看别的页面）。
-Future<LicenseVerifyOutcome> verifyLicenseSilently() async {
+Future<LicenseVerifyOutcome> verifyLicenseSilently({
+  Future<void> Function(UserProfile profile)? settleIdentity,
+  http.Client? httpClient,
+}) async {
   final String token = (kApiToken ?? '').trim();
   if (token.isEmpty) {
     return const LicenseVerifyOutcome(LicenseVerifyOutcomeKind.unauthorized);
   }
+  // 与 verifyLicenseWithRetry 相同的并行 /me：失败吞掉，绝不让续验报错。
+  final Future<void> meFuture = settleIdentity == null
+      ? Future<void>.value()
+      : UserApi.fetchMeWithToken(token, httpClient: httpClient)
+          .then(settleIdentity)
+          .catchError((Object e) {
+        AppLogger.instance.warn('LICENSE', '静默续验拉取 /me 失败（身份沿用旧值）：$e');
+      });
   try {
     final String deviceId = await getOrCreateDeviceId();
     final String deviceName = getDeviceName();
@@ -219,12 +243,14 @@ Future<LicenseVerifyOutcome> verifyLicenseSilently() async {
       token: token,
       deviceId: deviceId,
       deviceName: deviceName,
+      httpClient: httpClient,
     );
     await saveLicenseCache(
       expiresAt: result.licenseExpiresAt,
       verifiedAt: DateTime.now().toUtc(),
     );
     kLicenseOfflineUntil.value = null;
+    await meFuture;
     return LicenseVerifyOutcome(
       LicenseVerifyOutcomeKind.verified,
       result: result,

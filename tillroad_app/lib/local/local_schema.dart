@@ -29,7 +29,7 @@
 //   · 枚举一律 TEXT，取值与 schema.sql 的 enum 逐字一致。
 
 /// 本地库 schema 版本。改表结构必须 +1 并在 [LocalSchema.onUpgrade] 里加迁移。
-const int kLocalSchemaVersion = 6;
+const int kLocalSchemaVersion = 7;
 
 /// 建表语句：顺序即执行顺序（无外键约束，故顺序只影响可读性）。
 ///
@@ -300,6 +300,9 @@ CREATE TABLE pending_operations (
 ///   · 新增 `is_official`：官方题（云端公共题库推下来的）与私有题共表，
 ///     练习抽题要按它区分「我的题 / 官方题」（见 local_practice.dart）；
 ///   · 保留 `deleted_at`：题目可被软删，但历史卷子/报告仍引用它的 local_id。
+///   · v7 新增 `mastery`：掌握度三态（NULL=未标记 / 1=已掌握 / 0=未掌握），
+///     与云端 `PATCH /questions/:id/mastery` 的 `{mastered: bool}` 对齐；
+///     本地用可空 INTEGER 一次表达三态，不必另建 question_mastery 表。
 const List<String> kLocalQuestionsSchemaStatements = <String>[
   '''
 CREATE TABLE IF NOT EXISTS questions (
@@ -318,6 +321,7 @@ CREATE TABLE IF NOT EXISTS questions (
   analysis          TEXT,
   formula_text      TEXT,
   difficulty        TEXT,
+  mastery           INTEGER,
   tags              TEXT,
   is_subjective     INTEGER NOT NULL DEFAULT 0,
   is_official       INTEGER NOT NULL DEFAULT 0,
@@ -430,6 +434,66 @@ CREATE TABLE IF NOT EXISTS defect_questions (
   'CREATE INDEX IF NOT EXISTS idx_dq_question ON defect_questions(question_local_id)',
 ];
 
+/// v7 新增：练习会话归组 `practice_sessions` 与逐题作答 `attempts`（阶段2a）。
+///
+/// 全新库口径：所有低于 v7 的本地库在 onUpgrade 里一次性 DROP 全表重建，
+/// 因此这两张表**只在 CREATE TABLE 里声明**，不写 ALTER 补列分支。
+/// 此后（v7 → v8+）恢复常规增量迁移。
+///
+/// 字段形状来源：
+///   · `practice_sessions` ← `PracticeSessionSummary` / `PracticeSubmitResult`
+///     （lib/api/practice_api.dart）：id, subject_id, knowledge_node_id, source,
+///     total, correct, wrong, unjudged, accuracy, created_at；
+///   · `attempts` ← server/schema.sql 的 attempts + 本地归组列 session_id：
+///     question_id, user_id, is_correct, duration_ms, answer_text,
+///     mock_exam_id, session_id, created_at。
+///   云端 attempts 表本身**没有** session_id，本地加它纯粹为了把一次练习的
+///   逐题作答归组（云端靠 practice-sessions 详情接口返回，本地无网络依赖）。
+const List<String> kLocalPracticeSchemaStatements = <String>[
+  '''
+CREATE TABLE IF NOT EXISTS practice_sessions (
+  local_id           TEXT PRIMARY KEY,
+  server_id          TEXT,
+  sync_state         INTEGER NOT NULL DEFAULT 0,
+  user_id            TEXT NOT NULL,
+  subject_id         TEXT,
+  knowledge_node_id  TEXT,
+  source             TEXT,
+  total              INTEGER NOT NULL DEFAULT 0,
+  correct            INTEGER NOT NULL DEFAULT 0,
+  wrong              INTEGER NOT NULL DEFAULT 0,
+  unjudged           INTEGER NOT NULL DEFAULT 0,
+  accuracy           REAL,
+  created_at         TEXT,
+  updated_at         TEXT,
+  version            INTEGER NOT NULL DEFAULT 1
+)''',
+  '''
+CREATE TABLE IF NOT EXISTS attempts (
+  local_id      TEXT PRIMARY KEY,
+  server_id     TEXT,
+  sync_state    INTEGER NOT NULL DEFAULT 0,
+  question_id   TEXT NOT NULL,
+  user_id       TEXT NOT NULL,
+  session_id    TEXT,
+  is_correct    INTEGER,
+  duration_ms   INTEGER,
+  answer_text   TEXT,
+  mock_exam_id  TEXT,
+  created_at    TEXT,
+  updated_at    TEXT,
+  version       INTEGER NOT NULL DEFAULT 1
+)''',
+  // 阶段3 接云同步时按 server_id upsert；唯一索引带 WHERE 保留离线 NULL 行。
+  'CREATE UNIQUE INDEX IF NOT EXISTS uq_ps_server ON practice_sessions(server_id) WHERE server_id IS NOT NULL',
+  'CREATE INDEX IF NOT EXISTS idx_ps_user ON practice_sessions(user_id, created_at DESC)',
+  'CREATE UNIQUE INDEX IF NOT EXISTS uq_attempt_server ON attempts(server_id) WHERE server_id IS NOT NULL',
+  // 任务点名的 user_id 索引：按用户列作答/统计走它。
+  'CREATE INDEX IF NOT EXISTS idx_attempt_user ON attempts(user_id, created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_attempt_q ON attempts(question_id)',
+  'CREATE INDEX IF NOT EXISTS idx_attempt_session ON attempts(session_id)',
+];
+
 /// 全量建库脚本：`onCreate` 一次跑完（v1/v2 基线 + v3 questions + v4 模考）。
 ///
 /// 为什么保留 `kLocalSchemaStatements` 这个名字：`local_db.dart` 的 onCreate
@@ -440,6 +504,7 @@ const List<String> kLocalSchemaStatements = <String>[
   ...kLocalQuestionsSchemaStatements,
   ...kLocalMockSchemaStatements,
   ...kLocalDefectQuestionsSchemaStatements,
+  ...kLocalPracticeSchemaStatements,
 ];
 /// `CREATE TABLE` 的表名清单：供测试断言「15 张表都在」，也供 [LocalDb] 的自检日志用。
 const List<String> kLocalTableNames = <String>[
@@ -460,6 +525,9 @@ const List<String> kLocalTableNames = <String>[
   'mock_exam_questions',
   'mock_reports',
   'defect_questions',
+  // v7（全新口径）
+  'practice_sessions',
+  'attempts',
 ];
 
 /// 索引名清单：供测试断言索引数量与命名。
@@ -503,4 +571,11 @@ const List<String> kLocalIndexNames = <String>[
   'ux_dq_ticket_question',
   'idx_dq_ticket',
   'idx_dq_question',
+  // v7 练习会话 / 逐题作答
+  'uq_ps_server',
+  'idx_ps_user',
+  'uq_attempt_server',
+  'idx_attempt_user',
+  'idx_attempt_q',
+  'idx_attempt_session',
 ];

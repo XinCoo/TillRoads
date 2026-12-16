@@ -15,6 +15,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import '../config/local_config.dart';
+import '../logging/app_logger.dart';
 import 'local_schema.dart';
 
 /// 本地库门面。
@@ -79,6 +80,17 @@ class LocalDb {
           await batch.commit(noResult: true);
         },
         onUpgrade: (Database db, int from, int to) async {
+          // ── 阶段2a 全新库口径：低于 v7 的旧库一次性全表删除重建 ──────────
+          // 用户已确认不保全任何本地存量数据（当成全新 App）。因此不再做
+          // ADD COLUMN 补列 / 幂等增量迁移，也不尝试拉回云端合并：直接 DROP
+          // 全部业务表后重跑 kLocalSchemaStatements，一次到位得到 v7 全表。
+          // 这只发生在「本次跳变」（from < 7 → to == 7）；v7 之后的版本
+          // 恢复常规增量迁移，届时在下面按 `from < 8` 等加分支即可。
+          if (from < 7) {
+            await _rebuildForFreshStart(db, from, to);
+            return;
+          }
+
           // v1 → v2：defect_tickets 新增 custom_reason 列（C3 自定义错因）。
           //
           // 刻意**不**重建表：本地库里有尚未推送的写操作，重建会把队列丢掉。
@@ -176,6 +188,35 @@ class LocalDb {
     _db = null;
     _opening = null;
     if (db != null && db.isOpen) await db.close();
+  }
+
+  /// 全新口径的一次性重建：DROP 所有非 sqlite_ 内部表后重跑全量建表脚本。
+  ///
+  /// 只在 onUpgrade 的 `from < 7` 分支调用一次；用户已确认放弃存量数据，
+  /// 所以不做任何拉回/合并/幂等补列。DROP 与建表各走一个 Batch，
+  /// 避免中途失败留下「部分表被删」的半截库。
+  Future<void> _rebuildForFreshStart(
+    Database db,
+    int from,
+    int to,
+  ) async {
+    final List<Map<String, Object?>> tables = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table' "
+      "AND name NOT LIKE 'sqlite_%'",
+    );
+    final Batch drop = db.batch();
+    for (final Map<String, Object?> row in tables) {
+      drop.execute('DROP TABLE IF EXISTS "${row['name']}"');
+    }
+    await drop.commit(noResult: true);
+
+    final Batch create = db.batch();
+    for (final String statement in kLocalSchemaStatements) {
+      create.execute(statement);
+    }
+    await create.commit(noResult: true);
+
+    AppLogger.instance.info('LOCAL', '本地库重建 v$from→v$to（全新口径）');
   }
 
   /// 当前是否已打开（不触发打开）。
