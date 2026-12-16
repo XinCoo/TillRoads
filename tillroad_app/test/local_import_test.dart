@@ -970,7 +970,7 @@ void main() {
       }
     });
 
-    test('from_file + subjectId 指向不存在的科目 → 不崩，old fallback', () async {
+    test('from_file + subjectId 指向不存在的科目 + 空名 → 落到「未分类」（m61546）', () async {
       final String profileId = await seedProfile();
       await seedSubject(profileId, '数学', localId: 'subject-math');
 
@@ -979,10 +979,18 @@ void main() {
         bytes: utf8Bytes(questionsJson(subject: '')),
         subjectId: 'not-exist-id',
       );
-      // subjectId 解析不到 → 与旧行为一致：空名 → subject_id null。
+      // subjectId 解析不到 → 空名走 createFallback 的「未分类」，不再留 null。
       expect(result.added, 3);
+      final dynamic db = await LocalDb.instance.database;
+      final List<Map<String, Object?>> fallback = await db.query(
+        'subjects',
+        where: 'name = ?',
+        whereArgs: <Object?>[kImportFallbackSubjectName],
+      );
+      expect(fallback.length, 1, reason: '未分类只建一次');
+      final String fallbackId = fallback.single['local_id']! as String;
       for (final Map<String, Object?> row in await allQuestions()) {
-        expect(row['subject_id'], isNull);
+        expect(row['subject_id'], fallbackId);
       }
     });
 
@@ -1041,6 +1049,124 @@ void main() {
       expect(preview.newCount, 3);
       expect(preview.subjectCounts.single.name, '时政');
       expect(preview.unmatchedSubjects, <String>['时政']);
+    });
+
+    // ── m61546：三档模糊匹配 + 空名「未分类」兜底 ─────────────────────────
+    test('m61546 contains 档：本地「时政要点」命中文件里的「时政」', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '时政要点', localId: 'subject-shizheng');
+
+      final ImportLocalResult result = await importQuestionsLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '时政')),
+      );
+      expect(result.added, 3);
+      for (final Map<String, Object?> row in await allQuestions()) {
+        expect(row['subject_id'], 'subject-shizheng');
+      }
+      expect(result.subjectMatches.single.subjectId, 'subject-shizheng');
+      expect(result.subjectMatches.single.created, isFalse);
+      expect(result.unmatchedSubjects, isEmpty);
+    });
+
+    test('m61546 contained 档：文件里的名字包含本地「时政」→ 命中本地', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '时政', localId: 'subject-shizheng');
+
+      final ImportLocalResult result = await importQuestionsLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '时政热点专题')),
+      );
+      expect(result.added, 3);
+      for (final Map<String, Object?> row in await allQuestions()) {
+        expect(row['subject_id'], 'subject-shizheng');
+      }
+    });
+
+    test('m61546 三档同档取名字最短者（与云端 shortest 一致）', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '时政热点', localId: 'subject-short');
+      await seedSubject(profileId, '时政热点专题精讲', localId: 'subject-long');
+
+      final ImportLocalResult result = await importQuestionsLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '时政')),
+      );
+      expect(result.added, 3);
+      for (final Map<String, Object?> row in await allQuestions()) {
+        expect(row['subject_id'], 'subject-short');
+      }
+    });
+
+    test('m61546 精确匹配优先于模糊（exact > contains）', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '时政', localId: 'subject-exact');
+      await seedSubject(profileId, '时政要点', localId: 'subject-long');
+
+      final ImportLocalResult result = await importQuestionsLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '时政')),
+      );
+      expect(result.added, 3);
+      for (final Map<String, Object?> row in await allQuestions()) {
+        expect(row['subject_id'], 'subject-exact');
+      }
+    });
+
+    test('m61546 空名无 selected → 走「未分类」，并自动建两级考点', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '行测', localId: 'subject-xc');
+
+      final ImportLocalResult result = await importQuestionsLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '', node: '党建知识/性质宗旨理想')),
+      );
+      expect(result.added, 3);
+      final dynamic db = await LocalDb.instance.database;
+      final List<Map<String, Object?>> fallback = await db.query(
+        'subjects',
+        where: 'name = ?',
+        whereArgs: <Object?>[kImportFallbackSubjectName],
+      );
+      expect(fallback.length, 1);
+      final String fallbackId = fallback.single['local_id']! as String;
+      for (final Map<String, Object?> row in await allQuestions()) {
+        expect(row['subject_id'], fallbackId);
+      }
+      final List<Map<String, Object?>> nodes = await allNodes();
+      expect(nodes.length, 2, reason: '党建知识 → 性质宗旨理想 两级都要建');
+      expect(nodes.map((Map<String, Object?> r) => r['title']).toSet(),
+          <String>{'党建知识', '性质宗旨理想'});
+      for (final Map<String, Object?> node in nodes) {
+        expect(node['subject_id'], fallbackId);
+      }
+    });
+
+    test('m61546 preview：模糊命中与正式导入口径一致（不再误报未匹配）', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '时政要点', localId: 'subject-shizheng');
+
+      final ImportLocalPreview preview = await previewImportLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '时政')),
+      );
+      expect(preview.newCount, 3);
+      expect(preview.subjectCounts.single.name, '时政');
+      expect(preview.subjectCounts.single.subjectId, 'subject-shizheng');
+      expect(preview.unmatchedSubjects, isEmpty);
+    });
+
+    test('m61546 preview：空名无 selected → 归「未分类」组且不误报未匹配', () async {
+      final String profileId = await seedProfile();
+      await seedSubject(profileId, '行测', localId: 'subject-xc');
+
+      final ImportLocalPreview preview = await previewImportLocally(
+        filename: 'q.json',
+        bytes: utf8Bytes(questionsJson(subject: '')),
+      );
+      expect(preview.newCount, 3);
+      expect(preview.subjectCounts.single.name, kImportFallbackSubjectName);
+      expect(preview.unmatchedSubjects, isEmpty);
     });
   });
 
