@@ -14,7 +14,6 @@ import 'local/local_db.dart' show LocalDb;
 import 'local/local.dart'
     show
         checkLocalStatusConsistency,
-        migratePrivateQuestions,
         PushScheduler;
 import 'logging/app_logger.dart';
 
@@ -62,9 +61,9 @@ Future<void> main() async {
       ensureInitialData()
           .then((_) async {
         // 任务 F：升级用户把旧版本留在云端的私有题拉进本地（只拉一次；本地
-        // 已有私有题时内部会跳过）。必须放在首填之后 —— 首填会写入官方题，
-        // 而迁移靠「本地没有私有题」判断要不要跑，顺序反了就永远不会执行。
-        await migratePrivateQuestions();
+        // 已停用（阶段2b-1）：题库纯本地化，不再从云端拉任何题目。
+        // migratePrivateQuestions 会 GET /questions 拉云端私有题，正是
+        // 「其他账户题目」混入的根因之一，永久移除启动调用。
         PushScheduler.pushOnStartup();
         await checkLocalStatusConsistency();
       })

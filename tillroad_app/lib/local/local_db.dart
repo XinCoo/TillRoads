@@ -91,6 +91,20 @@ class LocalDb {
             return;
           }
 
+          // ── 阶段2b-1 归属治理：v7 → v8 一次性清空 questions ─────────────
+          // 题库已纯本地化；旧的 questions 行里官方题归属写的是首次填充时
+          // settle 前的 kDemoUserId（可能是默认值或上一账号），换账号也从不清，
+          // 导致「题库管理混入其他账户题目」。这里只清题目表，科目/考点/
+          // 档案/模考/复盘等配置表全部保留（用户已确认放弃存量题库数据）。
+          // 只发生在这一个跳变（from < 8）；之后恢复常规增量迁移。
+          if (from < 8) {
+            await db.delete('questions');
+            AppLogger.instance.info(
+              'LOCAL',
+              '题库一次性清空（归属治理）',
+            );
+          }
+
           // v1 → v2：defect_tickets 新增 custom_reason 列（C3 自定义错因）。
           //
           // 刻意**不**重建表：本地库里有尚未推送的写操作，重建会把队列丢掉。

@@ -9,8 +9,13 @@ cd "$(dirname "$0")/.."
 # Windows 上的 Git Bash 里，Flutter SDK 自带的 `bin/flutter` shell 脚本因仓库文件
 # 是 CRLF 行尾而报 `$'\r': command not found`；统一走 cmd.exe 调 flutter.bat。
 # `flutter` 必须在 PATH 中（Windows 安装默认已配置）。
+#
+# MSYS 路径转换坑：Git Bash 会把 `cmd.exe /c ...` 里的 `/c` 当成 POSIX 路径，
+# 转成 `C:/Program Files/Git/c`，于是弹出交互式 CMD 而非执行命令。
+# 解法：写 `//c`，MSYS 会把它还原成 `/c` 再传给 cmd.exe。
+# 注意不要再叠加 MSYS_NO_PATHCONV=1 —— 那会让 `//c` 原样透传，cmd.exe 反而不认。
 if command -v cmd.exe >/dev/null 2>&1; then
-  FLUTTER=(cmd.exe /c flutter)
+  FLUTTER=(cmd.exe //c flutter)
 else
   FLUTTER=(flutter)
 fi
@@ -30,6 +35,16 @@ echo "构建版本：${VERSION}+${BUILD_NUMBER}（${BUILD_SHA} ${BUILD_CHANNEL}�
   --dart-define=API_BASE_URL=https://tillroads-production.up.railway.app \
   --dart-define=BUILD_SHA=${BUILD_SHA} \
   --dart-define=BUILD_CHANNEL=${BUILD_CHANNEL}
+BUILD_EXIT=$?
+if [ "${BUILD_EXIT}" -ne 0 ]; then
+  echo "flutter build apk 失败（退出码 ${BUILD_EXIT}）" >&2
+  exit "${BUILD_EXIT}"
+fi
 
-echo "APK: build/app/outputs/flutter-apk/app-release.apk"
+APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+if [ ! -f "${APK_PATH}" ]; then
+  echo "APK 未生成：${APK_PATH}" >&2
+  exit 1
+fi
+echo "APK: ${APK_PATH}"
 echo "版本：${VERSION}+${BUILD_NUMBER}（${BUILD_SHA} ${BUILD_CHANNEL}）"

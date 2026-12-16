@@ -29,7 +29,7 @@
 //   · 枚举一律 TEXT，取值与 schema.sql 的 enum 逐字一致。
 
 /// 本地库 schema 版本。改表结构必须 +1 并在 [LocalSchema.onUpgrade] 里加迁移。
-const int kLocalSchemaVersion = 7;
+const int kLocalSchemaVersion = 8;
 
 /// 建表语句：顺序即执行顺序（无外键约束，故顺序只影响可读性）。
 ///

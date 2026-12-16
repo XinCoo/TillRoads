@@ -403,6 +403,8 @@ class QuestionDao extends SyncTableDao {
       final Map<String, Object?>? byHash = await getByHashRaw(
         db,
         question.contentHash,
+        // F4：查重必须带 user_id 边界，禁止把 A 账号的同题覆盖到 B 账号行上。
+        userId: question.userId,
       );
       if (byHash != null) {
         if (byHash[Col.syncState] != SyncState.synced) return 0;

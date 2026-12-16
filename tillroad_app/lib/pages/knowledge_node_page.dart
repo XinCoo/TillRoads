@@ -27,9 +27,12 @@
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart' show TextInputType;
+import 'package:sqflite/sqflite.dart' show Database;
 
 import '../api/api_client.dart';
 import '../api/defect_api.dart';
+import '../local/local.dart'
+    show LocalDb, kLocalDbReady, syncCreatedKnowledgeNodeLocally;
 import '../theme/app_theme.dart';
 import '../widgets/common.dart' show EmptyState, PressableCard;
 
@@ -238,7 +241,7 @@ class _KnowledgeNodePageState extends State<KnowledgeNodePage> {
   }) async {
     setState(() => _busy = true);
     try {
-      await _client.post(
+      final Object? raw = await _client.post(
         '/knowledge-nodes',
         body: <String, Object?>{
           'subject_id': widget.subjectId,
@@ -248,6 +251,15 @@ class _KnowledgeNodePageState extends State<KnowledgeNodePage> {
           if (parentId != null) 'parent_id': parentId,
           if (weight != null) 'weight_to_target': weight,
         },
+      );
+      // 永久架构：新建考点成功后立即同步写本地 knowledge_nodes，
+      // 让配置页/导入页下次读取考点树时能立刻看到（无需等待云端同步）。
+      await _syncCreatedNodeToLocal(
+        title: title,
+        freqTag: freqTag,
+        weight: weight,
+        parentId: parentId,
+        raw: raw,
       );
       if (!mounted) return;
       setState(() => _busy = false);
@@ -260,6 +272,37 @@ class _KnowledgeNodePageState extends State<KnowledgeNodePage> {
       if (!mounted) return;
       setState(() => _busy = false);
       await _alert('添加失败', '$e');
+    }
+  }
+
+  /// 云端建考点成功后，把云端返回的节点行同步落本地。
+  ///
+  /// 与 subject_config_page._syncCreatedSubjectToLocal 同款口径：
+  /// widget.subjectId 是云端 id，本地 subject_id / parent_id 必须解析成
+  /// 本地行口径（local_id），否则 local_queries.loadKnowledgeNodes 按
+  /// 「先定位本地科目 local_id，再 WHERE subject_id = ?」会查不到新建的考点。
+  Future<void> _syncCreatedNodeToLocal({
+    required String title,
+    required String freqTag,
+    required double? weight,
+    required String? parentId,
+    required Object? raw,
+  }) async {
+    if (!kLocalDbReady) return;
+    try {
+      final Database db = await LocalDb.instance.database;
+      await syncCreatedKnowledgeNodeLocally(
+        db,
+        subjectId: widget.subjectId,
+        title: title,
+        freqTag: freqTag,
+        weight: weight,
+        parentId: parentId,
+        raw: raw,
+      );
+    } catch (e) {
+      // 同步写本地失败不打断云端创建（helper 内部也已 catch，这里兜底）。
+      debugPrint('创建考点同步写本地失败：$e');
     }
   }
 

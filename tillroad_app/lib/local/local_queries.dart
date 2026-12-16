@@ -17,11 +17,13 @@ import 'package:sqflite/sqflite.dart';
 
 import '../api/verification_api.dart';
 import '../mock/defects_mock.dart';
+import '../logging/app_logger.dart';
 import 'dao/dao_base.dart';
 import 'dao/sync_table_dao.dart';
 import 'dao/table_daos.dart';
 import 'first_fill.dart';
 import 'local_db.dart';
+import 'write_queue.dart' show newLocalId;
 import 'verify_window.dart';
 import 'dao/question_dao.dart' show LocalQuestion, QuestionDao;
 import 'dao/defect_questions_dao.dart' show DefectQuestionsDao, LocalDefectQuestion;
@@ -168,6 +170,83 @@ Future<List<Map<String, Object?>>> loadKnowledgeNodes(String subjectId) async {
             'parent_id': row['parent_id'],
           })
       .toList();
+}
+
+/// 新建考点成功后把云端返回的行同步写本地 `knowledge_nodes`。
+///
+/// 阶段2b-1（F1）：页面只 POST 云端会让本地考点表永远缺新建节点，
+/// 而导入页的考点 chip 读本地表（[loadKnowledgeNodes]）。把这段写库逻辑
+/// 放在本地查询层，页面调用、测试也能独立验证。
+///
+/// [subjectId] / [parentId] 是云端 wire id（可能是 server_id）；本地表的
+/// `subject_id` / `parent_id` 存的是 local_id，必须先解析，否则
+/// [loadKnowledgeNodes] 按 local_subject_id 过滤时查不到。
+/// 写本地失败只记 warn、不向外抛（不打断已成功的云端创建）。
+Future<void> syncCreatedKnowledgeNodeLocally(
+  Database db, {
+  required String subjectId,
+  required String title,
+  required String freqTag,
+  required double? weight,
+  required String? parentId,
+  required Object? raw,
+}) async {
+  try {
+    final String? cloudId =
+        raw is Map ? (raw['id'] as String?)?.trim() : null;
+    final List<Map<String, Object?>> subjectRows = await db.query(
+      'subjects',
+      columns: <String>['local_id'],
+      where: 'server_id = ? OR local_id = ?',
+      whereArgs: <Object?>[subjectId, subjectId],
+      limit: 1,
+    );
+    final String localSubjectId = subjectRows.isEmpty
+        ? subjectId
+        : '${subjectRows.first['local_id']}';
+    String? localParentId;
+    if (parentId != null && parentId.isNotEmpty) {
+      final List<Map<String, Object?>> parentRows = await db.query(
+        'knowledge_nodes',
+        columns: <String>['local_id'],
+        where: 'server_id = ? OR local_id = ?',
+        whereArgs: <Object?>[parentId, parentId],
+        limit: 1,
+      );
+      localParentId = parentRows.isEmpty
+          ? parentId
+          : '${parentRows.first['local_id']}';
+    }
+    final String localId =
+        (cloudId != null && cloudId.isNotEmpty) ? cloudId : newLocalId();
+    final String? serverId =
+        (cloudId != null && cloudId.isNotEmpty) ? cloudId : null;
+    final String now = nowIso();
+    await const KnowledgeNodesDao().insert(db, <String, Object?>{
+      Col.localId: localId,
+      Col.serverId: serverId,
+      Col.syncState:
+          serverId == null ? SyncState.pendingCreate : SyncState.synced,
+      'subject_id': localSubjectId,
+      'title': title,
+      'parent_id': localParentId,
+      'freq_tag': freqTag,
+      'weight_to_target': weight ?? 0,
+      Col.createdAt: now,
+      Col.updatedAt: now,
+      Col.version: 1,
+    });
+    kLocalDataRevision.value++;
+    AppLogger.instance.info(
+      'LOCAL',
+      '创建考点「$title」→ 同步写本地 $localId',
+    );
+  } catch (e) {
+    AppLogger.instance.warn(
+      'LOCAL',
+      '创建考点「$title」同步写本地失败：$e',
+    );
+  }
 }
 
 /// T4：缺陷单列表（带考点/科目名、动作、当前 round 的验证结果）。

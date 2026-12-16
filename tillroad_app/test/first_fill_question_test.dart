@@ -1,10 +1,10 @@
-// 任务 F：首次填充把云端题库拉进本地 SQLite 的聚焦测试。
+// 阶段2b-1（F3）：题库纯本地化后首填不再拉 /questions。
 //
 // 用 sqflite ffi 真库 + MockClient 假 HTTP，覆盖：
-//   1. 全新填充：/questions?scope=all 的行（含官方题）落库，字段完整；
-//   2. 重复填充：按 server_id / content_hash 幂等，不产生重复行；
-//   3. API 失败：不抛异常，但 sync.first_fill.completed=0（下次启动重试）；
-//   4. 本地未同步的私有题不被云端同 hash 行覆盖。
+//   1. 全新填充：不请求 /questions，questions 表为空、row_count 记 0；
+//   2. 重复填充：不产生题目行；
+//   3. 其它端点失败：仍标记 incomplete（不影响题目步骤）；
+//   4. 本地题（含未同步）不被首填改写。
 
 import 'dart:convert';
 import 'dart:io';
@@ -54,58 +54,16 @@ void main() {
     }
   });
 
-  Map<String, Object?> cloudQuestion(
-    String id, {
-    required String hash,
-    bool official = false,
-    String stem = '',
-  }) {
-    return <String, Object?>{
-      'id': id,
-      'source': official ? 'public' : 'manual',
-      'subject_id': 'sub-1',
-      'knowledge_node_id': 'node-1',
-      'type': 'choice',
-      'stem': stem.isEmpty ? '题干 $id' : stem,
-      'options': <Map<String, String>>[
-        <String, String>{'key': 'A', 'text': '选项 A'},
-        <String, String>{'key': 'B', 'text': '选项 B'},
-      ],
-      'difficulty': 'medium',
-      'tags': <String>['首填'],
-      'is_subjective': false,
-      'is_official': official,
-      'content_hash': hash,
-      'owner_user_id': kDemoUserId,
-      'created_at': '2026-01-01T00:00:00.000Z',
-      'updated_at': '2026-01-02T00:00:00.000Z',
-      'version': 7,
-      'answer': 'A',
-      'analysis': '解析 $id',
-      'formula_text': null,
-    };
-  }
-
-  /// 题库以外的端点一律返回空列表，让测试只聚焦题目步骤。
-  ApiClient fakeApi({
-    required List<Map<String, Object?>> questions,
-    bool questionFails = false,
-  }) {
+  /// 题库以外的端点一律返回空列表；/questions 若被调用则断言失败。
+  ApiClient fakeApi({bool subjectsFails = false}) {
     final MockClient mock = MockClient((http.Request request) async {
       final String path = request.url.path;
       if (path == '/questions') {
-        expect(request.url.queryParameters['scope'], 'all');
-        if (questionFails) {
-          return http.Response('server exploded', 500);
-        }
-        return http.Response(
-          jsonEncode(<String, Object?>{
-            'items': questions,
-            'total': questions.length,
-          }),
-          200,
-          headers: <String, String>{'content-type': 'application/json'},
-        );
+        fail('F3：题库已本地化，首填不应请求 /questions');
+      }
+      if (subjectsFails &&
+          (path.contains('subject') || path.contains('profile'))) {
+        return http.Response('server exploded', 500);
       }
       return http.Response(
         jsonEncode(<String, Object?>{'items': <Object>[], 'total': 0}),
@@ -122,68 +80,49 @@ void main() {
   Future<String?> metaValue(String key) =>
       LocalDb.instance.database.then((db) => LocalDaos.meta.getMeta(db, key));
 
-  test('fresh fill pulls cloud questions including official ones', () async {
-    final ApiClient client = fakeApi(
-      questions: <Map<String, Object?>>[
-        cloudQuestion('q-official', hash: 'hash-official', official: true),
-        cloudQuestion('q-private', hash: 'hash-private'),
-      ],
-    );
+  test('fresh fill does not pull cloud questions (local-only)', () async {
+    final ApiClient client = fakeApi();
     try {
       expect(await ensureInitialData(client: client), isTrue);
-      final List<Map<String, Object?>> rows = await localRows();
-      expect(rows.length, 2);
-      final Map<String, Object?> official = rows.firstWhere(
-        (r) => r['server_id'] == 'q-official',
-      );
-      expect(official['is_official'], 1);
-      expect(official['content_hash'], 'hash-official');
-      expect(official['version'], 7);
-      expect(official['answer'], 'A');
-      expect(official['subject_id'], 'sub-1');
-      expect(official['knowledge_node_id'], 'node-1');
-      expect(jsonDecode(official['options'] as String), isA<List<dynamic>>());
-      expect(await metaValue('sync.questions.row_count'), '2');
+      expect(await localRows(), isEmpty);
+      expect(await metaValue('sync.questions.row_count'), '0');
+      expect(await metaValue('sync.first_fill.completed'), '1');
     } finally {
       client.close();
     }
   });
 
-  test('repeat fill is idempotent (no duplicate rows)', () async {
-    final List<Map<String, Object?>> questions = <Map<String, Object?>>[
-      cloudQuestion('q-official', hash: 'hash-official', official: true),
-      cloudQuestion('q-private', hash: 'hash-private'),
-    ];
-    final ApiClient first = fakeApi(questions: questions);
+  test('repeat fill still creates no question rows', () async {
     final Database db = await LocalDb.instance.database;
+    final ApiClient first = fakeApi();
     try {
       expect(await ensureInitialData(client: first), isTrue);
-      // 复跑首填要先清完成标记，否则指纹守卫会直接跳过（与生产重启行为一致）。
       await LocalDaos.meta.setMeta(db, 'sync.first_fill.completed', '0');
-      final ApiClient second = fakeApi(questions: questions);
+      final ApiClient second = fakeApi();
       expect(await ensureInitialData(client: second), isTrue);
-      expect((await localRows()).length, 2);
-      expect(await metaValue('sync.questions.row_count'), '2');
+      expect(await localRows(), isEmpty);
+      expect(await metaValue('sync.questions.row_count'), '0');
+      second.close();
     } finally {
       first.close();
     }
   });
 
-  test('API failure marks fill incomplete and does not crash', () async {
-    final ApiClient client = fakeApi(
-      questions: const <Map<String, Object?>>[],
-      questionFails: true,
-    );
-    try {
-      expect(await ensureInitialData(client: client), isFalse);
-      expect((await localRows()).isEmpty, isTrue);
-      expect(await metaValue('sync.first_fill.completed'), '0');
-    } finally {
-      client.close();
-    }
-  });
+  test(
+    'other endpoint failure marks fill incomplete, no question writes',
+    () async {
+      final ApiClient client = fakeApi(subjectsFails: true);
+      try {
+        expect(await ensureInitialData(client: client), isFalse);
+        expect(await localRows(), isEmpty);
+        expect(await metaValue('sync.first_fill.completed'), '0');
+      } finally {
+        client.close();
+      }
+    },
+  );
 
-  test('local unsynced question is not clobbered by cloud row', () async {
+  test('local questions (including unsynced) are left untouched', () async {
     const String hash = 'hash-local-unsynced';
     final Database db = await LocalDb.instance.database;
     const QuestionDao dao = QuestionDao();
@@ -208,11 +147,7 @@ void main() {
       whereArgs: <Object?>['local-unsynced'],
     );
 
-    final ApiClient client = fakeApi(
-      questions: <Map<String, Object?>>[
-        cloudQuestion('cloud-copy', hash: hash, official: true),
-      ],
-    );
+    final ApiClient client = fakeApi();
     try {
       expect(await ensureInitialData(client: client), isTrue);
       final Map<String, Object?>? local = await dao.getByLocalId(
@@ -222,8 +157,7 @@ void main() {
       expect(local, isNotNull);
       expect(local!['stem'], '本地未推送的题');
       expect(local['sync_state'], SyncState.pendingCreate);
-      final List<Map<String, Object?>> rows = await localRows();
-      expect(rows.length, 1);
+      expect((await localRows()).length, 1);
     } finally {
       client.close();
     }

@@ -79,6 +79,7 @@ export 'local_queries.dart'
         loadExamProfiles,
         loadFirstSubject,
         loadKnowledgeNodes,
+        syncCreatedKnowledgeNodeLocally,
         loadVerificationSummary,
         loadVerificationTasks,
         localHasAnyData;

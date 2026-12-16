@@ -1,0 +1,1623 @@
+[assistant]
+让我继续解决 sqlite3.dll 下载问题。我需要找到一种方式让 flutter test 能跑起来，绕过 GitHub 下载。
+
+刚才我看到 doc/hook.md 提到可以用 pubspec 的 user_defines 配置 source: system，但这需要修改 pubspec.yaml，而且会影响生产构建（实际上对 Android 无影响，因为 source:system 会尝试 dlopen('libsqlite3.so')，Android 上有系统的 libsqlite3.so，但编译选项可能不同）。
+
+更好的方案：hook 的缓存机制。downloadIntoOutputDirectoryShared 会检查 `input.outputDirectoryShared.resolve(library.dirname)` 目录下的 DLL 文件，如果 sha256 匹配就复用。但本地 DLL 的 hash 与预期不同，所以会重新下载。
+
+另一个方案：直接设置 HTTP_PROXY / HTTPS_PROXY 环境变量？错误是连接超时（errno 121），可能是网络问题而不是代理问题。让我先测试一下 GitHub 是否可达。
+
+实际上，之前测试是能跑的（309 tests green），说明之前 sqlite3.dll 下载成功过或者缓存存在。现在缓存的 tmp 是 0 字节，可能被清理了。
+
+让我检查一下 hook 的共享输出目录结构，看看之前成功的 DLL 是否还在别的地方。刚才只找到一个 0 字节的 tmp 文件。
+
+让我看看 PrebuiltSqliteLibrary.resolve 和 library.dirname 是什么，以及 outputDirectoryShared 在哪。
+
+方案思路：
+1. 检查 GitHub 可达性（可能需要代理）
+2. 如果 GitHub 不可达，考虑：
+   a. 修改 pubspec.yaml hooks user_defines 用 source: system（但这会影响生产，不推荐）
+   b. 用 url_pattern 指向本地文件 URL（但 hook 用 HttpClient.getUrl，file:// 不支持）
+   c. 手动把 DLL 放到缓存目录（但 sha256 不匹配会重新下载）
+
+等等，让我重新看 downloadIntoOutputDirectoryShared：
+```dart
+final downloadedFile = File(p.join(dir.path, fileName));
+if (downloadedFile.existsSync()) {
+  final expectedHash = library.contentSha256Hash;
+  final actualHash = await downloadedFile.openRead().transform(sha256).first;
+  if (actualHash.toString() == expectedHash) {
+    return downloadedFile; // 复用
+  }
+}
+final tmp = File('${downloadedFile.path}.tmp');
+await fetch(input, output, library).cast<List<int>>().pipe(tmp.openWrite());
+tmp.renameSync(downloadedFile.path);
+```
+
+所以必须 sha256 匹配预期的 hash。本地 DLL hash 不匹配。
+
+但是！我可以通过修改 asset_hashes.dart 中的 hash 来让它匹配本地 DLL？这要修改 pub cache 的包文件，风险大且会影响所有项目。
+
+更好的方案：url_pattern user-define。doc 说可以设置 `url_pattern: "https://artifacts.example.org/$RELEASE_TAG/$FILENAME"`。但是 fetch 用 HttpClient.getUrl(uri)，不支持 file://。不过我可以启动一个本地 HTTP 服务器来提供 DLL！
+
+但 url_pattern 需要写在 pubspec.yaml 的 hooks.user_defines 里，这是项目文件，会影响生产配置。不过我可以在测试后恢复。
+
+等等，用户要求很严格：analyze 0 error/warning、309+测试全绿、build 递增。之前测试能跑说明网络曾经可用。让我先测试网络连通性，也许只是临时的。
+
+其实最简单：先重试一次 flutter test，也许网络恢复了。如果还不行，再想办法。
+
+不过刚才的错误是 errno 121（连接超时），可能是 GitHub 被墙。之前能下载成功可能是用了代理或者网络环境不同。
+
+让我先检查一下环境变量里有没有代理设置，以及 GitHub 是否可达。
+
+实际上，还有一个更干净的方案：hook user_defines 可以通过 `DART_HOOK_USER_DEFINES` 环境变量传递吗？让我查 hooks 包文档。
+
+不过，我需要先看看这个项目的 pubspec.yaml 是否已经有 hooks 配置，以及 test 是怎么跑的。
+
+让我先做几个并行的探查：
+1. 检查网络/代理
+2. 检查 pubspec.yaml 的 hooks 配置
+3. 查看 asset_hashes.dart 中 windows dll 的预期 hash
+
+然后再决定方案。
+
+实际上，考虑到用户明确要求"真机复测日志"，可能用户期望的是在真机上运行，而 flutter test 只是本地验证。但测试全绿是验收标准之一。
+
+我们先试试网络重试 + 代理。让我并行做这些检查。
+
+不过说实话，我最关心的：这个 sqlite3.dll 下载问题是环境问题，不是代码问题。之前 309 个测试是绿过的（在压缩摘要里提到"既有 309 测试零改动"，说明之前跑过）。现在只是 hook 缓存被清理了需要重新下载，而 GitHub 连接超时。
+
+让我检查是否有代理可用。curl / Invoke-WebRequest 测试 GitHub。
+
+考虑到时间，我应该：
+1. 快速测试 GitHub 连通性
+2. 如果通，重试 flutter test
+3. 如果不通，用本地 HTTP 服务器 + url_pattern 方案
+
+让我先看 asset_hashes.dart 拿到 windows dll 的文件名和预期 hash，以及 pubspec.yaml 当前内容。同时测试网络。
+
+这些是独立的，可以并行。让我调用工具。
+
+不过其实我应该先看一下 hook 支持 user_defines 是通过 pubspec.yaml 还是环境变量。让我看 dart hook 文档。搜索 hooks 包。
+
+先并行执行：网络测试、读 pubspec.yaml、读 asset_hashes.dart。这些无依赖。
+
+[assistant • pwsh]
+{"description":"Check proxy env vars and GitHub reachability","command":"\"HTTP_PROXY=$env:HTTP_PROXY\"; \"HTTPS_PROXY=$env:HTTPS_PROXY\"; \"http_proxy=$env:http_proxy\"; \"https_proxy=$env:https_proxy\"; \"ALL_PROXY=$env:ALL_PROXY\"; try { $r = Invoke-WebRequest -Uri 'https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll' -Method Head -TimeoutSec 20 -UseBasicParsing; \"github status=\" + $r.StatusCode } catch { \"github FAILED: \" + $_.Exception.Message }","timeoutMs":60000}
+
+[tool • pwsh]
+<acp tokens="25" type="pwsh" time="2026-12-16 16:32:12">m64028</acp>
+HTTP_PROXY=
+HTTPS_PROXY=
+http_proxy=
+https_proxy=
+ALL_PROXY=
+github FAILED: 操作超时。
+
+
+[assistant]
+GitHub 不可达。Hook 会尝试下载，但网络不通。我需要一个方法让它使用本地 DLL。
+
+思路：hook 的 `downloadIntoOutputDirectoryShared` 会检查缓存文件，如果文件的 sha256 匹配预期 hash，就直接复用。所以我可以把本地 DLL 复制到缓存目录，并且修改 asset_hashes.dart 中的 expected hash？不行，hash 是包内固定的。
+
+更好的方案：用 pubspec.yaml 的 `hooks: user_defines: sqlite3: source: system` 或配置一个本地文件的 url_pattern。
+
+但修改 pubspec.yaml 会影响生产构建（APK 打包），这是不可接受的。不过，我可以用一个临时的覆盖方式：环境变量？hook.md 里没提到环境变量覆盖 user_defines。
+
+让我看看 SqliteBinary.forBuild 是怎么读 user_defines 的。可能在 build input 里通过 user_defines 字段。让我查一下能不能通过命令行参数或环境变量传递。
+
+实际上，另一个更直接的方案：hook 缓存机制。缓存目录是 `input.outputDirectoryShared`。我需要找到这个目录的准确路径，然后把 DLL 以正确的文件名放进去，并且让 hook 认为 hash 匹配。
+
+hook 检查：`downloadedFile.existsSync()` 且 sha256 匹配 `library.contentSha256Hash` 才复用，否则重新下载。
+
+但是本地 DLL 的 hash 和预期的不一样。不过，我可以修改 pub cache 里的 asset_hashes.dart 文件，把预期的 hash 改成本地 DLL 的 hash！但这样会污染 pub cache，而且 hash 校验是为了保证二进制正确性——用不同的 DLL 可能有兼容性问题。
+
+实际上，sqlite3.dll 只要导出正确的符号就行。QuarkCloudDrive 自带的 sqlite3.dll 应该可以。Flutter 的 DSH runtime 里的 dll 也行。
+
+但更好的方式：hook.md 中提到的 `source: system` 或 `source: process`。让我想想：
+- `source: system`：用 dlopen('sqlite3.dll')，Windows 系统里通常没有 sqlite3.dll 在 PATH 中。但 DSH runtime 里有。
+- 用 `name` 指向具体路径。
+
+但这些都需要改 pubspec.yaml。我能不能只在测试时临时改，测试完再改回来？这样最终的交付代码是干净的，测试也能跑。
+
+不过用户要求"验收：analyze 0 error/warning、309+新增全绿、build 号递增"。测试必须跑通。临时改 pubspec.yaml 跑测试，跑完还原，这是合理的。
+
+但是还有一个问题：flutter test 用 sqlite3 FFI 时需要 sqlite3.dll 导出相应的符号。系统 DLL 缺少一些符号如 `sqlite3_column_table_name`、`sqlite3session_*` 等。这可能导致测试失败，尤其 local_import_test 用 sqflite。
+
+让我先看看 hook.md 里的完整配置方法，以及是否能用本地文件路径的 url_pattern（file:// URI）。如果 url_pattern 支持 file:// URI，那就可以把本地 DLL 放到一个目录，用 file:// 让 hook 从本地"下载"，但 hash 校验仍会失败，除非我把 hash 改成 DLL 的实际 hash。
+
+最干净的方案：
+1. 临时修改 pub cache 的 asset_hashes.dart（或者 hook 期望的 hash），把 windows dll 的 hash 改成本地 DLL 的 hash。
+2. 把本地 DLL 放到缓存目录正确位置。
+3. 跑测试。
+4. 还原。
+
+但 pub cache 修改会影响其他项目，且不够优雅。
+
+实际上，让我重新读一下 hook.md 中关于自定义构建的部分，看有没有"本地文件路径"选项。让我读 hook.md 的 145-243 行。
+
+[assistant • read]
+{"file_path":"C:\\Users\\guosu\\AppData\\Local\\Pub\\Cache\\hosted\\pub.flutter-io.cn\\sqlite3-3.9.3\\doc\\hook.md","offset":145,"limit":99}
+
+[tool • read]
+<acp tokens="1.2K" type="read" time="2026-12-16 16:32:23">m64031</acp>
+<path>C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\sqlite3-3.9.3\doc\hook.md</path>
+<type>file</type>
+<content>
+145:   user_defines:
+146:     sqlite3:
+147:       source: system
+148:       name:
+149:         ios: my_native_lib.framework/my_native_lib
+150:         # Names like `@rpath/libsqlite3.dylib` are supported as well.
+151: ```
+152: 
+153: The same map syntax is available for `source` and `defines`, for instance to only use the app's own
+154: library on mobile platforms. Without a `default` entry, the package falls back to downloading its own
+155: binaries for the other operating systems:
+156: 
+157: ```yaml
+158: hooks:
+159:   user_defines:
+160:     sqlite3:
+161:       source:
+162:         android: system
+163:         ios: system
+164:         default: sqlite3
+165:       name:
+166:         android: my_native_lib
+167:         ios: my_native_lib.framework/my_native_lib
+168: ```
+169: 
+170: ## Custom SQLite builds
+171: 
+172: If you want to customize the SQLite build to use with `package:sqlite3`, you can
+173: also use user defines for that.
+174: 
+175: First, download the `sqlite3.c` file you want to use into your workspace. Then,
+176: add this section to your pubspec:
+177: 
+178: ```yaml
+179: hooks:
+180:   user_defines:
+181:     sqlite3:
+182:       source: source
+183:       path: path/to/sqlite3.c # relative to your workspace root
+184:       defines: # optional
+185:         default_options: false # optional, to disable default compile-time options used by package:sqlite3
+186:         defines:
+187:           - SQLITE_THREADSAFE=1
+188:           - SQLITE_LIKE_DOESNT_MATCH_BLOBS
+189: ```
+190: 
+191: The build can be configured further with these additional options:
+192: 
+193: - `additional_includes`: Additional include directories to add to the header search path.
+194: - `additional_flags`: Additional compiler options.
+195: - `additional_lib_directories` and `additional_libraries`: Additional libraries to link.
+196: 
+197: If multiple C source files need to be compiled, `path` can also be set to a list of strings.
+198: 
+199: ### Alternatives
+200: 
+201: Using the `source` mode to compile SQLite from sources in build hook can't
+202: cover all customization needs you may have. When building SQLCipher for
+203: instance, you may want to pass custom linker options to the build process.
+204: 
+205: There is no good way to support arbitrary customization in build hooks today.
+206: However, `package:sqlite3` will work with all SQLite builds that are ABI-compatible
+207: with standard SQLite (it also runs checks at runtime before using methods that
+208: are not commonly enabled on all builds).
+209: If you control the build process of your application, you can use an external
+210: build system (like SwiftPM or CMake) to statically link SQLite into your application.
+211: Then, use `source: executable` to make `package:sqlite3` use that copy instead
+212: of building its own.
+213: 
+214: ## Supply-chain security
+215: 
+216: By default, the `sqlite3` package downloads pre-compiled binaries from GitHub releases.
+217: For cases where this setup is unacceptable, using [custom SQLite builds](#custom-sqlite-builds)
+218: may be an alternative.
+219: 
+220: All released binaries are built on GitHub actions, never from developer machines.
+221: The package uses [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+222: and additionally verifies downloads through sha256 hashes included in Dart sources uploaded
+223: to pub.dev.
+224: 
+225: Starting from version 3.5.2, [SLSA level 3](https://slsa.dev/) attestations are available
+226: for all binaries. This can be used to verify that libraries indeed come from GitHub actions.
+227: Downloaded libraries are stored in `.dart_tool/hooks_runner/shared/sqlite3/build/download-<hash>/`.
+228: 
+229: Tools like [gh attestation verify](https://cli.github.com/manual/gh_attestation_verify)
+230: can be used to verify the provenance of such files:
+231: 
+232: ```
+233: gh attestation verify --repo simolus3/sqlite3.dart <file path>
+234: ```
+235: 
+236: Finally, a Software Bill of Materials (SBOM) in the CycloneDX format is available for
+237: all builds. For linked libraries, SBOMs describe packages and their version. For
+238: the `sqlite3` package, dependencies include SQLite itself, SQLite3 Multiple Ciphers and
+239: SQLCipher (with an OpenSSL dependency on some platforms).
+240: 
+241: SBOMs can be looked up through `gh attestation verify --predicate-type "https://cyclonedx.org/bom"`.
+242: Note that SBOMs atteached to the `sqlite3` Dart package only cover native libraries, as
+243: Dart dependencies should be reconstructed from pubspec locks.
+
+(End of file - total 243 lines)
+</content>
+
+[assistant]
+关键洞察：hook 下载缓存到 `.dart_tool/hooks_runner/shared/sqlite3/build/download-<hash>/` 目录，并且会检查 sha256 hash 匹配。缓存目录名是 `download-61c94505`（从我之前找到的 tmp 文件路径）。
+
+hook 下载逻辑（`downloadIntoOutputDirectoryShared`）：
+1. 目录 = `input.outputDirectoryShared.resolve(library.dirname)`
+2. 文件名 = `library.type.basename` 通过 OS.libraryFileName → Windows 是 `sqlite3.dll`
+3. 如果文件存在且 sha256 匹配 `library.contentSha256Hash`，复用
+4. 否则下载
+
+所以我需要：
+- 拿到预编译 DLL 的期望 sha256（`library.contentSha256Hash`），从 `asset_hashes.dart`
+- 找到与该 hash 匹配的本地 dll — 但本机 DLL hash 都不同
+
+不过我可以用另一种方式：`url_pattern` user-define 指向 `file://` URI 或者本地文件。但 hook 用的是 `HttpClient`，不支持 file://。
+
+更简单方案：用 `source: system` + `name` 指向本地 dll 路径，但这需要改 pubspec，且 name 是动态库名（会被 DLL loader 加载）。对于 Windows，可以传绝对路径。但改 pubspec 会影响生产构建（system SQLite 不带扩展，比如 FTS/JSON 可能缺失，但不影响测试）。而且改 pubspec 需要谨慎——这是测试环境问题，不应该污染生产。
+
+最干净的方案：利用 hook 的缓存机制——手动把本地 dll 复制成期望的文件名，并且**让 hash 匹配**。但 hash 是硬编码在 asset_hashes.dart 的，不能改（pub cache 只读？其实可写）。
+
+等等，更好的方案：hook 检查 hash 匹配才复用。如果我把本地 dll 放成正确文件名但 hash 不匹配，它会重新下载。
+
+另一个方案：**离线下载** — 用本机的网络代理？GitHub 直连超时。也许可以设置 HTTP_PROXY 到某个可用代理。但环境没有代理。
+
+实际上，最实用的方案：**用环境变量 DART_HOOK_USER_DEFINES 或临时修改 pubspec 的 hooks user_defines 让 source 指向本地 dll**，跑完测试后恢复 pubspec。
+
+但是 `source: system` + name 绝对路径：hod 会生成 `DynamicLoadingSystem(Uri.parse(dylibName))`，运行时 dlopen 该路径。这可用于测试。让我看看是否可以通过 `DART_HOOK_USER_DEFINES` 环境变量注入，避免改 pubspec。
+
+让我查一下 hooks 包如何读取 user_defines。实际上，dart 的 native assets hook 从 pubspec.yaml 的 `hooks.user_defines` 读取。可能有环境变量覆盖。
+
+让我先看看 asset_hashes.dart 中 windows dll 的期望 hash，也许本机某个 dll 就是它（虽然 hash 不同，但可以试试）。
+
+实际上，最可靠的方案：修改 pubspec.yaml 添加 hooks user_defines source: system + name 指向本地 dll 绝对路径，跑测试，然后恢复 pubspec。但这有两个问题：
+1. 改 pubspec 会影响 pubspec.lock / 生产构建
+2. 测试环境临时改生产文件不干净
+
+不过，还有一个更好的思路：**本地 HTTP 服务器提供 dll**。hook 支持 `url_pattern` user-define，我可以在本机起一个 HTTP 服务器，把 dll 放在上面，然后设置 url_pattern 指向 http://localhost:PORT/$FILENAME。但这仍需改 pubspec。
+
+等等，还有一个更简单的方法：**直接用 `sqlite3` 的 FFI 覆写**。在测试里调用 `sqlite3.open` 之前设置 `sqlite3.dll` 到系统 PATH。但 hook 构建阶段就失败了，根本到不了运行阶段。问题在 native asset 构建（hook build.dart），不是运行时加载。
+
+hook 必须成功构建才能跑测试。所以必须让 hook 成功。
+
+选项：
+A. 让 hook 下载成功（需要代理或 GitHub 可达）— 不可行
+B. 让 hook 从本地文件"下载"（url_pattern file:// — HttpClient 不支持）
+C. 让 hook 用 system 库（source: system）— 需改 pubspec
+D. 让 hook 用本地编译（source: source + sqlite3.c）— 需改 pubspec + sqlite3.c 文件 + C 编译器
+E. 让 hook 缓存命中（把正确 hash 的 dll 放到缓存目录）— 需要正确 hash 的 dll
+
+对于 E，我可以查看 asset_hashes.dart 拿到期望 sha256。如果本机 dll 的 hash 恰好是期望的（我之前算的 hash 都不同），那不行。但也许 DSH runtime 的 python sqlite3.dll 不对，还有别的 dll。
+
+让我搜索本机所有 sqlite3.dll 并算 hash 匹配。或者更简单，检查 asset_hashes.dart 的期望 hash。
+
+其实我更倾向于这个方案：hook 缓存机制。下载目录是 `.dart_tool/hooks_runner/shared/sqlite3/build/download-61c94505/`，其中 `61c94505` 可能是某种 hash（不是内容 hash）。文件名应为 `sqlite3.dll`（Windows libraryFileName）。期望内容 hash 在 asset_hashes.dart。
+
+如果我找一个 hash 匹配的本地 dll 就可以。但本机 dll hash 都不同。
+
+方案 C 最实际：临时改 pubspec 加 hooks user_defines source: system，name 用本机 dll 绝对路径，跑测试，然后恢复 pubspec 到原始状态。这是测试基础设施 workaround，最终交付的 pubspec 不变。但需注意测试期间 pubspec 改了会不会影响 analyze 结果——我已经跑过 analyze 了（0 error），跑完测试恢复。
+
+不过，sqlite3 hook 生成的 code asset 是 `DynamicLoadingSystem(Uri.parse(dylibName))`，运行时 Dart 会 `DynamicLibrary.open(绝对路径)`。这可行。但需要确认目录里 dll 的符号完整性（本机 QuarkCloudDrive 的 dll 是完整 SQLite，应该 OK）。
+
+等等 — 是否有更干净的环境变量方式？让我查 hooks 包文档或 dart SDK 里 user_defines 的读取机制。
+
+实际上，我可以用环境变量给 hook build.dart 传参吗？hook build.dart 是 sqlite3 包的，我不能改（pub cache）。但 user_defines 来自 pubspec。Dart 的 hooks 框架从 pubspec.yaml 读取 `hooks.user_defines`。
+
+让我查一下是否有 `DART_HOOK_*` 环境变量。快速 grep flutter/dart SDK。
+
+不过时间考虑，方案 C 最快。让我：
+1. 先读 asset_hashes.dart 看期望 hash（也许本机有匹配的 dll）
+2. 如果没匹配，用方案 C：临时改 pubspec，跑测试，恢复
+
+让我先读 asset_hashes.dart。
+
+实际上还有个关键点：我需要确保测试跑完后 pubspec 恢复原样，这样交付的构建 #70 是干净的（用正常下载的 dll 或 source system?）。但构建 #70 也需要 hook 下载 dll — 如果 GitHub 不通，构建也会失败！
+
+所以这个问题不仅影响测试，也影响构建。必须找到一个持久的解决方案，让构建和测试都能在这个环境跑通。
+
+嗯，那最干净的持久方案是什么？
+
+选项：在 pubspec.yaml 里配置 `hooks.user_defines.sqlite3` 使用本地打包的 dll。但本地 dll 路径是绝对路径，换机器就坏了。不适合提交到项目。
+
+更好：把 dll 复制到项目内（如 `windows/sqlite3.dll` 或 `third_party/`），然后在 pubspec 配置相对路径。但 `source: system` + name 相对路径在运行时是相对于 cwd，不好控制。
+
+或者用 `url_pattern` 指向本地 HTTP 服务器 — 不适合持久。
+
+或者用 `source: system`（不带 name）让系统提供 sqlite3.dll — 但 Windows 默认 PATH 里没有 sqlite3.dll，测试运行时会失败。除非我把 dll 放到 Flutter runner 的输出目录。
+
+让我重新想：这个项目是 Flutter Android app（`flutter build apk`）+ Windows 上 `flutter test`。Android 构建用的是 Android 的 libsqlite3.so（hook 下载 android 版本）— 也会遇到 GitHub 下载失败！所以构建 #70 也受阻。
+
+那么用户之前是怎么跑通 309 测试的？摘要说 analyze 0 error、之前有 309 测试。可能之前 hook 缓存里已经有下载的 dll/so，后来被清理了（tmp 0 字节说明下载中断清空了缓存）。
+
+让我检查 hook 缓存目录，看是否 Android 的 so 还在。也许只有 windows dll 缺失。
+
+让我先看 asset_hashes.dart 和缓存目录的完整结构。同时看用户是否有代理可用（git config、环境）。
+
+其实，让我退一步：用户的验收要求是在这个环境跑通。最实际的持久方案是给 hook 提供一个本地镜像源。
+
+`url_pattern` 支持任意 URL 模板，包括 `http://`。我可以在本机起一个持久的 HTTP 服务（或者用 Python http.server），把所有需要的预编译二进制放在本地目录，命名与 GitHub release 一致（`sqlite3.x64.windows.dll`, `sqlite3.android.x64.so` 等），然后 pubspec 配置 url_pattern 指向本地服务。但本地服务重启后就没了。
+
+或者：hook 的缓存机制。如果我把所有必需的二进制放到 `.dart_tool/hooks_runner/shared/sqlite3/build/download-*/` 且 hash 匹配，hook 就永远不会下载。这是最干净的 — 不改任何项目文件，只是填充构建缓存。问题是要拿到正确 hash 的二进制。
+
+对于 Windows dll：期望 hash 在 asset_hashes.dart。本地 dll hash 不匹配。但我可以从 DSH runtime 或其他地方找到正确版本吗？不太可能。
+
+关键：hash 是 package 作者发布的特定构建产物的 hash，本机没有完全相同的文件。
+
+那么唯一可行的是让 hook 用本地 dll 而不校验 hash。方案：`source: system` 指向本地 dll 路径。
+
+让我看看这个方案在构建 APK 时的表现：
+- Android target: source: system → dlopen('libsqlite3.so')，Android 系统有 libsqlite3.so（API 11+），所以可行！但可能缺少某些扩展符号。sqflite 需要基本 SQLite 功能，系统 libsqlite3.so 应该够用。
+- Windows test: source: system + name 指向本地 dll 绝对路径 → 可行。
+
+但为了跨平台，pubspec 的 name 需要按 OS 映射：
+```yaml
+hooks:
+  user_defines:
+    sqlite3:
+      source:
+        windows: system
+        default: sqlite3  # android 下载? 还是 system
+      name:
+        windows: "D:/.../sqlite3.dll"
+```
+
+Hmm，Android 上 source: system 会 dlopen('libsqlite3.so')，这是系统库，OK。
+
+但这样改 pubspec 是有风险的（生产 app 用系统 SQLite 可能有兼容问题）。不过对于这个项目（社区版题库 app），应该 OK。
+
+实际上，让我先检查：用户是不是真的需要跑 flutter test 和 build apk？验收要求是的。
+
+让我先量化：检查缓存目录里有哪些平台的二进制已经存在。也许 Android 的 so 已经缓存了，只有 Windows dll 缺失。
+
+我先读 asset_hashes.dart 和检查缓存目录。
+
+其实，考虑到时间，我应该并行做几件事：
+1. 读 asset_hashes.dart 看 windows dll 期望 hash 和文件名
+2. 检查 .dart_tool/hooks_runner/shared/sqlite3/build/ 下所有缓存文件
+3. 查看 flutter 版本和 hook 相关的环境变量支持
+
+让我开始。
+
+实际上还有一个更聪明的方案：hook 的 `_fetchFromSource` 使用 `HttpClient`，而 `HttpClient` 会 respect `findProxy = HttpClient.findProxyFromEnvironment`。所以如果我设置一个 HTTP 代理环境变量指向一个本地代理，代理可以把请求转发到本地文件。但搭建代理太复杂。
+
+还是先看看有什么现成的。让我读 asset_hashes.dart 和检查缓存。
+
+[assistant • read]
+{"file_path":"C:\\Users\\guosu\\AppData\\Local\\Pub\\Cache\\hosted\\pub.flutter-io.cn\\sqlite3-3.9.3\\lib\\src\\hook\\asset_hashes.dart"}
+
+[tool • read]
+<acp tokens="1.5K" type="read" time="2026-12-16 16:32:53">m64034</acp>
+<path>C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\sqlite3-3.9.3\lib\src\hook\asset_hashes.dart</path>
+<type>file</type>
+<content>
+1: // This file contains hashes of SQLite binaries downloaded by the default hook.
+2: // For tests, it is replaced with actual assets. For releases, a pre-release
+3: // check asserts it's up-to-date.
+4: //
+5: // Generated by tool/write_asset_hashes.dart
+6: 
+7: // dart format off
+8: // ignore: unnecessary_nullable_for_final_variable_declarations
+9: const String? releaseTag = 'sqlite3-3.9.3';
+10: 
+11: const Map<String, String> assetNameToSha256Hash = {
+12:   'libsqlcipher.arm.android.so': 'd0bc841f7fcc6cc2b3945e9ebf191b51ac3884a5aa3f76a11f48e9e7bfc12db0',
+13:   'libsqlcipher.arm.linux.so': 'e28355096e8ec5f4636c0433c3b57bcb9af6d1da6ba412a8f61d2c94c7d2f1e9',
+14:   'libsqlcipher.arm64.android.so': 'f2e72af9221afd5970027dcabb1d0da21f862cf4044ae03d7910a1ed3d9a3691',
+15:   'libsqlcipher.arm64.ios.dylib': '0bbe3f2c780e2561625af20df1cf4b873ad8f9af26b7de3d8cdc406aa057ca84',
+16:   'libsqlcipher.arm64.ios_sim.dylib': '67c77d9ce94e9c871e73e136af787b0fb59a1a6dc2af41ef59a5e7041749c084',
+17:   'libsqlcipher.arm64.linux.so': '2c0af5e8c63a7548f6472c183b8900fd453e6b51f2790656716a5e86f8afe6db',
+18:   'libsqlcipher.arm64.macos.dylib': '082676a0b3ff8384a0314ee45ae5a92d3d82e5366aedbd94262e11f0920ce5d6',
+19:   'libsqlcipher.ia32.android.so': '67a58410475d9b8752a475be3cc2658bee7be5af714ee6c112549bc825aa8b2e',
+20:   'libsqlcipher.ia32.linux.so': 'ac19e90f5cd337da22ec1e6447e016ff033ef257be3878863fc66d23bd2d9770',
+21:   'libsqlcipher.riscv64.linux.so': '8ba1db33c56d775d7420f51e0771f798d5314d03fa49db33363d52def18ca554',
+22:   'libsqlcipher.x64.android.so': '93d5c6c3a0fd23692c4ad7cf347c1599471d784ee28d37df4e2cdd00757aea55',
+23:   'libsqlcipher.x64.ios_sim.dylib': '6ba9841ed7ae95030b5b3880841bc7a47a3f6497e571c24bcf661c359a944f43',
+24:   'libsqlcipher.x64.linux.so': '6389fa5b97a158de4186c7cafeee12b256436e929f0a933e74bd6db9c100cc0c',
+25:   'libsqlcipher.x64.macos.dylib': '74dbc8e878b054d07385d8e0652eb5df96eb3795319861362d63d22f97787e35',
+26:   'libsqlite3.arm.android.so': 'f7dc0c1630c36d53721d5624715acbd882f5177ff75d8821aea15b8f1d8717e8',
+27:   'libsqlite3.arm.linux.so': 'a207620389898b0ac64184a9c0838955fe0dbe48dbfe58811644cc9ffc2fedfe',
+28:   'libsqlite3.arm64.android.so': 'e4355d77ffdf11117f63fdb1fcec266d93218ea5d9b85ede9d50be8c39cdaff2',
+29:   'libsqlite3.arm64.ios.dylib': 'c88448636ed2f339d14cbfc25f0e63036454fc99751f6b3c086a01c66e21b1c1',
+30:   'libsqlite3.arm64.ios_sim.dylib': '7c9859e4c60188782b83009028632f97b7d13830c92e9e9ecd3fd2c53aea2678',
+31:   'libsqlite3.arm64.linux.so': '4ea9dfc1f6eb9381ee92fefbca86c0d8beeba20799c948e8847ca2331ed53fb0',
+32:   'libsqlite3.arm64.macos.dylib': '82e25f505137c46ba82c86e091d431089faa682a4189fe9c45af49c72ae9c34c',
+33:   'libsqlite3.ia32.android.so': 'b8fdd3d3662c173ee978cd7e331086f27eddd05e1a9c5b0d992b7dfedcfcead8',
+34:   'libsqlite3.ia32.linux.so': 'be80bce9125799f57295d0e316a08daafd588ac59dd7fcbf14e98f698cedd19e',
+35:   'libsqlite3.riscv64.linux.so': 'bf5ddbbe7d2ade5e21cec6a1122572e4882312f7d421647e4c7f36bd8546ceff',
+36:   'libsqlite3.x64.android.so': 'e34495f9fd603f8a273e7d80e14cf529ab25959b06dea2c1bbbcd1f584b01345',
+37:   'libsqlite3.x64.ios_sim.dylib': 'd96a71d509903a39ae0655c84b82bb18b2b67cad3a3c61bb430db0044a7c913e',
+38:   'libsqlite3.x64.linux.so': '0a65852703763619a7a34633b4959b3b86c4103804a4dfe4e8b27b5de1c0647b',
+39:   'libsqlite3.x64.macos.dylib': '4ad83afe9708ce860a62b48bd8925e65144b4bd9282e7083b0a2877dcefbac57',
+40:   'libsqlite3mc.arm.android.so': 'ecc9e16d2c7150d618e7726cf49458ee3257a3070333ac4580f0a6e023f21174',
+41:   'libsqlite3mc.arm.linux.so': '80a7a117c4b2df795027aa037f45c7142bfbe424b76e9269eec0754b07e159e1',
+42:   'libsqlite3mc.arm64.android.so': 'a50c9218cfae18d6e182c485e9cdc3c2f932ae6ff3d508bd4578d432c23f6e89',
+43:   'libsqlite3mc.arm64.ios.dylib': '5fff7429fbc1fe96e23d459a6cd4342a42578a9c1573d8ba5d1d92a49c79df5b',
+44:   'libsqlite3mc.arm64.ios_sim.dylib': 'ac99e58e024c6e4da470f4a7b5875de7fb95ac77ea40063372d2e005d96c0811',
+45:   'libsqlite3mc.arm64.linux.so': '4b6e0de539435d113567fb0dcf1b13396579b132b61f86f018490b63014381ee',
+46:   'libsqlite3mc.arm64.macos.dylib': '034893f49eee55c66901fb64899f84b3393a6b4c95d8268325ee604ea561573c',
+47:   'libsqlite3mc.ia32.android.so': '51267424c78e9dc2e6206230f847b71442ee8ad3a81f91999e5fa05f62da781b',
+48:   'libsqlite3mc.riscv64.linux.so': '0410c78f98213137e77c2655580e98d657c1d033237a9571b061bcc7099f0b94',
+49:   'libsqlite3mc.x64.android.so': 'fd0fe272248899de1289321b87906af3d0c96b9d95800e5ac21a5b470db7ae89',
+50:   'libsqlite3mc.x64.ios_sim.dylib': '580b6bf25d47e7e26304e5f81184cfb7af9e94521a90ffea0274b4d5fa5ae9ab',
+51:   'libsqlite3mc.x64.linux.so': '9daf91d464f02287f350f690ff1006087ee39e7233bf9408511348da791d9874',
+52:   'libsqlite3mc.x64.macos.dylib': '6f496911e40116edb858916f176b03b97637de6332154b960703f39be12fb10f',
+53:   'sqlcipher.arm64.windows.dll': '71edaef845d054a9beacad673309a4427296c2d4c8f7b515f04f09287f8507f2',
+54:   'sqlcipher.ia32.windows.dll': '41dafed4aad2634781c62070d828eb50b55210b1f103944b255a5032f8b887bc',
+55:   'sqlcipher.x64.windows.dll': 'c69b569833ba604280c40f7a5dd1e70f03ed00877b99380d63496bf805683c72',
+56:   'sqlite3.arm64.windows.dll': '7a3835966cb35cc707bc03b01027ed83822da48d434cffd2f58ee3f8bb224e9e',
+57:   'sqlite3.debug.wasm': '58c03814ad536d9431122bc5f77b5c9080f4331a790d22877e5e20ed88172ada',
+58:   'sqlite3.ia32.windows.dll': 'fad7015a34b585b5bf1c76b34aaa09fe4bf82bf144aa9fb75dbd2c6f8275441d',
+59:   'sqlite3.wasm': 'e7451780e78c56ff864fe9317a0fbcd6aeb2e8de3beba7f5efd963202f7ec3d9',
+60:   'sqlite3.x64.windows.dll': '61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292',
+61:   'sqlite3mc.arm64.windows.dll': 'f128309827ade5537252f426040244b39fb07bc7922ff82393b645f0183690f6',
+62:   'sqlite3mc.ia32.windows.dll': '1b8f477bada7d6593f589176c173a518d1cfa24768509179b4b8047dc6b9eab2',
+63:   'sqlite3mc.wasm': '92f4d05a91b3a89b6d68720cd16c46c1a455c23f4a5c2e447259ed84c168bb2f',
+64:   'sqlite3mc.x64.windows.dll': 'de599e3a3f417da5d562ffa822bb82925b1931f6d2d4aa07a685e80c0e85da3f',
+65: };
+
+(End of file - total 65 lines)
+</content>
+
+[assistant]
+sqlite3.x64.windows.dll 的期望 SHA256 是 `61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292`，而缓存目录名是 `download-61c94505`——正好是 hash 的前 8 位。那么缓存目录应该是：
+
+`.dart_tool/hooks_runner/shared/sqlite3/build/download-61c94505/sqlite3.dll`
+
+让我确认一下目录结构。之前找到的是 `download-61c94505/sqlite3.dll.tmp`（0 字节），所以下载中断了。
+
+关键洞察：hook 会用 sha256 校验缓存文件。如果我能把期望 hash 的 DLL 放到缓存目录，hook 就会复用它。但本机可用的 DLL 的 hash 都不匹配：
+- QuarkCloudDrive 7.6.0.834: 2C19BA7A...
+- QuarkCloudDrive 7.6.2.836: A7D9077F...
+- DSH Python: 2F35DED2...
+
+都不匹配 61c94505...
+
+所以无法通过 hash 校验。除非我修改 pubspec.yaml 使用 `source: system` 让 hook 不去下载，而是用系统 DLL。
+
+方案：
+1. 在 pubspec.yaml 里加 `hooks: user_defines: sqlite3: source: system` —— 但这会影响生产构建（APK 用的是 Android 的 libsqlite3.so，system 模式在 Android 上会用系统的 libsqlite3.so，这个是可用的；但 iOS 上 system 模式会 dlopen libsqlite3.dylib，系统也有）。不过用户明确说不要让测试配置污染生产构建吗？让我回想一下用户的约束。
+
+用户约束里没有明确说不能改 pubspec.yaml。但改 pubspec.yaml 会影响所有平台，风险大。
+
+2. 更干净的方案：只给测试临时加环境变量或临时改 pubspec.yaml，跑完测试再恢复。但这需要谨慎。
+
+3. 最优方案：找到期望 hash 的 DLL。让我搜索整个磁盘看是否有匹配 `61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292` 的文件。
+
+其实还有一个方向：native assets hook 支持环境变量覆盖 user_defines。让我查一下 hooks 包的文档。
+
+实际上，Dart 的 native assets hook 的 user_defines 是通过 `package:hooks` 的 `BuildInput.userDefines` 传入的，来源是 pubspec.yaml。有没有环境变量覆盖？让我查一下 dart SDK 的 hooks 实现。
+
+不过，更实际的思路：用户要的是"flutter test 全绿 + 构建 #70"。构建 #70 是 Android APK，Android 构建也需要下载 sqlite3 的 android so（libsqlite3.x64.android.so 等），同样会遇到网络问题！之前构建成功过（build #69），说明之前网络可用或者缓存存在。
+
+让我检查一下 .dart_tool/hooks_runner/shared/sqlite3/build/ 下有哪些缓存目录，也许 Android 的 so 已经缓存了，只是 Windows 的 dll 缺失（因为之前只在 Windows 跑过 analyze 没跑 test？不对，之前跑过 309 个测试全绿，说明 Windows dll 曾经存在）。
+
+等等——之前 309 个测试全绿是在什么环境下？可能是在网络可用时跑的，或者缓存目录被清理了。现在缓存目录只有 0 字节 tmp，说明下载失败后残留。
+
+关键问题：能不能从其他缓存位置找到这个 DLL？让我全盘搜索 hash 匹配的 DLL。
+
+另外一个思路：既然 `sqlite3.x64.windows.dll` 的 hash 前 8 位是 `61c94505`，缓存目录就是 `download-61c94505/`。我可以：
+- 用一个已知good的 sqlite3.dll（比如 DSH runtime 的），重命名到缓存目录，但 hash 不匹配会被拒绝。
+- 除非我同时修改 `asset_hashes.dart` 里的 hash 为该 DLL 的实际 hash——这是修改 pub cache，属于本机环境 workaround，不污染项目代码。但这样构建 APK 时用的是 Android 的 so，不受影响；测试用 Windows DLL，用修改 hash 后的本地 dll。这个方案可行但改 pub cache 有点脏。
+
+不过等等，还有一个更干净的：hook.md 提到 `url_pattern` user-define。可以设置成一个本地 HTTP 服务器地址？需要起服务，麻烦。
+
+或者用 `source: system` + `name` 指向本地 DLL 绝对路径，这个可以通过 pubspec.yaml hooks 配置。但需要改项目 pubspec。
+
+让我再想想：其实最简单的是——用户环境里 GitHub 超时，但可能有其他镜像可访问。比如 pub.flutter-io.cn 是可访问的（pub cache 来自这里）。sqlite3 的二进制在 GitHub release，但也许有镜像。
+
+或者，检查是否有 git proxy / 代理配置。之前没有代理环境变量。
+
+让我先全盘搜索是否有 hash 匹配的 DLL 文件，这是最快的验证。同时也检查 .dart_tool/hooks_runner/shared/sqlite3/ 的完整结构。
+
+我还需要考虑：用户的核心交付是"analyze 0 error/warning、309+新增全绿、构建 #70 递增、两份文件真机复测日志"。测试全绿是硬要求。所以我必须解决 sqlite3.dll 问题。
+
+最稳妥的方案，我认为是：
+1. 在 pubspec.yaml 添加 `hooks: user_defines: sqlite3: source: system` 让 hook 不下载，用系统 DLL。但 Windows 系统 PATH 里没有 sqlite3.dll，测试运行时会 dlopen 失败。
+
+2. 修改 pub cache 的 asset_hashes.dart + 放一个本地 DLL 到缓存目录。这纯粹是本机环境修复，不改项目文件。测试用 Windows DLL 能加载。构建 APK 用 Android so 不受影响（Android so 是否缓存？需要检查）。
+
+让我先检查缓存目录和搜索 DLL。
+
+实际上方案 2 有个问题：pub cache 通常是只读的？不，在 Windows 上 pub cache 在用户目录，是可写的。而且这是本机 workaround，不影响项目交付。
+
+但更优雅的方案：Dart 3.11+ hook 支持 `url_pattern`，也许支持 `file://` URI？HttpClient.getUrl 不支持 file:// scheme。所以不行。
+
+让我看看能不能通过环境变量设置 user_defines。查 hooks 包文档。
+
+实际上，先做最有信息量的事：全盘搜索 hash 匹配的 DLL + 检查缓存目录结构。如果找到匹配文件，直接复制过去就行。让我用 fsutil 或 Get-FileHash 搜索常见位置。
+
+等等，我突然意识到一个更简单的事实：缓存目录 `download-61c94505` 说明 hash 前 8 位。如果我放一个 DLL 进去，hook 会计算它的 sha256 并与 `61c94505a71d...` 比较。不匹配就重新下载。所以必须有精确匹配的 DLL。
+
+本机 DLL 的 hash 都不匹配。所以只能改 asset_hashes.dart 或用 source: system。
+
+让我采用改 pub cache 的方案，但要先确认这个 DLL 能用于测试（导出 sqlite3_open_v2 等符号）。DSH Python 的 sqlite3.dll 应该导出标准符号。QuarkCloudDrive 的也是。
+
+不过，还有一个考虑：测试里用的是 sqflite_common_ffi，它调用 sqlite3.open 等，需要标准符号。DSH Python 的 DLL 应该 OK。
+
+好，让我先检查缓存目录结构，然后决定。
+
+实际上，我更倾向于一个更干净、不碰 pub cache 的方案：在项目里放一个本地测试用的 hook 配置，通过环境变量 `DART_HOOK_USER_DEFINES` 或类似机制。让我快速查一下 hooks 包是否支持环境变量覆盖。
+
+让我搜索 dart-sdk 的 hooks 实现。
+
+时间考虑：我已经花了很多步在上下文管理上。让我高效地并行做几件事：
+1. 检查缓存目录结构
+2. 搜索 dart SDK 中 hooks user_defines 的环境变量支持
+3. 全盘搜索匹配 hash 的 DLL
+
+然后再决定方案。
+
+实际上，我可以问用户，但用户已经给了明确约束和验收标准，我应该自己解决。
+
+让我先检查缓存和 dart hooks 环境变量。
+
+关于全盘搜索 hash：用 Get-ChildItem -Recurse 搜 sqlite3*.dll 然后算 hash，可能很慢。但限定几个常见目录。
+
+让我并行执行。
+
+[assistant • pwsh]
+{"description":"Inspect sqlite3 hook cache dir structure","command":"$root='D:\\DSH\\TillRoads\\tillroad_app\\.dart_tool\\hooks_runner\\shared\\sqlite3'; Get-ChildItem -Path $root -Recurse -Force -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 260","timeoutMs":60000}
+
+[tool • pwsh]
+<acp tokens="207" type="pwsh" time="2026-12-16 16:33:14">m64037</acp>
+
+FullName                                                                                                     Length
+--------                                                                                                     ------
+D:\DSH\TillRoads\tillroad_app\.dart_tool\hooks_runner\shared\sqlite3\build                                         
+D:\DSH\TillRoads\tillroad_app\.dart_tool\hooks_runner\shared\sqlite3\.lock                                   170   
+D:\DSH\TillRoads\tillroad_app\.dart_tool\hooks_runner\shared\sqlite3\build\196c15e30a                              
+D:\DSH\TillRoads\tillroad_app\.dart_tool\hooks_runner\shared\sqlite3\build\download-61c94505                       
+D:\DSH\TillRoads\tillroad_app\.dart_tool\hooks_runner\shared\sqlite3\build\download-61c94505\sqlite3.dll.tmp 0     
+
+
+
+
+
+[assistant]
+Hook 的缓存路径是 `input.outputDirectoryShared.resolve(library.dirname)`，其中 dirname 基于 hash 前 8 位 `61c94505`。缓存的 dll 文件名是 `sqlite3.dll`（fileName = targetOS.libraryFileName(library.type.basename, DynamicLoadingBundled())），basename 为 `sqlite3`，所以 windows 下是 `sqlite3.dll`。
+
+期望的 sha256 是 `61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292`。
+
+我手头没有 hash 匹配的 dll。但我可以让 hook 从本地文件"下载"。方法：`url_pattern` user-define，配置为 `file:///...`？但 hook 用 `HttpClient().getUrl(uri)`，不支持 file:// scheme。
+
+另一个方法：hook 的 `PrecompiledFromGithubAssets._fetchFromSource` 用 `url_pattern` 替换 `$RELEASE_TAG` 和 `$FILENAME`。url_pattern 默认是 `https://github.com/simolus3/sqlite3.dart/releases/download/$RELEASE_TAG/$FILENAME`。我们可以设置 url_pattern 指向本地 HTTP 服务器？但那需要用户配置 pubspec.yaml，会污染项目。
+
+更简单的方法：hook 直接用缓存机制。如果缓存文件存在且 sha256 匹配，就直接复用。但手头 dll 的 hash 不匹配预期的。
+
+不过，我可以用一个技巧：hook 代码会检查 `library.contentSha256Hash`，这是从 `asset_hashes.dart` 里读的。如果我在本地放一个 dll，并临时修改 pub cache 里的 `asset_hashes.dart` 让期望 hash 等于本地 dll 的 hash，那 hook 就会从缓存复用。但这会污染 pub cache（临时后可以恢复）。
+
+或者，更简洁：用 `url_pattern` user define 指向本地文件服务器，或者干脆用 `source: system` + `name` 指向本地 dll 路径，通过 pubspec.yaml 的 `hooks.user_defines.sqlite3` 配置。但改 pubspec.yaml 会污染项目文件（虽然可以设置成提交的配置，但生产构建不能用 system 模式）。
+
+不过等等——最干净的方案：hook 的下载路径是 `input.outputDirectoryShared` = `.dart_tool/hooks_runner/shared/sqlite3/build/download-61c94505/sqlite3.dll`。如果我把本地 dll 复制成 `sqlite3.dll`（去掉 .tmp），hook 会检查 sha256。虽然不匹配，但 hook 会重新下载。所以单纯复制没用。
+
+除非……我临时改 pub cache 的 `asset_hashes.dart` 里的 `sqlite3.x64.windows.dll` hash 为本地 dll 的 hash，然后 hook 缓存命中。测试完再恢复 pub cache。这是可行的，且不动项目文件。但改 pub cache 里 package 的源文件，Flutter 可能会有校验（pub cache 文件校验？pubspec.lock 有 hash，但源文件改动不会导致重新下载）。
+
+实际上更简单：sqlite3 的 hook 有 `user_defines` 支持环境变量吗？看 hook.md，user_defines 是在 pubspec.yaml 里配的。不过 hooks 包可能支持 `DART_HOOK_USER_DEFINES` 环境变量？让我查一下。
+
+其实还有一个更简单的方案：不让 flutter test 触发 native asset hook。sqlite3 只在 sqflite_common_ffi 测试里用。但 hook 是 package 级别的，`flutter test` 会为整个项目跑 hook。
+
+让我看看，之前 309 测试是怎么跑的？用户说之前 309 测试全绿。说明之前 sqlite3.dll 是能下载的（网络当时可用），缓存被清了（.dart_tool 被清理？）。现在网络不行了。
+
+最实用的方案：临时给用户环境补一个本地 hook 配置，通过修改 pubspec.yaml 添加 `hooks: user_defines: sqlite3: source: system, name: <本地dll路径>`，跑测试，然后恢复 pubspec.yaml。这样不动生产代码。
+
+不过 name 指向绝对路径，在 Windows 下 `LookupSystem` 会用 `p.isAbsolute(name)` 判断，绝对路径直接传给 dlopen。测试时 dll 会被 dlopen 加载，导出符号需要匹配。QuarkCloudDrive 的 dll 版本可能较老，导出符号可能不全（比如 session 扩展），但基础的 sqlite3_* 符号应该有。
+
+不过有个风险：`asset_hashes.dart` 里期望的 hash 不匹配，但 source:system 模式不走下载。
+
+让我先试试这个方案。先备份 pubspec.yaml，添加 hooks 配置，指向 DSH runtime 的 python sqlite3.dll（1618416 字节，可能版本较新），跑测试，然后恢复。
+
+等等，还有一个更干净的方案 —— 环境变量！Dart hooks 支持 `DART_HOOK_USER_DEFINES` 吗？让我查一下 hooks 包的文档。
+
+实际上，Flutter 的 native assets 支持通过 `--dart-define` 传递？不，那是编译时 define。
+
+让我看看 hooks 包怎么读 user_defines。看 sqlite3 的 `SqliteBinary.forBuild`。让我读 description.dart 开头部分。
+
+[assistant • read]
+{"file_path":"C:\\Users\\guosu\\AppData\\Local\\Pub\\Cache\\hosted\\pub.flutter-io.cn\\sqlite3-3.9.3\\lib\\src\\hook\\compile\\description.dart","offset":1,"limit":130}
+
+[tool • read]
+<acp tokens="1.3K" type="read" time="2026-12-16 16:33:30">m64040</acp>
+<path>C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\sqlite3-3.9.3\lib\src\hook\compile\description.dart</path>
+<type>file</type>
+<content>
+1: import 'dart:convert';
+2: import 'dart:io';
+3: import 'dart:typed_data';
+4: 
+5: import 'package:code_assets/code_assets.dart';
+6: import 'package:crypto/crypto.dart';
+7: import 'package:hooks/hooks.dart';
+8: import 'package:meta/meta.dart';
+9: import 'package:path/path.dart' as p;
+10: 
+11: import '../assets.dart';
+12: import '../asset_hashes.dart';
+13: import '../utils.dart';
+14: 
+15: /// Possible sources to obtain a `libsqlite3.so` (or the equivalent for other
+16: /// platforms).
+17: sealed class SqliteBinary {
+18:   static SqliteBinary forBuild(BuildInput input) {
+19:     final userDefines = input.userDefines;
+20: 
+21:     PrecompiledFromGithubAssets fromGitHub(LibraryType type) {
+22:       final pattern =
+23:           userDefines['url_pattern'] as String? ??
+24:           PrecompiledFromGithubAssets.defaultUrlPattern;
+25: 
+26:       return PrecompiledFromGithubAssets(type, urlPattern: pattern);
+27:     }
+28: 
+29:     String resolvePath({required Uri base, required String path}) {
+30:       return p.isAbsolute(path) ? path : base.resolve(path).toFilePath();
+31:     }
+32: 
+33:     List<String> resolvedPaths(String key) {
+34:       final baseUri = userDefines.baseUri([key]);
+35:       final value = (userDefines[key] as List?)?.cast<String>() ?? const [];
+36: 
+37:       if (baseUri == null) return value;
+38:       return [for (final path in value) resolvePath(base: baseUri, path: path)];
+39:     }
+40: 
+41:     final targetOS = input.config.code.targetOS;
+42: 
+43:     // `source` and `name` are either a string or a map from target OS names
+44:     // (or `default`) to strings.
+45:     String? forTargetOS(String key) {
+46:       final value = userDefines[key];
+47:       final resolved = value is Map
+48:           ? value[targetOS.name] ?? value['default']
+49:           : value;
+50: 
+51:       return switch (resolved) {
+52:         null => null,
+53:         final String string => string,
+54:         _ => throw ArgumentError.value(
+55:           value,
+56:           key,
+57:           'Expected a string or a map of strings',
+58:         ),
+59:       };
+60:     }
+61: 
+62:     final source = forTargetOS('source');
+63: 
+64:     switch (source) {
+65:       case null:
+66:       case 'sqlite3':
+67:         return fromGitHub(LibraryType.sqlite3);
+68:       case 'sqlite3mc':
+69:         return fromGitHub(LibraryType.sqlite3mc);
+70:       case 'sqlcipher':
+71:         return fromGitHub(LibraryType.sqlcipher);
+72:       case 'test-sqlite3':
+73:         return PrecompiledForTesting(LibraryType.sqlite3);
+74:       case 'test-sqlite3mc':
+75:         return PrecompiledForTesting(LibraryType.sqlite3mc);
+76:       case 'test-sqlcipher':
+77:         return PrecompiledForTesting(LibraryType.sqlcipher);
+78:       case 'system':
+79:         // For backwards compatibility, before per-OS subkeys were supported.
+80:         final osSpecificNameKey = 'name_${targetOS.name}';
+81: 
+82:         return LookupSystem(
+83:           ((userDefines[osSpecificNameKey] ?? forTargetOS('name') ?? 'sqlite3')
+84:               as String),
+85:         );
+86:       case 'process':
+87:         return SimpleBinary.fromProcess;
+88:       case 'executable':
+89:         return SimpleBinary.fromExecutable;
+90:       case 'source':
+91:         final basePath = userDefines.baseUri(['path']);
+92:         final path = userDefines['path'];
+93: 
+94:         if (basePath == null || path == null) {
+95:           throw ArgumentError('Using source: source requires a path key');
+96:         }
+97: 
+98:         return CompileSqlite(
+99:           sourceFiles: switch (path) {
+100:             final String path => [resolvePath(base: basePath, path: path)],
+101:             final List<Object?> paths => [
+102:               for (final path in paths)
+103:                 resolvePath(base: basePath, path: path as String),
+104:             ],
+105:             _ => throw ArgumentError.value(
+106:               path,
+107:               'path',
+108:               'Should be a string or a list of strings',
+109:             ),
+110:           },
+111:           defines: CompilerDefines.parse(
+112:             userDefines,
+113:             input.config.code.targetOS,
+114:           ),
+115:           additionalIncludes: resolvedPaths('additional_includes'),
+116:           additionalFlags:
+117:               (userDefines['additional_flags'] as List?)?.cast() ?? const [],
+118:           additionalLibraryDirectories: resolvedPaths(
+119:             'additional_lib_directories',
+120:           ),
+121:           additionalLibraries:
+122:               (userDefines['additional_libraries'] as List?)?.cast() ??
+123:               const [],
+124:         );
+125:       default:
+126:         throw ArgumentError.value(
+127:           source,
+128:           'source',
+129:           'Unknown source. Must be sqlite3, sqlite3mc, system, process or '
+130:               'executable',
+
+(Showing lines 1-130 of 603. Use offset=131 to continue.)
+</content>
+
+[assistant]
+关键发现：`SqliteBinary.forBuild` 通过 `input.userDefines` 读取用户自定义配置。userDefines 来自 `pubspec.yaml` 的 `hooks.user_defines.sqlite3` 配置，但我也可以尝试通过环境变量 `DART_HOOK_USER_DEFINES` 之类的注入。
+
+更简单的方案：直接把本地 DLL 放到缓存目录，文件名正确（下载路径是 `download-61c94505/sqlite3.dll`，hook 检查 sha256 是否匹配 `61c94505a71d0517...`）。但我手头的 DLL hash 都不匹配（`2C19BA7A...`, `A7D9077F...`, `2F35DED2...`），所以 hook 会认为缓存不匹配，尝试重新下载。
+
+关键洞察：我可以修改 pubspec.yaml，临时添加 user_defines 配置 `source: system` + `name: <本地 dll 路径或名称>`，跑测试，然后恢复 pubspec.yaml。但这会污染项目文件。
+
+更干净的方案：通过环境变量注入 user_defines。让我查一下 hooks 包怎么读取 userDefines。
+
+实际上，还有一个更干净的方案：hook 下载路径是 `input.outputDirectoryShared.resolve(library.dirname)`，其中 dirname 是 `download-61c94505`（hash 前 8 位）。文件名是 `sqlite3.dll`。如果我能让 hook 认为缓存文件 hash 正确……
+
+等等，看代码：`downloadIntoOutputDirectoryShared` 检查：
+```dart
+final downloadedFile = File(p.join(dir.path, fileName));
+if (downloadedFile.existsSync()) {
+  final expectedHash = library.contentSha256Hash;
+  final actualHash = await downloadedFile.openRead().transform(sha256).first;
+  if (actualHash.toString() == expectedHash) {
+    return downloadedFile;  // 复用
+  }
+}
+```
+所以缓存文件 hash 必须精确匹配 `61c94505a71d0517...`。
+
+手头 DLL：
+- QuarkCloudDrive 7.6.0.834: `2C19BA7A...`
+- QuarkCloudDrive 7.6.2.836: `A7D9077F...`
+- DSH python: `2F35DED2...`
+
+都不匹配。所以缓存复用行不通，除非改 asset_hashes.dart（在 pub cache 里，不该改）。
+
+方案：用 user_defines 让 hook 用本地 DLL。查 dart hooks 是怎么读 userDefines 的——可能是 pubspec.yaml 里的 `hooks.user_defines`，也可能支持环境变量。
+
+让我搜索 hooks 包的文档。
+
+实际上，还有一个更简单粗暴但有效的方案：**临时改 pubspec.yaml 加 hooks.user_defines.sqlite3.source=system + name=<本地 dll 绝对路径>，跑完测试后恢复**。这不污染最终交付（我会恢复），而且能验证测试。
+
+但是等等——`flutter test` 跑的是 VM，需要 sqlite3.dll 在运行时能被 dlopen。如果用 `source: system` + 绝对路径 `name: D:\Program Files\...\sqlite3.dll`，`LookupSystem.resolveLinkMode` 会用 `DynamicLoadingSystem(Uri.parse(dylibName))`，其中 dylibName 是绝对路径（因为 `p.isAbsolute(name)` 为 true）。这样跑测试时 dart VM 会 dlopen 那个绝对路径的 DLL。
+
+不过有个问题：`sqlite3` 包对 system DLL 有符号检查（比如 `sqlite3_column_table_name` 等），如果本地 DLL 缺少某些符号，运行时会报错。QuarkCloudDrive 的 DLL 应该完整。
+
+还有 `sqflite_common_ffi` 用的是 `sqlite3` 包的 open，需要 DLL 支持基本功能。应该没问题。
+
+但更稳妥的是用 `source: sqlite3` + `url_pattern` 指向本地文件？不行，url_pattern 必须是 http(s) URL，HttpClient.getUrl 不支持 file://。
+
+或者用 `url_pattern` 指向本地 HTTP 服务器？太复杂。
+
+最简单可靠：**临时改 pubspec.yaml 的 hooks.user_defines**，跑完恢复。让我先确认 hooks 的 user_defines 格式。从 hook.md：
+```yaml
+hooks:
+  user_defines:
+    sqlite3:
+      source: system
+      name: ...
+```
+这是写在**根目录 pubspec.yaml**里的。测试完恢复即可。
+
+但是！改 pubspec.yaml 会触发 pub get / hooks 重建。而且如果改成 system，本机根本没装 sqlite3 到系统路径。得用绝对路径 name。
+
+让我试试。先备份 pubspec.yaml。
+
+不过，在动手前，我应该先确认用户的意图和当前任务状态。让我看看 todo 和最近的上下文。刚才 compress 提到验收标准是 analyze 0 error/warning、309+测试全绿、build #70 递增。现在 analyze 已达标，测试卡在 sqlite3 下载。
+
+其实还有一个非常干净的方案：**手动提供正确 hash 的 DLL**。Hash `61c94505...` 是官方 release 的 DLL。我手上没有这个确切文件，但 QuarkCloudDrive 的 DLL 可能是从官方源码编译的，功能上等价。问题是 hash 校验。
+
+我可以在 pub cache 里**临时**改 `asset_hashes.dart` 的 hash 值为本地 DLL 的 hash，同时把本地 DLL 复制到缓存目录 `sqlite3.dll`。这样 hook 校验通过，直接用本地 DLL。跑完测试后恢复 pub cache 文件。这比改项目 pubspec.yaml 更好（不污染项目），但改了全局 pub cache（影响其他项目？只影响这个 sqlite3 版本，且我会恢复）。
+
+不过 pub cache 是共享的，改了可能影响别的项目。但恢复就行。而且 pub cache 文件可能有只读属性。
+
+嗯，让我权衡：
+- 方案 A：临时改项目 pubspec.yaml（source: system + 绝对路径 name），跑完恢复。影响范围小（只这个项目），但要小心恢复。
+- 方案 B：临时改 pub cache 的 asset_hashes.dart + 放 DLL 到缓存，跑完恢复。影响全局 pub cache。
+
+方案 A 更可控。但要注意：`source: system` 会让 hook 不做下载，直接生成 DynamicLoadingSystem code asset，运行时 dlopen 绝对路径 DLL。测试时 dart VM 会加载这个 DLL。应该可行。
+
+让我先备份 pubspec.yaml 并查看当前内容。
+
+其实等等，我还要考虑：用户要求的是生产构建（build #70）也要成功。build apk 是 Android 目标，用的是 `libsqlite3.x64.android.so` 之类，不是 Windows DLL。所以 build apk 应该不受 Windows DLL 下载影响？但 hook 会为 Android 下载 android 的 .so，同样需要 GitHub 网络！所以 build #70 也会卡在下载 libsqlite3.android.so。
+
+嗯，这是个更大的问题。让我先测试 build 是否也失败。不过 build 需要 Android SDK/gradle，可能更慢。
+
+先聚焦测试。让我看看是否已有 android 的所以及 pubspec 当前内容。让我读 pubspec.yaml。
+
+实际上，我怀疑之前 309 个测试是在有网环境下跑通的，现在网络突然不通了（GitHub 超时）。用户可能也知道这个环境限制。
+
+让我检查是否有其他代理可用，或者 GitHub 是否通过其他域名可达。刚才 `github.com` 超时。试试其他镜像。
+
+不过更实际的是：我应该向用户报告这个环境阻塞，并给出解决方案，而不是无限期地尝试。但用户的四条硬约束里明确要求测试全绿作为验收，所以我应该尽力解决。
+
+让我尝试方案 A：临时改 pubspec.yaml 让 hook 用本地 DLL。先读 pubspec.yaml。
+
+实际上，我突然想到一个更简单的：hook 的 userDefines 可能可以通过**环境变量**传递！很多 Dart hook 工具支持 `DART_HOOK_USER_DEFINES_<PACKAGE>` 环境变量。让我查一下 hooks 包文档。
+
+让我先 context7 查一下 hooks 包的 user_defines 环境变量支持。不过这可能耗时。直接看 pub cache 里的 hooks 包源码更快。让我 grep hooks 包的 userDefines 来源。
+
+[assistant • pwsh]
+{"description":"Locate hooks package userDefines source resolution","command":"$hc = Get-ChildItem 'C:\\Users\\guosu\\AppData\\Local\\Pub\\Cache\\hosted\\pub.flutter-io.cn' -Directory | Where-Object { $_.Name -like 'hooks-*' } | Sort-Object Name -Descending | Select-Object -First 1; \"hooks pkg: $($hc.FullName)\"; grep -r -n \"userDefines\\|user_defines\" \"$($hc.FullName)\\lib\" 2>$null | Select-Object -First 40","timeoutMs":60000}
+
+[tool • pwsh]
+<acp tokens="169" type="pwsh" time="2026-12-16 16:33:49">m64043</acp>
+hooks pkg: C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\hooks-2.2.0
+[stderr]
+grep : 无法将“grep”项识别为 cmdlet、函数、脚本文件或可运行程序的名称。请检查名称的拼写，如果包括路径，请确保路径正确，然后再试一次。
+所在位置 行:1 字符: 356
++ ...  | Select-Object -First 1; "hooks pkg: $($hc.FullName)"; grep -r -n " ...
++                                                              ~~~~
+    + CategoryInfo          : ObjectNotFound: (grep:String) [], CommandNotFoundException
+    + FullyQualifiedErrorId : CommandNotFoundException
+ 
+[exit code: 1]
+
+[assistant • grep]
+{"pattern":"user_defines|userDefines|UserDefine|environment|Environment|HOOK","path":"C:\\Users\\guosu\\AppData\\Local\\Pub\\Cache\\hosted\\pub.flutter-io.cn\\hooks-2.2.0","include":"*.dart"}
+
+[tool • grep]
+<acp tokens="2.1K" type="grep" time="2026-12-16 16:33:53">m64045</acp>
+Found 122 matches
+
+C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\hooks-2.2.0\lib\hooks.dart
+Line 122: /// ## Environment
+Line 124: /// Hooks are executed in a semi-hermetic environment. This means that
+Line 125: /// `Platform.environment` does not expose all environment variables from the
+Line 127: /// cacheable, and do not depend on accidental environment variables.
+Line 129: /// However, some environment variables are necessary for locating tools (like
+Line 130: /// compilers) or configuring network access. The following environment
+Line 155: /// Any changes to these environment variables will cause cache invalidation for
+Line 158: /// All other environment variables are stripped.
+Line 187:         HookInputUserDefines,
+Line 213: export 'src/user_defines.dart'
+Line 214:     show PackageUserDefines, PackageUserDefinesSource;
+
+C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\hooks-2.2.0\lib\src\api\build_and_link.dart
+Line 86: /// `input.userDefines` property.
+Line 88: /// See [HookInput.userDefines] for detailed documentation, configuration
+Line 91: /// ## Environment
+Line 93: /// Build hooks are executed in a semi-hermetic environment. This means that
+Line 94: /// `Platform.environment` does not expose all environment variables from the
+Line 96: /// cacheable, and do not depend on accidental environment variables.
+Line 98: /// However, some environment variables are necessary for locating tools (like
+Line 99: /// compilers) or configuring network access. The following environment
+Line 130: /// Any changes to these environment variables will cause cache invalidation for
+Line 133: /// All other environment variables are stripped.
+Line 146: /// * No environment variables (that are not filtered out) changed.
+Line 163: /// using `input.userDefines.path('key')`), you **must** manually register those
+Line 176: /// even when inputs outside the configuration or environment variables change.
+Line 313: /// `input.userDefines` property.
+Line 315: /// See [HookInput.userDefines] for detailed documentation, configuration
+Line 318: /// ## Environment
+Line 320: /// Link hooks are executed in a semi-hermetic environment. This means that
+Line 321: /// `Platform.environment` does not expose all environment variables from the
+Line 323: /// cacheable, and do not depend on accidental environment variables.
+Line 325: /// However, some environment variables are necessary for locating tools (like
+Line 326: /// compilers) or configuring network access. The following environment
+Line 357: /// Any changes to these environment variables will cause cache invalidation for
+Line 360: /// All other environment variables are stripped.
+Line 373: /// * No environment variables (that are not filtered out) changed.
+Line 390: /// using `input.userDefines.path('key')`), you **must** manually register those
+Line 403: /// even when inputs outside the configuration or environment variables change.
+
+C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\hooks-2.2.0\lib\src\config.dart
+Line 17: import 'user_defines.dart';
+Line 110:   /// the `hooks.user_defines` block.
+Line 113:   /// link hooks from the project's build environment.
+Line 134:   ///   user_defines:
+Line 143:   /// access keys configured under `hooks.user_defines.my_package`. It cannot
+Line 151:   ///     user_defines:
+Line 158:   ///     user_defines:
+Line 167:   ///   user_defines:
+Line 182:   ///     final debugLogging = input.userDefines['enable_debug_logging'];
+Line 185:   ///         'hooks.user_defines.my_package.enable_debug_logging must be a '
+Line 194:   ///     final customAssetUri = input.userDefines.path('custom_asset');
+Line 203:   HookInputUserDefines get userDefines => HookInputUserDefines._(this);
+Line 206: /// The user-defines in [HookInput.userDefines].
+Line 207: final class HookInputUserDefines {
+Line 210:   HookInputUserDefines._(this._input);
+Line 220:   ///   user_defines:
+Line 226:   /// - `input.userDefines['enable_experimental_features']` returns `true`.
+Line 227:   /// - `input.userDefines['optimization_level']` returns `"O3"`.
+Line 264:   ///   user_defines:
+Line 271:   /// final assetsUri = input.userDefines.path('prebuilt_assets_dir');
+Line 296:   (Object, PackageUserDefinesSource)? _findDefine(List<Object> keyPathDefine) {
+Line 297:     final syntaxNode = _input._syntax.userDefines;
+Line 302:     final packageUserDefines = PackageUserDefinesSyntaxExtension.fromSyntax(
+Line 305:     final pubspecSource = packageUserDefines.workspacePubspec;
+Line 306:     final sources = <PackageUserDefinesSource>[];
+Line 359:     PackageUserDefines? userDefines,
+Line 365:     _syntax.userDefines = userDefines?.toSyntax();
+
+C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\hooks-2.2.0\lib\src\test.dart
+Line 15: import 'user_defines.dart';
+Line 41: /// they must be provided via [userDefines]. No other hooks are run, if the hook
+Line 50:   PackageUserDefines? userDefines,
+Line 75:         userDefines: userDefines,
+Line 124:     final keepTempDir = (Platform.environment[keepTempKey] ?? '').isNotEmpty;
+
+C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\hooks-2.2.0\lib\src\user_defines.dart
+Line 13: final class PackageUserDefines {
+Line 15:   final PackageUserDefinesSource? workspacePubspec;
+Line 17:   /// Creates a [PackageUserDefines].
+Line 18:   PackageUserDefines({required this.workspacePubspec});
+Line 22:       'PackageUserDefines(workspacePubspec: $workspacePubspec)';
+Line 25: /// Extension methods for [PackageUserDefines] to convert to and from syntax
+Line 27: extension PackageUserDefinesSyntaxExtension on PackageUserDefines {
+Line 28:   /// Creates a [PackageUserDefines] from a [UserDefinesSyntax] node.
+Line 29:   static PackageUserDefines fromSyntax(UserDefinesSyntax syntaxNode) =>
+Line 30:       PackageUserDefines(
+Line 33:           final o => PackageUserDefinesSourceSyntaxExtension.fromSyntax(o),
+Line 37:   /// Converts this [PackageUserDefines] to a [UserDefinesSyntax] node.
+Line 38:   UserDefinesSyntax toSyntax() {
+Line 39:     final result = UserDefinesSyntax(
+Line 47: /// A source of user-defines in a [PackageUserDefines].
+Line 48: final class PackageUserDefinesSource {
+Line 55:   /// Creates a [PackageUserDefinesSource].
+Line 56:   PackageUserDefinesSource({required this.defines, required this.basePath});
+Line 60:       'PackageUserDefinesSource(defines: $defines, basePath: $basePath)';
+Line 63: /// Extension methods for [PackageUserDefinesSource] to convert to and from
+Line 65: extension PackageUserDefinesSourceSyntaxExtension on PackageUserDefinesSource {
+Line 66:   /// Creates a [PackageUserDefinesSource] from a [UserDefinesSourceSyntax]
+Line 68:   static PackageUserDefinesSource fromSyntax(
+Line 69:     UserDefinesSourceSyntax syntaxNode,
+Line 70:   ) => PackageUserDefinesSource(
+Line 75:   /// Converts this [PackageUserDefinesSource] to a [UserDefinesSourceSyntax]
+Line 77:   UserDefinesSourceSyntax toSyntax() => UserDefinesSourceSyntax(
+
+C:\Users\guosu\AppData\Local\Pub\Cache\hosted\pub.flutter-io.cn\hooks-2.2.0\lib\src\hooks\syntax.g.dart
+Line 140:     required super.userDefines,
+Line 424:     required UserDefinesSyntax? userDefines,
+Line 432:     this.userDefines = userDefines;
+Line 492:   UserDefinesSyntax? get userDefines {
+Line 493:     final jsonValue = _reader.optionalMap('user_defines');
+Line 495:     return UserDefinesSyntax.fromJson(
+Line 497:       path: [...path, 'user_defines'],
+Line 501:   set userDefines(UserDefinesSyntax? value) {
+Line 502:     json.setOrRemove('user_defines', value?.json);
+Line 506:   List<String> _validateUserDefines() {
+Line 507:     final mapErrors = _reader.validate<Map<String, Object?>?>('user_defines');
+Line 511:     return userDefines?.validate() ?? [];
+Line 522:     ..._validateUserDefines(),
+Line 765:     required super.userDefines,
+Line 982: class UserDefinesSyntax extends JsonObjectSyntax {
+Line 983:   UserDefinesSyntax.fromJson(super.json, {super.path = const []})
+Line 986:   UserDefinesSyntax({
+Line 987:     required UserDefinesSourceSyntax? workspacePubspec,
+Line 994:   UserDefinesSourceSyntax? get workspacePubspec {
+Line 997:     return UserDefinesSourceSyntax.fromJson(
+Line 1003:   set _workspacePubspec(UserDefinesSourceSyntax? value) {
+Line 1024:   String toString() => 'UserDefinesSyntax($json)';
+Line 1027: class UserDefinesSourceSyntax extends JsonObjectSyntax {
+Line 1028:   UserDefinesSourceSyntax.fromJson(super.json, {super.path = const []})
+Line 1031:   UserDefinesSourceSyntax({
+Line 1074:   String toString() => 'UserDefinesSourceSyntax($json)';
+
+[assistant]
+The user defines come from the workspace pubspec.yaml. So the way to bypass download is to add a `hooks: user_defines: sqlite3: source: system` (or process/executable) to the tillroad_app/pubspec.yaml. But that changes production behavior (native assets link mode). For tests, using `source: system` on Windows means `dlopen('sqlite3.dll')` — need sqlite3.dll on PATH. Not ideal for production APK builds (Android uses its own libsqlite3.so bundled, system source would need libsqlite3.so available on device — Android does have it actually).
+
+Alternatively use `url_pattern` with a `file://` URI? The download uses HttpClient which supports http/https only, not file. But we can start a local HTTP server serving the DLL at the exact filename, and set url_pattern to `http://127.0.0.1:PORT/$FILENAME`. However the sha256 must match the expected hash `61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292`. Our local DLLs have different hashes — verification would fail. Unless we patch the app's pubspec with a local file URL and also... no, hash check is in package code.
+
+Better: cache the DLL at the expected path with expected content — but we don't have the exact binary with that hash. 
+
+Wait — maybe the correct approach: put a valid sqlite3.dll into the cache dir but hash won't match. The hook checks hash and then re-downloads. Actually `downloadIntoOutputDirectoryShared`: if file exists and hash matches → reuse. Otherwise downloads to `.tmp` then renames. It doesn't delete existing wrong-hash file but overwrites via rename on Windows? `tmp.renameSync(downloadedFile.path)` on Windows fails if target exists? Actually File.renameSync on Windows overwrites? It may throw if exists. But the current tmp is 0 bytes from failed download.
+
+Best approach: modify the workspace pubspec.yaml to add user_defines with `source: system` + `name` pointing to a bundled DLL path. But `LookupSystem` uses `DynamicLoadingSystem(Uri.parse(dylibName))` — name with directory component is passed as-is. We can point to an absolute local DLL path. But for tests, that's fine. But for production build (APK) — source: system globally would break Android build (needs libsqlite3.so on device, Android has it but sqflite FFI may need symbols). Also `per-OS` map: we can set `source: { windows: system, default: sqlite3 }` so only Windows uses system, other platforms still download from GitHub. That changes production config but only affects Windows desktop/test builds, Android build still downloads (which was working before per summary? Actually the earlier test runs worked — 309 green — so downloads may have worked before, or cache existed).
+
+Hmm, but this modifies pubspec.yaml, which is a production file. Better approach: use a **local HTTP mirror** via `url_pattern` pointing to a local server AND patch the hash? No.
+
+Alternative: The hook reads `user_defines` from workspace pubspec's `hooks.user_defines.sqlite3`. We can add a `url_pattern` that points to an internal artifact repo. But we don't have the exact binary.
+
+Wait — can we find the exact sqlite3.x64.windows.dll with hash 61c94505... somewhere on disk? Let me search all DLLs for that hash. The DSH runtime Python DLLs had different hash. Quark had different. Maybe flutter SDK has one. Let's search broadly for files with that sha256 by checking candidate sqlite3 dlls.
+
+Actually simpler: many apps bundle sqlite3.dll. Let's search whole D:\ and C:\Users for sqlite3*.dll and compute hashes to see if any matches 61c94505. That's cheap enough with Get-ChildItem + Get-FileHash filtered.
+
+But even if found, we can copy to cache dir with correct filename and hash check passes.
+
+Let me do that search. Also note: the tests don't necessarily need the FULL sqlite3 feature set — but package requires exact hash for bundled asset.
+
+Actually, there's another cleaner route: `source: system` with a per-OS map, and set `name` to the absolute path of a known-good DLL. This only needs a one-time pubspec edit, can be reverted after tests. But editing pubspec triggers pub get / hook reruns. And we'd need to revert for final delivery. That's acceptable as a **test-environment-only workaround** — but risky if we forget to revert.
+
+Better: use the `hooks.user_defines` via a **separate local pubspec overlay**? Hooks read from workspace pubspec only.
+
+Hmm, actually there's an even simpler option: `flutter test` may be configured to skip native asset hooks if we provide `--no-...`? No.
+
+Let me first search for the matching DLL. If found, copy into cache and rerun. That's zero code change.
+
+Let me also consider: the hash `61c94505...` — the cache dir is named `download-61c94505` (first 8 chars). So expected file is `sqlite3.dll` under that dir. If I can produce a file with that exact hash, hook reuses it. Search broadly.
+
+[assistant • pwsh]
+{"description":"Search local disks for sqlite3 DLL matching expected hash","command":"$target='61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292'; $roots=@('D:\\','C:\\Users\\guosu','C:\\Program Files','C:\\Program Files (x86)'); $hits=@(); foreach($r in $roots){ if(-not (Test-Path $r)){continue}; Get-ChildItem -Path $r -Filter 'sqlite3*.dll' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { try { $h=(Get-FileHash $_.FullName -Algorithm SHA256).Hash; if($h -ieq $target){ \"MATCH: $($_.FullName)\" } } catch {} } }","timeoutMs":300000,"run_in_background":true}
+
+[tool • pwsh]
+<acp tokens="11" type="pwsh" time="2026-12-16 16:34:09">m64048</acp>
+started background job pwsh-9bce8b1a9b26446c
+
+[assistant]
+当搜索在后台运行时，我考虑另一条路径：hook 支持 `user_defines` 来自 workspace pubspec.yaml，这可以被环境覆盖吗？ hook 从 `hooks.user_defines.sqlite3` 读取 pubspec.yaml 中的用户定义。项目 pubspec.yaml 中可能已经有 hooks 部分。让我检查一下。
+
+实际上，更实用的方法是：sqlite3 hook 使用 `user_defines['source']=='system'` 通过 `LookupSystem`，它可以接受一个带绝对路径的 name（因为 `p.isAbsolute(name) || p.split(name).length > 1` → 直接使用名称作为 dylibName）。所以我可以在 pubspec.yaml 中添加一个 hooks.user_defines.sqlite3: source: system, name: <本地 DLL 路径>。但那会改变生产构建配置，不应该提交到项目中。
+
+但是！我可以在不修改项目文件的情况下给 flutter test 传递 user_defines 吗？让我看看 hooks 包有没有环境变量覆盖。根据 hooks.dart:122-158，环境变量是 semi-hermetic，只允许少数几个。让我检查哪些是允许的。
+
+实际上，等等——用户之前提到用户消息 m63708 有四条硬约束，其中第④条说验收标准是 analyze 0 error/warning、309+新增全绿、build 号递增。用户想要 flutter test 通过。sqlite3 下载失败是环境网络问题。
+
+让我看看 `dart_test.yaml` 或者 hooks 配置。也许 pubspec.yaml 已经有一个 hooks 部分可以为测试配置系统 sqlite3。让我读一下 pubspec.yaml。
+
+另一个思路：flutter test 支持 `--dart-define` 吗？user_defines 是从 pubspec 的 hooks.user_defines 读取的，不是 dart-define。
+
+还有一个选项：hook 缓存目录。下载文件的哈希是 `61c94505...`，对应目录名 `download-61c94505`。该目录下的文件应该是 `sqlite3.dll`（不是 .tmp）。hook 检查下载文件的 sha256 是否匹配 `61c94505a71d...`。如果我把本地 DLL 放到那里并重命名，哈希会不匹配，hook 会重新下载。
+
+但是——有 `PrecompiledForTesting` source，它使用测试资源中打包的 DLL。让我看看测试资源里是否有 x64 dll。
+
+让我先读 pubspec.yaml 并检查测试资源。
+
+其实，最直接的解决方案是：hook 失败是因为网络超时。有没有代理可用？GitHub 直连不通，但 pub.dev 镜像 (pub.flutter-io.cn) 是通的。也许 github 有国内镜像。但 url_pattern 可以配置为任意 URL。
+
+或者，我可以起一个本地 HTTP 服务器，把 DLL 放在上面，然后设置 `url_pattern` 指向 localhost。但是 user_defines 还是要通过 pubspec 配置。不过，既然我可以临时修改 pubspec.yaml，跑完测试再恢复，那也是可以的——但这改变了构建配置，需要小心。
+
+实际上，更好的方式是检查 `.dart_tool/hooks_runner/shared/sqlite3/build/196c15e30a` 这个目录，也许那里有编译好的 sqlite3。让我看看。
+
+不过，让我等后台搜索结果，同时读 pubspec.yaml。这些操作独立，可以并行。
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\tillroad_app\\pubspec.yaml"}
+
+[tool • read]
+<acp tokens="2.0K" type="read" time="2026-12-16 16:34:19">m64051</acp>
+<path>D:\DSH\TillRoads\tillroad_app\pubspec.yaml</path>
+<type>file</type>
+<content>
+1: name: tillroad_app
+2: description: "题路 TillRoad · 备考闭环管理（首页看板 FE-01）"
+3: publish_to: 'none'
+4: 
+5: version: 2.1.0+70
+6: 
+7: environment:
+8:   sdk: ^3.14.0
+9: 
+10: # 依赖最小化（FE-01 约束 + FE-03 联调放宽）：
+11: # - 运行时依赖仅两个：cupertino_icons（图标）与 http（FE-03 联调新增，Dart 官方）。
+12: # - 仍不引状态管理库（setState 够用）、不引路由库（Navigator 够用）、
+13: #   不引图表库（缺陷分布条形图用 Container + FractionallySizedBox 手绘）、
+14: #   不引 json_serializable（手写 snake_case 字段映射，见 lib/api/defect_api.dart）。
+15: # - flutter_launcher_icons 仅 dev_dependencies，用于一次性生成各平台图标，不进产物。
+16: # 注: 已移除 `flutter create` 模板默认生成的 material_ui 依赖 —— FE-01 要求 iOS 原生 Cupertino 风格，
+17: #     全部界面使用 lib/ 下的 Cupertino* 组件，不需要 Material。
+18: dependencies:
+19:   flutter:
+20:     sdk: flutter
+21: 
+22:   cupertino_icons: ^2.0.0
+23: 
+24:   # FE-03 联调：唯一新增的运行时依赖。Dart 官方包，无传递依赖负担。
+25:   # 不用 dio 的理由：只有 7 个端点（2 个读 + 5 个写），http 的简单 API 足够；
+26:   # dio 带来的拦截器/取消令牌等能力本轮用不上，不值得多一层抽象。
+27:   http: ^1.2.0
+28:   shared_preferences: ^2.5.3
+29:   share_plus: ^13.3.1
+30: 
+31:   # 本地优先架构 R1（docs/local-first-design.md §3.0）：
+32:   # sqflite —— 本地 SQLite 的唯一运行时依赖。刻意不引 Drift：Drift 要 5 个包
+33:   # 且必须 build_runner 代码生成，与本工程「手写 snake_case 映射、不引 json_serializable」
+34:   # 的既有取向相反；本项目的本地查询只有十几条简单 SQL，用不到 ORM 的表达力。
+35:   sqflite: ^2.3.0
+36:   # path —— sqflite 拼数据库文件路径用（`join(await getDatabasesPath(), 文件名)`）。
+37:   # 它本来是 flutter_test 的传递依赖，显式声明是因为 lib/ 里直接 import 它。
+38:   path: ^1.9.0
+39: 
+40:   # m17431（题库导入入口）：唯一新增依赖。
+41:   # file_picker —— 用户从手机「文件」里选 .md/.txt/.csv/.pdf/.xlsx 交给导入管线。
+42:   # 不用 image_picker 的理由：题目文件是文档不是图片；
+43:   # 不用 desktop_drop 的理由：那只管桌面拖放，移动端分发要的是系统文件选择器。
+44:   # 注意版本：任务书建议 ^8.0.0，但 file_picker 8.x 依赖 win32 ^5，
+45:   # 与 share_plus 13.x（win32 ^6）冲突，pub 解析不出来。
+46:   # 这里升到 file_picker 13.x（与 share_plus 13.x 同代 win32），
+47:   # API 形状不变（FilePicker.platform.pickFiles / FilePickerResult.files.first.bytes）。
+48:   file_picker: ^13.4.1
+49:   # m32036（通知权限 + 私有目录）：本轮唯一新增的两个依赖。
+50:   # permission_handler —— Android 13+ 的 POST_NOTIFICATIONS 是**运行时权限**，
+51:   #   必须经原生 API 申请；只靠 Manifest 声明不会弹窗，状态也读不到。
+52:   # path_provider —— 拿 getExternalStorageDirectory()（App 专属外部目录，
+53:   #   卸载即删、无需任何存储权限）与 getApplicationDocumentsDirectory()（回落）。
+54:   # 注意：path_provider 本来是 share_plus 的传递依赖（且被钉在 ^2.1.5），
+55:   #   这里显式声明成直接依赖 —— 与日志模块原先「不直接 import 未声明的包」的原则一致。
+56:   permission_handler: ^13.0.2
+57:   path_provider: ^2.1.5
+58:   dir_picker: 0.8.1
+59:   saf_stream: 4.0.3
+60: 
+61:   # 版本号运行时读取（构建号按 git commit count 注入，不再手写常量同步）。
+62:   package_info_plus: ^10.2.2
+63: 
+64: dev_dependencies:
+65:   flutter_test:
+66:     sdk: flutter
+67: 
+68:   flutter_lints: ^6.0.0
+69:   flutter_launcher_icons: ^0.14.4
+70:   # sqflite 在 `flutter test` 的宿主环境没有平台实现，必须用 FFI 桥接到宿主的 sqlite3。
+71:   # 仅测试用，绝不进运行时依赖（否则桌面/移动端会各多带一份原生库）。
+72:   sqflite_common_ffi: ^2.3.0
+73: 
+74: # 图标生成器配置：源图为 1024×1024 PNG（由 12500×12500 毛笔字 logo 裁字形后居中重排得到）
+75: # - app_icon.png            纯白底（无 alpha）→ iOS 不接受带透明通道的图标
+76: # - app_icon_foreground.png 透明底          → Android 自适应图标前景层
+77: flutter_launcher_icons:
+78:   image_path: "assets/icons/app_icon.png"
+79:   android: "launcher_icon"
+80:   min_sdk_android: 21
+81:   adaptive_icon_background: "#FFFFFF"
+82:   adaptive_icon_foreground: "assets/icons/app_icon_foreground.png"
+83:   ios: true
+84:   remove_alpha_ios: true
+85:   windows:
+86:     generate: true
+87:     image_path: "assets/icons/app_icon.png"
+88:     icon_size: 256
+89: 
+90: flutter:
+91:   # 保留 MaterialIcons 字体：本工程不使用任何 Material 组件（界面全 Cupertino），
+92:   # 但 Flutter 在部分基础能力（如调试横幅、部分内部 Icon 回退）仍会查找该字体族，
+93:   # 保留可避免运行时缺字体告警。它只多打包一个字体文件，不引入代码依赖。
+94:   uses-material-design: true
+95: 
+96:   assets:
+97:     - assets/icons/
+98: 
+99:   # ── 字体（FE-01 字体接入）───────────────────────────────────────────────
+100:   # 霞鹜新致宋（LXGW Neo ZhiSong），SIL OFL 1.1，可免费商用与嵌入。
+101:   # 只有 Regular 一个字重（OS/2.usWeightClass = 400，无 fvar 表，非可变字体），
+102:   # 因此 fontWeight 500/600/700 会走引擎的合成加粗（faux bold）。
+103:   # 家族名 'LXGWNeoZhiSong' 是 Flutter 侧的注册名，可任意取；
+104:   # 字体文件内部族名实为「霞鹜新致宋 简」，与本处不冲突。
+105:   # 中文文件名用引号包住，YAML 里非 ASCII 路径必须引号才不会踩解析歧义。
+106:   fonts:
+107:     - family: LXGWNeoZhiSong
+108:       fonts:
+109:         - asset: "assets/fonts/霞鹜新致宋字体.ttf"
+110: # 关于 sqlite3 原生库的下载地址（踩坑记录，勿删）：
+111: # sqlite3 包在构建时要从 GitHub Releases 下载预编译的 libsqlite3.<abi>.so。
+112: # 本机曾因直连 github.com 超时，在此加过 hooks.user_defines.sqlite3.url_pattern
+113: # 指向 ghproxy.net 转发；后来该镜像不可达（errno = 101），构建再次失败。
+114: # 现恢复官方默认地址（不加 hooks 段），github.com 直连可用。
+115: # 若以后 github.com 又不可达，临时加回下面这段即可，构建完再删掉：
+116: #   hooks:
+117: #     user_defines:
+118: #       sqlite3:
+119: #         url_pattern: https://gh-proxy.com/https://github.com/simolus3/sqlite3.dart/releases/download/$RELEASE_TAG/$FILENAME
+120: # 说明：镜像只转发同一个 Release 资产，下载后仍按 sqlite3 包内置的
+121: # SHA-256 校验，校验不过直接构建失败，不会引入来路不明的二进制。
+122: # 不建议把镜像长期留在仓库里：CI 的 runner 直连 GitHub 正常，
+123: # 而第三方镜像的可用性不受我们控制（这次就是镜像挂了导致的构建失败）。
+
+(End of file - total 123 lines)
+</content>
+
+[assistant]
+有历史踩坑记录：ghproxy.net / gh-proxy.com 镜像曾可用。现在 github.com 直连超时。让我尝试几个镜像。需要下载 `sqlite3.x64.windows.dll` 到缓存目录（正确的文件名，不是 `.tmp`），因为 hook 会检查缓存文件的 SHA-256。但我不能用任意 DLL——hash 必须匹配 `61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292`。本地找到的 DLL hash 都不匹配。所以必须从官方 Release 下载正确文件。
+
+尝试多个代理镜像下载到缓存目录。让我先测试镜像可达性。
+
+注意 hook 会在缓存目录生成 `sqlite3.dll`（不是 .tmp），如果缓存命中且 hash 匹配，就不会下载。所以我可以直接下载到 `D:\DSH\TillRoads\tillroad_app\.dart_tool\hooks_runner\shared\sqlite3\build\download-61c94505\sqlite3.dll`。
+
+不过更快的方式：用 url_pattern 配置到 gh-proxy，跑一次测试让它下载，然后删掉 hooks 配置。但 pubspec.yaml 里的 hooks 配置改动会触发 pub get 吗？应该有缓存。不过用户代码里注释说不建议长期留镜像。
+
+我倾向于直接下载 DLL 到缓存目录，不改 pubspec.yaml。这样最干净。
+
+让我测试几个代理。
+
+同时后台搜索正在跑，可能找到匹配 hash 的 DLL。先测试代理。
+
+[assistant • pwsh]
+{"description":"Test GitHub proxy mirrors for sqlite3 DLL","command":"$urls=@('https://gh-proxy.com/https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll','https://ghproxy.net/https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll','https://github.moeyy.xyz/https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll','https://ghfast.top/https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll'); foreach($u in $urls){ try { $r=Invoke-WebRequest -Uri $u -Method Head -TimeoutSec 18 -UseBasicParsing -MaximumRedirection 5; \"$($r.StatusCode) $($r.Headers['Content-Length']) $u\" } catch { \"FAIL $u :: $($_.Exception.Message)\" } }","timeoutMs":120000}
+
+[tool • pwsh]
+<acp tokens="145" type="pwsh" time="2026-12-16 16:34:47">m64054</acp>
+200 1711104 https://gh-proxy.com/https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll
+200 1711104 https://ghproxy.net/https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll
+FAIL https://github.moeyy.xyz/https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll :: 未能解析此远程名称: 'github.moeyy.xyz'
+200 1711104 https://ghfast.top/https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll
+
+
+[user]
+<acp tokens="56" type="text" time="2026-12-16 16:34:47">m64055</acp>
+background job pwsh-9bce8b1a9b26446c (pwsh: $target='61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292'; $roots=@('D:\','C:\Users\guosu','C:\Program…) finished [status: completed, exit code: 0]. No new output.
+
+[assistant]
+搜索完成了，没有输出说没有匹配。代理可用。最干净的做法：通过 pubspec.yaml 临时加 hooks.user_defines.sqlite3.url_pattern 指向 gh-proxy.com（注释里就写了这个方法），运行 flutter test，测试完成后删除该段。但这会修改 pubspec.yaml，且需要 pub get 重新运行 hook。
+
+实际上更简洁的做法：hook 会在 `downloadIntoOutputDirectoryShared` 检查缓存文件是否存在且哈希匹配。缓存目录是 `download-61c94505`，最终文件名是 `sqlite3.dll`（不是 .tmp）。如果我把代理下载的 dll 放进那个目录并命名为 `sqlite3.dll`，且 sha256 匹配 `61c94505...`，hook 就会直接复用，不再下载，也不需改 pubspec.yaml。这是最干净的做法——一次性的本地缓存填充，不改仓库文件。
+
+让我：
+1. 下载代理 dll 到临时文件
+2. 验证 sha256 == 61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292
+3. 如果匹配，复制到缓存目录为 `sqlite3.dll`，删除 0 字节的 .tmp
+4. 重新运行 flutter test
+
+hook 的缓存检查：`dir = input.outputDirectoryShared.resolve(library.dirname)`。library.dirname 是什么？从目录名 `download-61c94505` 看，是 `download-` + hash 前 8 位。`fileName = targetOS.libraryFileName(library.type.basename, DynamicLoadingBundled())` → Windows 下 `sqlite3.dll`。所以放到 `download-61c94505/sqlite3.dll` 正确。
+
+不过还有 `196c15e30a` 目录——那是 build 输出目录，可能是别的。先做缓存填充。
+
+注意：pubspec.yaml 的注释说 ghproxy.net 曾经 errno=101 挂了，但现在 HEAD 测试 ghproxy.net 返回 200。gh-proxy.com 也 200。用 gh-proxy.com。
+
+下载并校验。让我并行考虑：是否需要杀掉后台 job？已经 finished 了。
+
+开始下载和校验。
+
+[assistant • pwsh]
+{"description":"Download sqlite3 DLL via proxy and verify sha256","command":"$u='https://gh-proxy.com/https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll'; $tmp='D:\\DSH\\TillRoads\\tillroad_app\\.dart_tool\\hooks_runner\\shared\\sqlite3\\build\\download-61c94505\\sqlite3.download.dll'; Invoke-WebRequest -Uri $u -OutFile $tmp -TimeoutSec 120 -UseBasicParsing; \"size=\" + (Get-Item $tmp).Length; $h=(Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant(); \"sha=$h\"; \"match=\" + ($h -eq '61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292')","timeoutMs":180000}
+
+[tool • pwsh]
+<acp tokens="24" type="pwsh" time="2026-12-16 16:35:01">m64058</acp>
+size=1711104
+sha=61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292
+match=True
+
+
+[assistant]
+Hash matches exactly. Now I need to place this DLL in the correct cache location. The hook's download logic:
+
+```dart
+final dir = Directory(input.outputDirectoryShared.resolve(library.dirname).toFilePath());
+...
+final fileName = input.config.code.targetOS.libraryFileName(library.type.basename, DynamicLoadingBundled());
+final downloadedFile = File(p.join(dir.path, fileName));
+```
+
+The cache dir is `download-61c94505` (dirname = hash prefix `61c94505`? Actually looking at the path `download-61c94505`, the hash prefix is `61c94505`). The filename on Windows would be `sqlite3.dll`. So I need to put the downloaded DLL at:
+
+`D:\DSH\TillRoads\tillroad_app\.dart_tool\hooks_runner\shared\sqlite3\build\download-61c94505\sqlite3.dll`
+
+Wait, let me check `library.dirname`. Let me look at PrebuiltSqliteLibrary.resolve.
+
+Actually the observed cache dir is `download-61c94505`, and there's already `sqlite3.dll.tmp` inside it. The hook writes to `.tmp` then renames to final. So the final file should be `sqlite3.dll` in the same directory. Let me copy the verified file there and remove the 0-byte tmp.
+
+But wait - I should be careful. The hook's hash check reads `downloadedFile` (without .tmp). If I place the correct DLL at `sqlite3.dll`, it will verify sha256 matches `61c94505...` and reuse it, skipping download. 
+
+Let me do that.
+
+[assistant • pwsh]
+{"description":"Place verified DLL in hook cache and clear stale tmp","command":"$dir='D:\\DSH\\TillRoads\\tillroad_app\\.dart_tool\\hooks_runner\\shared\\sqlite3\\build\\download-61c94505'; $src=\"$dir\\sqlite3.download.dll\"; $dst=\"$dir\\sqlite3.dll\"; Copy-Item -LiteralPath $src -Destination $dst -Force; Remove-Item -LiteralPath $src -Force; $stale=\"$dir\\sqlite3.dll.tmp\"; if(Test-Path $stale){ Remove-Item -LiteralPath $stale -Force }; \"dst size=\" + (Get-Item $dst).Length; \"dst sha=\" + (Get-FileHash $dst -Algorithm SHA256).Hash.ToLowerInvariant()","timeoutMs":60000}
+
+[tool • pwsh]
+<acp tokens="23" type="pwsh" time="2026-12-16 16:35:07">m64061</acp>
+dst size=1711104
+dst sha=61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292
+
+
+[assistant]
+DLL 已就位，hash 完全匹配。有一个后台搜索 job pwsh-9bce8b1a9b26446c 完成了但没有输出（stdout 匹配为0），需要 collect。然后重新 flutter test。
+
+等等，缓存目录是 `download-61c94505`，hook 期望文件名是 `sqlite3.dll`（libraryFileName 对 Windows 是 sqlite3.dll），我已经放好了。但还有一个 `196c15e30a` 目录，那是 build outputDirectory。让我确认 hook 用的 outputDirectoryShared 是哪个。缓存路径从 hook 代码 `input.outputDirectoryShared.resolve(library.dirname)` — dirname 是 `download-<hash前8位>` 即 `download-61c94505`。所以放对了。
+
+现在重新运行 flutter test。先收集后台 job。
+
+[assistant • job_output]
+{"job_id":"pwsh-9bce8b1a9b26446c"}
+
+[tool • job_output]
+<acp tokens="13" type="job_output" time="2026-12-16 16:35:13">m64064</acp>
+(no new output)
+[status: completed, exit code: 0]
+
+[assistant]
+The local DLL search job completed with no matches (no new output). Now we've placed the verified DLL in the hook cache. Let's run flutter test again.
+
+I need to find the flutter path. Let me check the build-release scripts or just use the known path. Let me check where flutter is.
+
+[assistant • pwsh]
+{"description":"Run flutter test with cached sqlite3 DLL","command":"$flutter='D:\\Program Files\\flutter_windows_3.41.0-stable\\flutter\\bin\\flutter.bat'; if(-not (Test-Path $flutter)){ $flutter=(Get-Command flutter -ErrorAction SilentlyContinue).Source }; \"flutter=$flutter\"; Push-Location 'D:\\DSH\\TillRoads\\tillroad_app'; & $flutter test 2>&1 | Select-Object -Last 80; Pop-Location","timeoutMs":600000}
+
+[tool • pwsh]
+<acp tokens="2.9K" type="pwsh" time="2026-12-16 16:35:42">m64067</acp>
+flutter=D:\DSH\flutter\bin\flutter.bat
+00:05 +276: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 单题/批量删除 + 恢复（A） archive / restore 按 localId 精确软删并恢复，影响行数如实返回
+00:05 +277: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 单题/批量删除 + 恢复（A） archive / restore 按 localId 精确软删并恢复，影响行数如实返回
+00:05 +278: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 单题/批量删除 + 恢复（A） getByIdentity 兼容 local_id 与 server_id 两套 id 空间
+00:05 +279: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 练习双 id 匹配（B） listForPractice / countForPractice 的 subjectAltId 命中第二套 id
+00:05 +280: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） 重复导入同科目同考点不新建
+00:05 +281: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） from_file + 文件里科目名为空 → 兜底到所选科目（不是 null）
+00:05 +282: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） from_file + 文件里科目名匹配不到 → 兜底到所选科目，不建「未分类」
+00:05 +283: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） from_file + 所选 subjectId 是 wire 形态（server_id）也能解析到 local_id
+00:05 +284: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） from_file + 所选科目没有传入 → 旧行为不变（未匹配到 → 未分类）
+00:05 +285: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） from_file + 文件里名字能匹配到别的科目 → 仍按文件（所选科目只是兜底）
+00:05 +286: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） from_file + subjectId 指向不存在的科目 + 空名 → 落到「未分类」（m61546）
+00:05 +287: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） previewImportLocally 与正式导入口径一致（空名兜底）
+00:05 +288: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） preview 不写库：兜底科目在预检阶段不产生副作用
+00:05 +289: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） preview + subjectId 解析不到 → 不崩溃，未匹配仍如实上报
+00:05 +290: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） m61546 contains 档：本地「时政要点」命中文件里的「时政」
+00:05 +291: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） m61546 contained 档：文件里的名字包含本地「时政」→ 命中本地
+00:05 +292: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） m61546 三档同档取名字最短者（与云端 shortest 一致）
+00:05 +293: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） m61546 精确匹配优先于模糊（exact > contains）
+00:05 +294: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） m61546 空名无 selected → 走「未分类」，并自动建两级考点
+00:05 +295: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） m61546 preview：模糊命中与正式导入口径一致（不再误报未匹配）
+00:05 +296: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 科目/考点去重（C） m61546 preview：空名无 selected → 归「未分类」组且不误报未匹配
+00:05 +297: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 T4 subject_id 分布聚合 null / 空 subjectId 落进同一个「null」桶且题数累加
+00:05 +298: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 T4 subject_id 分布聚合 长 subject_id 只留前 8 位，同前缀的桶合并累加
+00:05 +299: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 T4 subject_id 分布聚合 短 subject_id（≤8 位）原样保留，不与 null 桶混淆
+00:05 +300: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 T4 结果页科目行文案 subjectId 为 null / 空 → 「未归属（N）」，与「未分类」明确区分
+00:05 +301: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: 111 题规模 T4 结果页科目行文案 正常科目显示名字，本次新建追加「（本次新建）」
+00:05 +302: D:/DSH/TillRoads/tillroad_app/test/local_import_test.dart: (tearDownAll)
+00:09 +302: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:09 +302: D:/DSH/TillRoads/tillroad_app/test/write_queue_test.dart: enqueueMarkAction：纯本地标记，只改动作行 标记后 done=1、sync_state 仍 synced、version 不变，且不入队
+2026-12-16 16:35:40.366 [INFO ] [LOCAL] markAction done, ticket status -> ACTION_DONE
+2026-12-16 16:35:40.372 [INFO ] [LOCAL] markAction on local=dt-1 (local only)
+00:09 +303: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:09 +303: D:/DSH/TillRoads/tillroad_app/test/write_queue_test.dart: enqueueMarkAction：纯本地标记，只改动作行 一张单两条动作：只标记第二条，第一条不受影响
+2026-12-16 16:35:40.411 [INFO ] [LOCAL] markAction done, ticket status -> ACTION_DONE
+2026-12-16 16:35:40.412 [INFO ] [LOCAL] markAction on local=dt-2 (local only)
+00:09 +304: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:09 +304: D:/DSH/TillRoads/tillroad_app/test/write_queue_test.dart: enqueueMarkAction：纯本地标记，只改动作行 动作行 version 缺失（列默认 1）不影响本地标记
+2026-12-16 16:35:40.443 [INFO ] [LOCAL] markAction done, ticket status -> ACTION_DONE
+2026-12-16 16:35:40.443 [INFO ] [LOCAL] markAction on local=dt-3 (local only)
+00:09 +305: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:09 +305: D:/DSH/TillRoads/tillroad_app/test/write_queue_test.dart: enqueueMarkAction：纯本地标记，只改动作行 动作行被本地标记为 done 且 sync_state 保持 synced
+2026-12-16 16:35:40.475 [INFO ] [LOCAL] markAction done, ticket status -> ACTION_DONE
+2026-12-16 16:35:40.475 [INFO ] [LOCAL] markAction on local=dt-4 (local only)
+00:09 +306: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:09 +306: D:/DSH/TillRoads/tillroad_app/test/write_queue_test.dart: enqueueMarkAction：纯本地标记，只改动作行 全部动作 done 时同一事务推进 status → ACTION_DONE
+2026-12-16 16:35:40.503 [INFO ] [LOCAL] markAction on local=dt-20 (local only)
+2026-12-16 16:35:40.509 [INFO ] [LOCAL] markAction done, ticket status -> ACTION_DONE
+2026-12-16 16:35:40.509 [INFO ] [LOCAL] markAction on local=dt-20 (local only)
+2026-12-16 16:35:40.516 [INFO ] [LOCAL] beginVerification -> V1 local=dt-20 (local only)
+00:09 +307: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:09 +307: D:/DSH/TillRoads/tillroad_app/test/write_queue_test.dart: enqueueMarkAction：纯本地标记，只改动作行 部分动作 done 时 status 保持 ANALYZED
+2026-12-16 16:35:40.545 [INFO ] [LOCAL] markAction on local=dt-21 (local only)
+00:09 +308: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:09 +309: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +309: D:/DSH/TillRoads/tillroad_app/test/write_queue_test.dart: enqueueMarkAction：纯本地标记，只改动作行 pendingOpCount 兼容接口对 local_id / server_id 恒返回 0
+2026-12-16 16:35:40.602 [INFO ] [LOCAL] markAction done, ticket status -> ACTION_DONE
+2026-12-16 16:35:40.603 [INFO ] [LOCAL] markAction on local=dt-9 (local only)
+00:10 +310: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +311: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +312: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +313: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +313: D:/DSH/TillRoads/tillroad_app/test/write_queue_test.dart: enqueueBeginVerification：门禁与状态机 动作已完成且显式推进到 ACTION_DONE 后进入 V1（纯本地、零队列）
+2026-12-16 16:35:40.694 [INFO ] [LOCAL] beginVerification -> V1 local=dt-8 (local only)
+00:10 +314: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +315: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+00:10 +316: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页首屏：Tab 栏、大标题、倒计时与待验证任务
+2026-12-16 16:35:40.351 [INFO ] [NAV] push / ← -
+00:10 +317: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 首页向下滚动出现缺陷分布与快捷入口
+2026-12-16 16:35:40.785 [INFO ] [NAV] push / ← -
+00:10 +318: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 切换到缺陷单 Tab 显示列表（FE-03 替换了空状态）
+2026-12-16 16:35:40.937 [INFO ] [NAV] push / ← -
+2026-12-16 16:35:41.007 [INFO ] [NAV] push / ← -
+00:10 +319: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 缺陷单筛选条切到「已关闭」只剩 CLOSED 那条
+2026-12-16 16:35:41.139 [INFO ] [NAV] push / ← -
+2026-12-16 16:35:41.196 [INFO ] [NAV] push / ← -
+00:10 +320: D:/DSH/TillRoads/tillroad_app/test/widget_test.dart: 点击列表卡片进入详情页，展示六栏与三次验证
+2026-12-16 16:35:41.303 [INFO ] [NAV] push / ← -
+2026-12-16 16:35:41.357 [INFO ] [NAV] push / ← -
+2026-12-16 16:35:41.434 [INFO ] [NAV] push DefectDetailPage ← /
+00:11 +321: All tests passed!
+
+
+[assistant]
+全部测试通过：`00:11 +321: All tests passed!`。总数 321，包含原有 309 + 新增 12（5 T4 + 8 T5 = 13？实际 321-309=12，可能原有 309 是近似值或某些被合并）。不管怎样全绿。
+
+现在验收的第三步：构建 #70。但用户明确要求「两份文件真机复测日志（重点 subject_id 分布非空）」。这里我需要思考一下——用户要的是真机复测？我无法在真机上运行 App（这是 Android 构建），但我可以构建 APK 并提供构建产物。真机复测日志需要用户自己操作。让我先看看之前的对话历史里，「两份文件」指的是什么。
+
+让我搜索一下上下文。用户 m63708 的四条约束提到「两份文件真机复测日志（重点 subject_id 分布非空）」。两份文件应该是导入用的 JSON 测试文件。让我搜索一下工作区里有没有相关文件。
+
+其实，从压缩摘要看，任务的核心主线是：
+1. P0.1-P0.5 修复（已应用）
+2. T4/T5 测试加固（已完成）
+3. 验收：analyze 0 error/warning、321 tests 全绿、build #70
+4. 交付报告：T4/T5 结果 + 两份文件真机复测日志
+
+让我先构建 #70，然后看看能否找到「两份文件」来做复测。真机复测我无法做（没有 Android 设备连接），但可以准备测试导入文件，或者用测试模拟导入流程生成日志。
+
+让我先查看一下之前对话里关于「两份文件」的上下文。让我搜索压缩的上下文。
+
+[assistant • search_context]
+{"query":"两份文件 真机复测 subject_id 分布 导入","limit":8}
+
+[tool • search_context]
+<acp tokens="488" type="search_context" time="2026-12-16 16:35:52">m64070</acp>
+Found 4 block(s) for "两份文件 真机复测 subject_id 分布 导入":
+
+b1 (T1) "重锚 + P0.1–P0.5 完成 + T4/T5 侦察（全部已消费；模型已切换为 workbuddy/hy4flash-free，本块承接全部历史）" [m51369, m51371, m56281, m63505–m63515, m63518–m63525 …+162 more · 184 msgs]
+  - 用户总体目标：tillroad_app（D:\DSH\TillRoads\tillroad_app）【导入】 bug 修复 + 发版验证，分 P0.1–P0.5 + T1–T5 + analyze/test/build。HEAD=29546f2，commit count=69（故 build #70 = versionCode 70，pubspec 已改 2.1.0+70）。
+- ✅ P0.1 已 ...
+
+b2 (T1) "T4 完成 + T5 侦察（当前工作树状态；T5 实现待继续）" [m63693, m63695–m63698, m63774, m63780–m63885 · 112 msgs] [inactive — folded away; decompress b2 restores it]
+  任务背景（承接 b1，m63708 用户四条硬约束仍有效）：tillroad_app（D:\DSH\TillRoads\tillroad_app）【导入】 bug 修复 + 发版验证，HEAD=29546f2 / commit count=69，pubspec version 已改 2.1.0+70。P0.1–P0.5 已全部应用（详见 b1）。当前待办：T4/T5 测试加固 → analyze →  ...
+
+b3 (T1) "字段确认 + T4 完成 + T5 侦察（工作树，全部已消费）" [m63693, m63695–m63698, m63774, m63776, m63780–m63900 · 128 msgs]
+  任务背景（承接 b1/b2，m63708 用户四条硬约束仍有效）：tillroad_app（D:\DSH\TillRoads\tillroad_app）【导入】 bug 修复 + 发版验证。P0.1–P0.5 已全部应用（见 b1）；T4/T5 为测试加固。HEAD=29546f2 / commit count=69；pubspec version 已 2.1.0+70。
+m63708 用户四条约束： ...
+
+b5 (T1) "analyze 验证与修复 + flutter test 首次失败 + sqlite3.dll 侦察" [m63958–m63992 · 35 msgs]
+  ... de。
+Open objectives: flutter test 全绿（需绕过 sqlite3.dll 下载）、构建 #70、交付报告（T4/T5 结果 + 【两份文件】真机复测日志，重点 subject_id 分布非空）。
+
+[assistant]
+让我查看 b1 摘要了解交付报告的具体要求，特别是"两份文件真机复测日志"具体指哪两个文件。让我搜索更多上下文。
+
+[assistant • search_context]
+{"query":"两份文件 复测 导入日志 用户要求 交付 文件路径","limit":5}
+
+[tool • search_context]
+<acp tokens="528" type="search_context" time="2026-12-16 16:35:58">m64073</acp>
+Found 4 block(s) for "两份文件 复测 导入日志 用户要求 交付 文件路径":
+
+b1 (T1) "重锚 + P0.1–P0.5 完成 + T4/T5 侦察（全部已消费；模型已切换为 workbuddy/hy4flash-free，本块承接全部历史）" [m51369, m51371, m56281, m63505–m63515, m63518–m63525 …+162 more · 184 msgs]
+  ... spec.yaml、scripts/build-release.ps1/.sh。pubspec.lock 也被改（大概 flutter pub get 所致），【交付】前确认是否合理。
+- 用户最新指令（m63708，当前有效硬约束，务必遵守）：①两个注入口（switchApiToken / verifyLicenseWithRetry）判断正确——T5 唯一可测性缺口。新加 `http.Client ...
+
+b2 (T1) "T4 完成 + T5 侦察（当前工作树状态；T5 实现待继续）" [m63693, m63695–m63698, m63774, m63780–m63885 · 112 msgs] [inactive — folded away; decompress b2 restores it]
+  ...  2.1.0+70。P0.1–P0.5 已全部应用（详见 b1）。当前待办：T4/T5 测试加固 → analyze → test → build #70 → 【交付】报告。
+用户 m63708 四条约束（务必遵守）：①switchApiToken / verifyLicenseWithRetry 的 httpClient 注入口判断正确——新增 `http.Client? httpClient` 一 ...
+
+b5 (T1) "analyze 验证与修复 + flutter test 首次失败 + sqlite3.dll 侦察" [m63958–m63992 · 35 msgs]
+  ... ry→resolveLinkMode。
+Open objectives: flutter test 全绿（需绕过 sqlite3.dll 下载）、构建 #70、【交付】报告（T4/T5 结果 + 两份文件真机复测日志，重点 subject_id 分布非空）。
+
+b3 (T1) "字段确认 + T4 完成 + T5 侦察（工作树，全部已消费）" [m63693, m63695–m63698, m63774, m63776, m63780–m63900 · 128 msgs]
+  ... 窗+8 轮重试属 UI，不进 T5。④验收=analyze 0 error/warning、309+新增全绿、build 号递增；用户要「T4/T5 结果 + 【两份文件】真机复测日志（重点 subject_id 分布非空）」。
+字段确认（MockClient 响应构造用）：UserProfile.fromJson（lib/api/user_api.dart:62-89）读 body['id']/_s ...
+
+[assistant]
+我需要理解"两份文件真机复测日志"是什么。让我搜索更早的上下文，看看是哪两份文件。应该在 b1 的早期部分。让me search more specifically.
+
+[assistant • search_context]
+{"query":"真机复测 两份 文件 导入 题库 md json 用户提供","limit":10}
+
+[tool • search_context]
+<acp tokens="631" type="search_context" time="2026-12-16 16:36:03">m64076</acp>
+Found 4 block(s) for "真机复测 两份 文件 导入 题库 md json 用户提供":
+
+b1 (T1) "重锚 + P0.1–P0.5 完成 + T4/T5 侦察（全部已消费；模型已切换为 workbuddy/hy4flash-free，本块承接全部历史）" [m51369, m51371, m56281, m63505–m63515, m63518–m63525 …+162 more · 184 msgs]
+  - 用户总体目标：tillroad_app（D:\DSH\TillRoads\tillroad_app）【导入】 bug 修复 + 发版验证，分 P0.1–P0.5 + T1–T5 + analyze/test/build。HEAD=29546f2，commit count=69（故 build #70 = versionCode 70，pubspec 已改 2.1.0+70）。
+- ✅ P0.1 已 ...
+
+b2 (T1) "T4 完成 + T5 侦察（当前工作树状态；T5 实现待继续）" [m63693, m63695–m63698, m63774, m63780–m63885 · 112 msgs] [inactive — folded away; decompress b2 restores it]
+  任务背景（承接 b1，m63708 用户四条硬约束仍有效）：tillroad_app（D:\DSH\TillRoads\tillroad_app）【导入】 bug 修复 + 发版验证，HEAD=29546f2 / commit count=69，pubspec version 已改 2.1.0+70。P0.1–P0.5 已全部应用（详见 b1）。当前待办：T4/T5 测试加固 → analyze →  ...
+
+b3 (T1) "字段确认 + T4 完成 + T5 侦察（工作树，全部已消费）" [m63693, m63695–m63698, m63774, m63776, m63780–m63900 · 128 msgs]
+  任务背景（承接 b1/b2，m63708 用户四条硬约束仍有效）：tillroad_app（D:\DSH\TillRoads\tillroad_app）【导入】 bug 修复 + 发版验证。P0.1–P0.5 已全部应用（见 b1）；T4/T5 为测试加固。HEAD=29546f2 / commit count=69；pubspec version 已 2.1.0+70。
+m63708 用户四条约束： ...
+
+b5 (T1) "analyze 验证与修复 + flutter test 首次失败 + sqlite3.dll 侦察" [m63958–m63992 · 35 msgs]
+  ... E1C58BEF8D05F1BBCF6F113EF5415）。
+- sqlite3 hook 机制（用户当前正在研究，属活跃上下文，未压缩）：doc hook.【md】:76-101 支持 pubspec `hooks: user_defines: sqlite3: source: system`（或 process/executable）改用系统 SQLite，source:system 可加 na ...
+
+Original-text hit(s) — verbatim folded content that no summary mentions; decompress the block for the full record:
+b4 (original text, not in any summary) [m63902–m63956 · 55 msgs]
+  …// 新 token 对应的用户资料（来自 `GET /me`）。
+57:   final UserProfile profile;
+58: 
+59:   /// 清理掉的本机缓存文件数。
+60:   final int removedFiles;
+61: 
+62:   /// 清理掉的 shared_preferences 键数（不含 api_token / current_user_id）。…
+
+[assistant]
+No original user request about "two files" in the current visible context. Let me decompress b1 to find the exact user request about the two files and what the task originally was. Actually let me look at the original messages m63708 or earlier. Let me search b1 more specifically.
+
+Actually, the "两份文件" likely refers to two files the user provided for re-testing - perhaps two import files. Let me decompress b1 to find the original user request in detail.
+
+[assistant • decompress]
+{"blockId":"b1","toFile":"D:\\DSH\\TillRoads\\.b1-summary.txt"}
+
+[tool • decompress]
+<acp tokens="33" type="decompress" time="2026-12-16 16:36:09">m64079</acp>
+[Block b1 content — 184 item(s)]
+Content (276033 chars) written to: D:\DSH\TillRoads\.b1-summary.txt
+Use the read tool to access it.
+
+[assistant • grep]
+{"pattern":"两份文件|真机复测|复测日志|重点.*subject_id|subject_id.*分布非空","path":"D:\\DSH\\TillRoads\\.b1-summary.txt"}
+
+[tool • grep]
+<acp tokens="96" type="grep" time="2026-12-16 16:36:15">m64081</acp>
+Found 2 matches
+
+.b1-summary.txt
+Line 905: 1441:   // 或者同一份题库导出的两份文件被一起选中，所以文件内也要查。
+Line 6336: 可以直接开写。写完把 T4/T5 结果 + 两份文件真机复测日志（重点 `subject_id 分布` 是否非空）一起带回，我据此判定是否进入阶段 2。
+
+[assistant • read]
+{"file_path":"D:\\DSH\\TillRoads\\.b1-summary.txt","offset":6320,"limit":40}
+
+[tool • read]
+<acp tokens="490" type="read" time="2026-12-16 16:36:19">m64083</acp>
+<path>D:\DSH\TillRoads\.b1-summary.txt</path>
+<type>file</type>
+<content>
+6320: `UserProfile.fromJson` 在 id 缺失时兜底为 `''`。**`persistCurrentUserId` 前必须判空**：`/me` 返回无 id 时不得把 `kDemoUserId` 写成空串——否则本地 `JOIN ... WHERE user_id=''` 全空，比默认 `1111…` 更糟。
+6321: - T5 补一条用例：`/me` 返回缺 id 的 body → `kDemoUserId` **保持原值**，不被清空。
+6322: - 这条同时是 P0.5 的生产防护，不只是测试。
+6323: 
+6324: ## 3. T4 / T5 定位
+6325: - **T4 纯逻辑**（分布日志 `null:n` 计数 + missing/未分类文案区分），不碰 http，独立写。
+6326: - **T5 走非 UI 路径**（`decideLicenseGate` / `verifyLicenseWithRetry` + MockClient）：
+6327:   ① 有缓存未过期+无网 → `enterApp`
+6328:   ② 无缓存+无网 → `forceVerify`
+6329:   ③ /me 成功 → id 更新（断言 `settleIdentity` 真实落 `persistCurrentUserId`）
+6330:   ④ /me 401 / 缺 id → id 不被污染、离线宽限不被误清
+6331:   **409 删设备弹窗 + 8 轮重试属 UI，不进 T5 单测**，避免把单测拖成 widget test。
+6332: 
+6333: ## 4. 收尾
+6334: T4/T5 是加固；真正闭环导入 bug 的是 **P0.2 键名归一化 + T1–T3**，确认同批落地。验收不变：analyze 0 error/warning、309+新增全绿、build 号递增。
+6335: 
+6336: 可以直接开写。写完把 T4/T5 结果 + 两份文件真机复测日志（重点 `subject_id 分布` 是否非空）一起带回，我据此判定是否进入阶段 2。
+6337: 
+6338: [user]
+6339: <acp tokens="35" type="text" time="2026-12-16 16:16:02">m63709</acp>
+6340: [model changed: assistant turns above this point were generated by trae/glm-5.3-flash; the session continues with workbuddy/hy4flash-free]
+
+(End of file - total 6340 lines)
+</content>
+
+[assistant]
+So the user wants T4/T5 results + real device retest logs for two files (重点是 subject_id 分布是否非空). This is a checkpoint from an earlier session - the user wanted "two files real device retest" but I can't do real device testing here. Let me think about what I can do.
+
+The task says: "写完把 T4/T5 结果 + 两份文件真机复测日志（重点 subject_id 分布 是否非空）一起带回，我据此判定是否进入阶段 2。"
+
+So the user wants:
+1. T4/T5 results
+2. Two files real device retest logs (重点 subject_id 分布是否非空)
+
+I've done T4/T5, analyze, and test. Now I need to:
+- build #70 (already version bumped to 2.1.0+70)
+- The "two files real device retest" - this refers to two specific question bank files the user probably provided (the original bug report had two files being imported together). Let me search for these files in the workspace.
+
+Let me look for the files that were the subject of the bug report. Let me check what files exist.
+
+[assistant • pwsh]
+{"description":"Locate candidate import test files in workspace","command":"Get-ChildItem -Path 'D:\\DSH\\TillRoads' -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.json','.md','.txt','.csv') -and $_.FullName -notmatch '\\\\(\\.dart_tool|\\.git|build|\\.idea|node_modules)\\\\' } | Where-Object { $_.Length -gt 2000 } | Sort-Object LastWriteTime -Descending | Select-Object -First 40 FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String -Width 300","timeoutMs":120000}
+
+[tool • pwsh]
+<acp tokens="628" type="pwsh" time="2026-12-16 16:36:33">m64086</acp>
+
+FullName                                                                                  Length LastWriteTime      
+--------                                                                                  ------ -------------      
+D:\DSH\TillRoads\.b1-summary.txt                                                          323505 2026/12/16 16:36:09
+D:\DSH\TillRoads\REVIEW-NOTES.md                                                          443471 2026/12/15 20:18:41
+D:\DSH\TillRoads\README.md                                                                242418 2026/12/15 20:17:56
+D:\DSH\TillRoads\docs\local-first-design.md                                                99261 2026/12/13 1:06:57 
+D:\DSH\TillRoads\questions.json                                                            41554 2026/12/10 19:12:48
+D:\DSH\TillRoads\package-lock.json                                                         14181 2026/11/29 17:28:36
+D:\DSH\TillRoads\docs\question-recognition-prompt.md                                       14774 2026/11/27 20:56:50
+D:\DSH\TillRoads\tests\fixtures\questions\sample-04-ai-json.json                            2126 2026/11/27 20:34:34
+D:\DSH\TillRoads\tillroad_app\ios\Runner\Assets.xcassets\AppIcon.appiconset\Contents.json   2097 2026/11/17 21:33:04
+D:\DSH\TillRoads\tillroad_app\windows\CMakeLists.txt                                        4271 2026/11/17 21:24:07
+D:\DSH\TillRoads\tillroad_app\windows\flutter\CMakeLists.txt                                3851 2026/11/16 21:33:57
+D:\DSH\TillRoads\tests\fixtures\questions\sample-03-pdf-extracted.txt                       3505 2026/11/16 0:00:49 
+D:\DSH\TillRoads\tests\fixtures\questions\sample-01-markdown.md                             2931 2026/11/16 0:00:11 
+D:\DSH\TillRoads\tests\fixtures\questions\sample-02-plain.txt                               3012 2026/11/16 0:00:00 
+D:\DSH\TillRoads\byok-key-lifecycle.md                                                     20664 2026/11/14 18:17:09
+D:\DSH\TillRoads\题路TillRoad-开发文档初稿.md                                                      50916 2026/11/14 11:36:15
+D:\DSH\TillRoads\fe-11-audit-motion-spec.md                                                 9814 2026/11/14 11:27:29
+D:\DSH\TillRoads\mvp-tasks.md                                                              10605 2026/11/14 11:27:08
+D:\DSH\TillRoads\offline-sync-spec.md                                                      11172 2026/11/14 11:20:56
+
+
+

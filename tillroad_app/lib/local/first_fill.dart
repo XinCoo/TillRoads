@@ -609,15 +609,10 @@ Future<bool> ensureInitialData({ApiClient? client}) async {
     );
     final int nCycles = await LocalCache.writeReviewCycles(cycles);
 
-    // ⑨ 题库（官方题 + 用户本人的云端的私有题）。
-    // scope=all 让服务端同时返回官方题与 authUserId 自己上传的题；
-    // 分页规则与其它表一致。失败由最外层 catch 统一标记 fill 未完成。
-    final List<Map<String, Object?>> questions = await _pullAll(
-      apiClient,
-      '/questions',
-      baseQuery: <String, String>{'scope': 'all'},
-    );
-    final int nQuestions = await LocalCache.writeQuestions(questions);
+    // ⑨ 题库：纯本地化（阶段2b-1）。不再从云端 `questions?scope=all` 拉题：
+    // 云端官方题归属写 settle 前的 kDemoUserId、换账号不清 questions，
+    // 是「题库管理出现其他账户题目」的根因。题目现在只来自本地导入/本地建题。
+    const int nQuestions = 0;
     // 水位与指纹
     await LocalDaos.meta.setAll(db, <String, String>{
       MetaKey.tokenFingerprint: fingerprint,
@@ -640,7 +635,7 @@ Future<bool> ensureInitialData({ApiClient? client}) async {
     AppLogger.instance.info(
       'FILL',
       '首次填充完成：档案 $nProfiles / 科目 $nSubjects / 考点 $nNodes / 模考 $nMocks / '
-          '复盘 $nCycles / 题目 $nQuestions（缺陷单已本地化，不再从云端拉取），'
+          '复盘 $nCycles / 题目 0（题库已本地化，不再从云端拉取），'
           '耗时 ${watch.elapsedMilliseconds}ms',
     );
     return true;

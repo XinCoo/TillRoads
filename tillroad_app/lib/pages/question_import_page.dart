@@ -143,6 +143,7 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
 
   bool _loadingOptions = true;
   bool _uploading = false;
+
   /// 本地导入结果（`null` = 还在表单态）。类型从云端 `ImportResult` 换成
   /// `ImportLocalResult`：字段口径跟着本地实现走（added / duplicated /
   /// overwritten / failed / subjectMatches / createdNodePaths）。
@@ -583,7 +584,8 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
                 _ImportNotice(
                   icon: CupertinoIcons.exclamationmark_triangle,
                   color: AppColors.dueSoon,
-                  text: '这个文件 ${_sizeLabel(_fileBytes)}，属于大文件。'
+                  text:
+                      '这个文件 ${_sizeLabel(_fileBytes)}，属于大文件。'
                       '解析与写入都在本机做，内存占用跟文件大小成正比，'
                       '建议先按题号拆成几份再导。',
                 ),
@@ -595,8 +597,7 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
               //   唯一入口（Android 上 .json 常被报成 application/octet-stream）。
               CupertinoButton(
                 padding: EdgeInsets.zero,
-                onPressed:
-                    _uploading ? null : () => _pickFile(anyFile: true),
+                onPressed: _uploading ? null : () => _pickFile(anyFile: true),
                 child: const Text(
                   '选不到文件？用「所有文件」打开',
                   style: TextStyle(
@@ -636,7 +637,7 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
               Text(
                 _isFromFile
                     ? '每道题按自己携带的科目名入库；下面选的科目只当兜底：'
-                        '文件里没有科目名时，会归到这里选的兜底科目。'
+                          '文件里没有科目名时，会归到这里选的兜底科目。'
                     : '所有题都归到下面选中的科目。',
                 style: const TextStyle(
                   fontFamily: kFontFamily,
@@ -663,25 +664,25 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
                     color: AppColors.secondaryLabel,
                   ),
                 )
-                else ...<Widget>[
-                  if (_isFromFile) ...<Widget>[
-                    const Text(
-                      '兜底科目（可选）',
-                      style: TextStyle(
-                        fontFamily: kFontFamily,
-                        fontSize: 13,
-                        color: AppColors.secondaryLabel,
-                      ),
+              else ...<Widget>[
+                if (_isFromFile) ...<Widget>[
+                  const Text(
+                    '兜底科目（可选）',
+                    style: TextStyle(
+                      fontFamily: kFontFamily,
+                      fontSize: 13,
+                      color: AppColors.secondaryLabel,
                     ),
-                    const SizedBox(height: 8),
-                  ],
-                  for (final Map<String, Object?> profile in _profiles)
-                    _ProfileSubjectPicker(
-                      profile: profile,
-                      subjectId: subjectId,
-                      onPickSubject: _pickSubject,
-                    ),
+                  ),
+                  const SizedBox(height: 8),
                 ],
+                for (final Map<String, Object?> profile in _profiles)
+                  _ProfileSubjectPicker(
+                    profile: profile,
+                    subjectId: subjectId,
+                    onPickSubject: _pickSubject,
+                  ),
+              ],
             ],
           ),
         ),
@@ -750,7 +751,8 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
           // from_file 模式下不要求选科目（只要有文件就能提交）；
           // uniform 模式仍需要科目。本地库不可用时直接禁用：点了也只会弹一句
           // 「本地题库不可用」，不如一开始就禁用并写清原因（见上面的提示卡）。
-          onPressed: (_uploading ||
+          onPressed:
+              (_uploading ||
                   file == null ||
                   !kLocalDbReady ||
                   (!_isFromFile && subjectId == null))
@@ -798,9 +800,7 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
         ),
         const SizedBox(height: 12),
         Text(
-          anySuccess
-              ? '导入完成'
-              : (allSkipped ? '没有新题入库（全部已存在）' : '没有新题入库'),
+          anySuccess ? '导入完成' : (allSkipped ? '没有新题入库（全部已存在）' : '没有新题入库'),
           textAlign: TextAlign.center,
           style: const TextStyle(
             fontFamily: kFontFamily,
@@ -876,7 +876,8 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
                     child: _ImportNotice(
                       icon: CupertinoIcons.info_circle,
                       color: AppColors.dueSoon,
-                      text: '这些科目名在本地题库里没有同名科目：'
+                      text:
+                          '这些科目名在本地题库里没有同名科目：'
                           '${result.unmatchedSubjects.join('、')}。'
                           '对应的题已归入兜底的「$kImportFallbackSubjectName」，'
                           '可到题库管理页批量移动到正确科目。',
@@ -1038,36 +1039,48 @@ class _ProfileSubjectPicker extends StatefulWidget {
   State<_ProfileSubjectPicker> createState() => _ProfileSubjectPickerState();
 }
 
-class _ProfileSubjectPickerState extends State<_ProfileSubjectPicker> {
-  /// 科目缓存（同一档案只拉一次）。
-  static final Map<String, List<Map<String, Object?>>> _cache =
-      <String, List<Map<String, Object?>>>{};
+/// 导入页科目下拉的缓存 + 失效逻辑（F2：新建科目后立即生效）。
+///
+/// 抽成顶层函数是为了单测能直接验证「revision 变化 → 缓存作废 → 新科目可见」：
+/// 页面原先用 State 私有 static 缓存，测试无法注入，Bug1 才会反复出现。
+/// 缓存的键是档案 id，失效的尺子是 [kLocalDataRevision]——科目/考点新建、
+/// 首填与刷新都会 bump 这个 notifier。
+final Map<String, List<Map<String, Object?>>> _subjectPickerCache =
+    <String, List<Map<String, Object?>>>{};
+int _subjectPickerCacheRevision = -1;
 
+Future<List<Map<String, Object?>>> loadImportSubjectOptions(
+  String profileId,
+) async {
+  if (_subjectPickerCacheRevision != kLocalDataRevision.value) {
+    _subjectPickerCache.clear();
+    _subjectPickerCacheRevision = kLocalDataRevision.value;
+  }
+  if (profileId.isEmpty) return const <Map<String, Object?>>[];
+  final List<Map<String, Object?>>? cached = _subjectPickerCache[profileId];
+  if (cached != null) return cached;
+  try {
+    // 读本地 `subjects`（与导入写入的是同一份数据），不再打云端接口：
+    // 云端科目 id 在本地表里不存在，选中它就等于给题目写一个孤儿外键。
+    final List<Map<String, Object?>> list = await loadPracticeSubjects(
+      profileId,
+    );
+    _subjectPickerCache[profileId] = list;
+    return list;
+  } catch (_) {
+    // 本地库不可用 / 该档案下确实没科目 → 都渲染成「没有科目」。
+    // 页面顶部的提示条已经说明本地库的问题，这里不重复报错。
+    return const <Map<String, Object?>>[];
+  }
+}
+
+class _ProfileSubjectPickerState extends State<_ProfileSubjectPicker> {
   late Future<List<Map<String, Object?>>> _future;
 
   @override
   void initState() {
     super.initState();
-    _future = _subjectsOf('${widget.profile['id'] ?? ''}');
-  }
-
-  Future<List<Map<String, Object?>>> _subjectsOf(String profileId) async {
-    if (profileId.isEmpty) return const <Map<String, Object?>>[];
-    final List<Map<String, Object?>>? cached = _cache[profileId];
-    if (cached != null) return cached;
-    try {
-      // 读本地 `subjects`（与导入写入的是同一份数据），不再打云端接口：
-      // 云端科目 id 在本地表里不存在，选中它就等于给题目写一个孤儿外键。
-      final List<Map<String, Object?>> list = await loadPracticeSubjects(
-        profileId,
-      );
-      _cache[profileId] = list;
-      return list;
-    } catch (_) {
-      // 本地库不可用 / 该档案下确实没科目 → 都渲染成「没有科目」。
-      // 页面顶部的提示条已经说明本地库的问题，这里不重复报错。
-      return const <Map<String, Object?>>[];
-    }
+    _future = loadImportSubjectOptions('${widget.profile['id'] ?? ''}');
   }
 
   @override

@@ -63,9 +63,9 @@ void main() {
   }
 
   group('批次1 schema v5', () {
-    test('新建库版本号=7 且五列 + 索引齐全', () async {
+    test('新建库版本号=8 且五列 + 索引齐全', () async {
       final Database db = await openDb();
-      expect(kLocalSchemaVersion, 7);
+      expect(kLocalSchemaVersion, 8);
 
       final List<Map<String, Object?>> cols =
           await db.rawQuery('PRAGMA table_info(defect_tickets)');
