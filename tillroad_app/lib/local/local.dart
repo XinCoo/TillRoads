@@ -4,9 +4,11 @@
 // 一个 `import 'package:tillroad_app/local/local.dart';` 比 6 行分散 import 好读，
 // 也避免页面层出现 `dao/` 这种实现细节路径。
 
-export 'dao/dao_base.dart' show Col, LocalQuery, PendingStatus, SyncState, nowIso, toLocalValue;
+export 'dao/dao_base.dart'
+    show Col, LocalQuery, PendingStatus, SyncState, nowIso, toLocalValue;
 export 'dao/local_meta_dao.dart' show LocalMetaDao, MetaKey;
-export 'dao/pending_operations_dao.dart' show PendingOperation, PendingOperationsDao;
+export 'dao/pending_operations_dao.dart'
+    show PendingOperation, PendingOperationsDao;
 export 'dao/sync_table_dao.dart' show SyncTableDao;
 export 'dao/table_daos.dart'
     show
@@ -22,12 +24,14 @@ export 'dao/table_daos.dart'
         QuestionSnapshotRow;
 export 'dao/practice_dao.dart' show AttemptsDao, PracticeSessionsDao;
 export 'local_db.dart' show LocalDb, LocalDbInventory;
+
 export 'package:tillroad_app/config/local_config.dart'
     show
         kLocalDbFileName,
         kLocalDbReady,
         kLocalDbUnavailableReason,
         kLocalFirstEnabled;
+
 export 'local_schema.dart'
     show
         kLocalDefectQuestionsSchemaStatements,
@@ -38,7 +42,11 @@ export 'local_schema.dart'
 
 // v5 第二轮：缺陷单题面快照工具。
 export 'question_snapshot.dart'
-    show QuestionSnapshot, buildQuestionSnapshot, snapshotFromRow, writeQuestionSnapshot;
+    show
+        QuestionSnapshot,
+        buildQuestionSnapshot,
+        snapshotFromRow,
+        writeQuestionSnapshot;
 export 'verify_window.dart'
     show
         Urgency,
@@ -54,10 +62,7 @@ export 'verify_window.dart'
         parseLocalTime,
         windowDaysFor;
 export 'first_fill.dart'
-    show
-        isFirstFillComplete,
-        kLocalDataRevision,
-        localDefectCount;
+    show isFirstFillComplete, kLocalDataRevision, localDefectCount;
 export 'local_queries.dart'
     show
         loadActiveExamProfile,
@@ -66,6 +71,8 @@ export 'local_queries.dart'
         loadDefectTickets,
         loadExamProfiles,
         loadFirstSubject,
+        loadSubjectsWithNodeCounts,
+        pickDefectDefaultSubjectId,
         loadKnowledgeNodes,
         syncCreatedKnowledgeNodeLocally,
         loadVerificationSummary,

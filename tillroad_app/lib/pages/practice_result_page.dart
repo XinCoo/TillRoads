@@ -99,9 +99,6 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
 
   bool get _isLocalRound => widget.localOnlyQuestionIds.isNotEmpty;
 
-  bool _isLocalOnly(String questionId) =>
-      widget.localOnlyQuestionIds.contains(questionId);
-
   /// question_id 可能是 server_id，也可能是 local_id；统一解析成本机
   /// questions.local_id，才能写 mastery / 缺陷单快照。
   Future<String?> _resolveQuestionLocalId(String questionId) async {
@@ -169,23 +166,10 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
         .toList(growable: false);
   }
 
-  /// 本地题上的云端写操作统一走这里：说清原因，不假装成功。
-  void _showLocalOnlyNotice(String action) {
-    _showMessage(
-      '这道题还只在本机',
-      '$action需要云端题目 id，而这道题是离线导入、还没同步到云端的。\n'
-      '等这道题同步成功后再来标记即可 —— 本轮成绩已经算进去了。',
-    );
-  }
-
   /// 「去归因」：跳建单页，把题目和错因预填好。
   Future<void> _goAttribute(PracticeLocalAnswer a) async {
-    // 建单页会把 question_id 直接发给服务端（缺陷单要挂在云端的题上），
-    // 本地 id 发过去必然失败，所以在跳转前就拦住。
-    if (_isLocalOnly(a.questionId)) {
-      _showLocalOnlyNotice('给这道题归因');
-      return;
-    }
+    // 阶段3 起建单/归因全本地（WriteQueue.enqueueCreateDefect），question_id
+    // 一律用 questions.local_id，离线导入的本地题同样可以归因，不再拦截。
     final PracticeQuestion q = _questionOf(a.questionId);
     if (widget.examProfileId == null ||
         widget.subjectId == null ||

@@ -32,6 +32,8 @@ import '../../local/local.dart'
         kLocalDataRevision,
         kLocalDbReady,
         loadKnowledgeNodes,
+        loadSubjectsWithNodeCounts,
+        pickDefectDefaultSubjectId,
         LocalDb,
         LocalValidationException,
         WriteQueue,
@@ -77,7 +79,6 @@ class DefectCreatePage extends StatefulWidget {
 }
 
 class _DefectCreatePageState extends State<DefectCreatePage> {
-
   final TextEditingController _qType = TextEditingController();
   final TextEditingController _errorCause = TextEditingController();
   final List<TextEditingController> _actionControllers =
@@ -95,6 +96,13 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
 
   bool _busy = false;
   bool _loadingNodes = true;
+
+  /// 建单页科目选择器（Bug2）：某档案下全部科目 + 各自考点数。
+  /// 入口只传第一门科目（常是零考点的「未分类」），用户得能在页内切到
+  /// 真正有考点的科目，关联考点列表才不会永远显示「暂无考点」。
+  List<Map<String, Object?>> _subjects = const <Map<String, Object?>>[];
+  String? _subjectId;
+  bool _loadingSubjects = true;
   List<Map<String, Object?>> _nodes = const <Map<String, Object?>>[];
 
   // ── 题型下拉（任务 C2）───────────────────────────────────────────────
@@ -132,7 +140,7 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
         widget.initialErrorCause!.isNotEmpty) {
       _errorCause.text = widget.initialErrorCause!;
     }
-    _loadNodes();
+    _loadSubjects();
     _loadQuestionTypes();
     _loadCustomReasons();
   }
@@ -148,16 +156,58 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
     super.dispose();
   }
 
+  /// 先加载科目列表（Bug2）：默认沿用入口传入的科目；若入口给的科目不属于
+  /// 本档案（历史脏数据），退到第一门有考点的科目，再退到第一门。
+  Future<void> _loadSubjects() async {
+    if (kUseMock) {
+      if (mounted) setState(() => _loadingSubjects = false);
+      await _loadNodes();
+      return;
+    }
+    try {
+      final List<Map<String, Object?>> subjects =
+          await loadSubjectsWithNodeCounts(widget.examProfileId);
+      if (!mounted) return;
+      String? selected;
+      if (subjects.isNotEmpty) {
+        selected = pickDefectDefaultSubjectId(subjects, widget.subjectId);
+      }
+      setState(() {
+        _subjects = subjects;
+        _subjectId = selected;
+        _loadingSubjects = false;
+      });
+    } catch (e) {
+      debugPrint('[create] 本地科目读取失败：$e');
+      if (mounted) setState(() => _loadingSubjects = false);
+    }
+    await _loadNodes();
+  }
+
+  /// 用户切换科目：清空已选考点（旧考点在新科目下无效），重载考点列表。
+  Future<void> _onSubjectChanged(String id) async {
+    setState(() {
+      _subjectId = id;
+      _knowledgeNodeId = null;
+      _loadingNodes = true;
+      _nodes = const <Map<String, Object?>>[];
+    });
+    await _loadNodes();
+  }
+
   Future<void> _loadNodes() async {
     if (kUseMock) {
       setState(() => _loadingNodes = false);
       return;
     }
     // 本地优先（批次3）：考点列表只读本地，断网也绝不发云端请求。
+    // Bug2：读的是「页面当前选择的科目」，而不是写死入口传入的第一门科目。
     // 本地为空就保持空列表（考点可选项，允许不选直接提交）。
+    final String subjectId = _subjectId ?? widget.subjectId;
     try {
-      final List<Map<String, Object?>> local =
-          await loadKnowledgeNodes(widget.subjectId);
+      final List<Map<String, Object?>> local = await loadKnowledgeNodes(
+        subjectId,
+      );
       if (!mounted) return;
       setState(() {
         _nodes = local;
@@ -202,10 +252,17 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
       if (types.isEmpty) {
         types.addAll(<QuestionTypeCount>[
           for (final String t in const <String>[
-            'choice', 'multi', 'judge', 'fill', 'calculation',
-            'short_answer', 'subjective', 'essay', 'material',
+            'choice',
+            'multi',
+            'judge',
+            'fill',
+            'calculation',
+            'short_answer',
+            'subjective',
+            'essay',
+            'material',
           ])
-          QuestionTypeCount(type: t, count: 0),
+            QuestionTypeCount(type: t, count: 0),
         ]);
       }
       if (!mounted) return;
@@ -341,9 +398,8 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
     }
     if (action == 'manage') {
       if (!mounted) return;
-      await Navigator.of(context).push(
-        appRoute<void>(context, const QuestionManagePage()),
-      );
+      await Navigator.of(context)
+          .push(appRoute<void>(context, const QuestionManagePage()));
     }
   }
 
@@ -366,8 +422,7 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
         <Object?>[kDemoUserId, widget.examProfileId],
       );
       final List<String> reasons = <String>[
-        for (final Map<String, Object?> r in rows)
-          r['custom_reason'] as String,
+        for (final Map<String, Object?> r in rows) r['custom_reason'] as String,
       ];
       if (!mounted) return;
       setState(() => _customReasons = reasons);
@@ -382,7 +437,8 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
   /// 后端 `error_layer` 仍要落在行测六层枚举里，所以选自定义时传
   /// [kPracticeDefaultErrorLayer]（识别），用户写的文本走 `custom_reason`。
   String? get _submitErrorLayer {
-    if (_errorLayer == kCustomErrorLayerValue) return kPracticeDefaultErrorLayer;
+    if (_errorLayer == kCustomErrorLayerValue)
+      return kPracticeDefaultErrorLayer;
     return _errorLayer;
   }
 
@@ -393,6 +449,7 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
     if (text.isEmpty) return null;
     return text;
   }
+
   /// 提交时真正发给后端的 `q_type`。
   ///
   /// 下拉模式提交**原始值**（如 `choice`，后端存的就是它）；手动输入模式
@@ -403,7 +460,6 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
     }
     return _qType.text.trim();
   }
-
 
   /// 前端预校验。返回 true 表示可以提交。
   bool _validate() {
@@ -428,8 +484,7 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
       // 后端仍是最终权威（core/index.mjs 的 assertNoForbiddenPhrase）。
       final List<String> hits = findForbiddenPhrases(cause);
       if (hits.isNotEmpty) {
-        errors['errorCause'] =
-            '请写出具体哪一步算错或记错，不要写「${hits.first}」这类词';
+        errors['errorCause'] = '请写出具体哪一步算错或记错，不要写「${hits.first}」这类词';
       }
     }
 
@@ -454,15 +509,15 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
   /// 把后端错误码映射回字段（httpError 只带 code，不带字段名）。
   void _applyBackendError(ApiException e) {
     final Object? body = e.body;
-    final String code =
-        body is Map && body['error'] != null ? '${body['error']}' : '';
+    final String code = body is Map && body['error'] != null
+        ? '${body['error']}'
+        : '';
 
     switch (code) {
       case 'forbidden_phrase':
       case 'FORBIDDEN_PHRASE_IN_ERROR_CAUSE':
         setState(() {
-          _errors['errorCause'] =
-              '请写出具体哪一步算错或记错，不要写粗心 / 没掌握 / 大意这类词';
+          _errors['errorCause'] = '请写出具体哪一步算错或记错，不要写粗心 / 没掌握 / 大意这类词';
         });
         return;
       case 'missing_error_layer_or_cause':
@@ -551,7 +606,7 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
         AppLogger.instance.info(
           'QUEUE',
           '入队 createDefect op_id=${queued.opId}'
-          '（本地 status=${queued.status}）',
+              '（本地 status=${queued.status}）',
         );
         if (!mounted) return;
         kLocalDataRevision.value++;
@@ -564,8 +619,6 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
         'LOCAL_DB_UNAVAILABLE',
         '本地数据库不可用，请重启 App 后重试',
       );
-
-
     } on LocalValidationException catch (e) {
       // 本地校验拦截（如归因写了禁用语）：留在本页，把错误映射到对应字段。
       if (!mounted) return;
@@ -573,7 +626,8 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
         _busy = false;
         switch (e.code) {
           case 'FORBIDDEN_PHRASE_IN_ERROR_CAUSE':
-            _errors['errorCause'] = '不能写「${e.details['phrases'] ?? '这些词'}」，要写具体错因';
+            _errors['errorCause'] =
+                '不能写「${e.details['phrases'] ?? '这些词'}」，要写具体错因';
           case 'MISSING_ERROR_LAYER':
             _errors['errorLayer'] = '请选择错因层级';
           case 'MISSING_ERROR_CAUSE':
@@ -619,9 +673,7 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
           label: '题型 / 考点摘要',
           required: true,
           error: _errors['qType'],
-          hint: _qTypeManual
-              ? '手动输入题型（题库里还没有可选项时可用）'
-              : '从已导入题目里出现过的题型中选一个',
+          hint: _qTypeManual ? '手动输入题型（题库里还没有可选项时可用）' : '从已导入题目里出现过的题型中选一个',
           child: _qTypeManual
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -738,7 +790,9 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
                               ),
                               decoration: BoxDecoration(
                                 color: AppColors.accent.withValues(alpha: 0.10),
-                                borderRadius: BorderRadius.circular(AppRadii.chip),
+                                borderRadius: BorderRadius.circular(
+                                  AppRadii.chip,
+                                ),
                               ),
                               child: Text(
                                 reason,
@@ -786,12 +840,53 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
             },
           ),
         ),
+        // Bug2：科目选择器 —— 让用户切到「有考点」的科目，避免永远卡在
+        // 入口传入的第一门（常是零考点的「未分类」）。
+        FormFieldGroup(
+          label: '所属科目',
+          hint: _loadingSubjects
+              ? '正在加载科目…'
+              : (_subjects.isEmpty
+                    ? '当前考试目标还没有科目，请先在考试配置里添加'
+                    : '切换科目会重新加载该科目下的考点'),
+          child: _loadingSubjects
+              ? const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CupertinoActivityIndicator(radius: 9),
+                  ),
+                )
+              : (_subjects.isEmpty
+                    ? const FormEmptyHint(text: '暂无可选科目')
+                    : FormChipGroup(
+                        options: _subjects
+                            .map((Map<String, Object?> s) => '${s['id']}')
+                            .toList(growable: false),
+                        selected: _subjectId,
+                        labelOf: (String id) {
+                          final int idx = _subjects.indexWhere(
+                            (Map<String, Object?> s) => '${s['id']}' == id,
+                          );
+                          if (idx < 0) return id;
+                          final String name =
+                              '${_subjects[idx]['name'] ?? '未命名科目'}';
+                          final int n =
+                              (_subjects[idx]['node_count'] as int?) ?? 0;
+                          return '$name（$n 个考点）';
+                        },
+                        onChanged: _onSubjectChanged,
+                      )),
+        ),
 
         FormFieldGroup(
           label: '关联考点',
           hint: _loadingNodes
               ? '正在加载考点…'
-              : (_nodes.isEmpty ? '该科目下暂无考点，可先不选' : '可不选；选中后详情页会显示考点名'),
+              : (_nodes.isEmpty
+                    ? '当前科目还没有考点，可在「考试配置」里添加，或切换上面的科目'
+                    : '可不选；选中后详情页会显示考点名'),
           child: _loadingNodes
               ? const Padding(
                   padding: EdgeInsets.symmetric(vertical: 8),
@@ -802,33 +897,33 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
                   ),
                 )
               : (_nodes.isEmpty
-                  ? const FormEmptyHint(text: '暂无可选考点')
-                  : FormChipGroup(
-                      options: _nodes
-                          .map((Map<String, Object?> n) => '${n['id']}')
-                          .toList(growable: false),
-                      selected: _knowledgeNodeId,
-                      labelOf: (String id) {
-                        final idx = _nodes.indexWhere(
-                          (Map<String, Object?> n) => '${n['id']}' == id,
-                        );
-                        if (idx < 0) return id;
-                        final String title = '${_nodes[idx]['title'] ?? ''}';
-                        final String freq =
-                            '${_nodes[idx]['freq_tag'] ?? ''}';
-                        final String suffix = switch (freq) {
-                          'high' => ' · 高频',
-                          'mid' => ' · 中频',
-                          'low' => ' · 低频',
-                          _ => '',
-                        };
-                        return '$title$suffix';
-                      },
-                      onChanged: (String v) => setState(() {
-                        // 再点一次取消选择，允许留空
-                        _knowledgeNodeId = _knowledgeNodeId == v ? null : v;
-                      }),
-                    )),
+                    ? const FormEmptyHint(text: '暂无可选考点')
+                    : FormChipGroup(
+                        options: _nodes
+                            .map((Map<String, Object?> n) => '${n['id']}')
+                            .toList(growable: false),
+                        selected: _knowledgeNodeId,
+                        labelOf: (String id) {
+                          final idx = _nodes.indexWhere(
+                            (Map<String, Object?> n) => '${n['id']}' == id,
+                          );
+                          if (idx < 0) return id;
+                          final String title = '${_nodes[idx]['title'] ?? ''}';
+                          final String freq =
+                              '${_nodes[idx]['freq_tag'] ?? ''}';
+                          final String suffix = switch (freq) {
+                            'high' => ' · 高频',
+                            'mid' => ' · 中频',
+                            'low' => ' · 低频',
+                            _ => '',
+                          };
+                          return '$title$suffix';
+                        },
+                        onChanged: (String v) => setState(() {
+                          // 再点一次取消选择，允许留空
+                          _knowledgeNodeId = _knowledgeNodeId == v ? null : v;
+                        }),
+                      )),
         ),
 
         FormFieldGroup(
@@ -910,8 +1005,11 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
                 child: const Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    Icon(CupertinoIcons.add_circled,
-                        size: 18, color: AppColors.accent),
+                    Icon(
+                      CupertinoIcons.add_circled,
+                      size: 18,
+                      color: AppColors.accent,
+                    ),
                     SizedBox(width: 4),
                     Text(
                       '添加动作',
@@ -929,11 +1027,7 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
         ),
 
         const SizedBox(height: 8),
-        FormSubmitButton(
-          label: '保存缺陷单',
-          busy: _busy,
-          onPressed: _submit,
-        ),
+        FormSubmitButton(label: '保存缺陷单', busy: _busy, onPressed: _submit),
         const SizedBox(height: 12),
         Text(
           '提交后状态为「已归因」，可直接去详情页标记动作、进入验证。',
@@ -1113,7 +1207,9 @@ class _QuestionTypeSheetState extends State<_QuestionTypeSheet> {
       height: MediaQuery.of(context).size.height * 0.7,
       decoration: const BoxDecoration(
         color: AppColors.groupedBackground,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadii.card)),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppRadii.card),
+        ),
       ),
       child: Column(
         children: <Widget>[
@@ -1121,7 +1217,9 @@ class _QuestionTypeSheetState extends State<_QuestionTypeSheet> {
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
             decoration: const BoxDecoration(
               color: AppColors.card,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadii.card)),
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(AppRadii.card),
+              ),
             ),
             child: Column(
               children: <Widget>[
@@ -1165,7 +1263,10 @@ class _QuestionTypeSheetState extends State<_QuestionTypeSheet> {
               ],
             ),
           ),
-          const SizedBox(height: 0.5, child: ColoredBox(color: AppColors.separator)),
+          const SizedBox(
+            height: 0.5,
+            child: ColoredBox(color: AppColors.separator),
+          ),
           Expanded(
             child: items.isEmpty
                 ? const Center(

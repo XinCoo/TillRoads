@@ -26,7 +26,8 @@ import 'local_db.dart';
 import 'write_queue.dart' show newLocalId;
 import 'verify_window.dart';
 import 'dao/question_dao.dart' show LocalQuestion, QuestionDao;
-import 'dao/defect_questions_dao.dart' show DefectQuestionsDao, LocalDefectQuestion;
+import 'dao/defect_questions_dao.dart'
+    show DefectQuestionsDao, LocalDefectQuestion;
 import '../api/defect_api.dart' show DefectLinkedQuestion;
 
 import 'question_snapshot.dart';
@@ -106,7 +107,8 @@ Future<List<Map<String, Object?>>> loadExamProfiles(String userId) async {
 
 /// 把本地行翻成页面期望的 JSON 形状（`target_label` / `exam_date`），
 /// 这样 `home_page` 不必区分「数据来自本地」还是「来自云端」。
-Map<String, Object?> _profileToWire(Map<String, Object?> row) => <String, Object?>{
+Map<String, Object?> _profileToWire(Map<String, Object?> row) =>
+    <String, Object?>{
       'id': row['server_id'] ?? row['local_id'],
       'target_label': row['target_label'],
       'exam_date': row['exam_date'],
@@ -154,6 +156,7 @@ Future<Map<String, Object?>?> loadFirstSubject(String examProfileId) async {
     'kind': row['kind'],
   };
 }
+
 /// T3：某科目下的考点（建单页的下拉选项）。
 ///
 /// 返回形状对齐云端 `GET /subjects/:id/knowledge-nodes` 的 items：
@@ -180,14 +183,16 @@ Future<List<Map<String, Object?>>> loadKnowledgeNodes(String subjectId) async {
     orderBy: 'created_at ASC, local_id ASC',
   );
   return rows
-      .map((Map<String, Object?> row) => <String, Object?>{
-            'id': row['server_id'] ?? row['local_id'],
-            'title': row['title'],
-            'freq_tag': row['freq_tag'],
-            'parent_id': row['parent_id'],
-            'version': row['version'] ?? 1,
-            'weight_to_target': row['weight_to_target'] ?? 0,
-          })
+      .map(
+        (Map<String, Object?> row) => <String, Object?>{
+          'id': row['server_id'] ?? row['local_id'],
+          'title': row['title'],
+          'freq_tag': row['freq_tag'],
+          'parent_id': row['parent_id'],
+          'version': row['version'] ?? 1,
+          'weight_to_target': row['weight_to_target'] ?? 0,
+        },
+      )
       .toList();
 }
 
@@ -211,8 +216,7 @@ Future<void> syncCreatedKnowledgeNodeLocally(
   required Object? raw,
 }) async {
   try {
-    final String? cloudId =
-        raw is Map ? (raw['id'] as String?)?.trim() : null;
+    final String? cloudId = raw is Map ? (raw['id'] as String?)?.trim() : null;
     final List<Map<String, Object?>> subjectRows = await db.query(
       'subjects',
       columns: <String>['local_id'],
@@ -236,16 +240,19 @@ Future<void> syncCreatedKnowledgeNodeLocally(
           ? parentId
           : '${parentRows.first['local_id']}';
     }
-    final String localId =
-        (cloudId != null && cloudId.isNotEmpty) ? cloudId : newLocalId();
-    final String? serverId =
-        (cloudId != null && cloudId.isNotEmpty) ? cloudId : null;
+    final String localId = (cloudId != null && cloudId.isNotEmpty)
+        ? cloudId
+        : newLocalId();
+    final String? serverId = (cloudId != null && cloudId.isNotEmpty)
+        ? cloudId
+        : null;
     final String now = nowIso();
     await const KnowledgeNodesDao().insert(db, <String, Object?>{
       Col.localId: localId,
       Col.serverId: serverId,
-      Col.syncState:
-          serverId == null ? SyncState.pendingCreate : SyncState.synced,
+      Col.syncState: serverId == null
+          ? SyncState.pendingCreate
+          : SyncState.synced,
       'subject_id': localSubjectId,
       'title': title,
       'parent_id': localParentId,
@@ -256,15 +263,9 @@ Future<void> syncCreatedKnowledgeNodeLocally(
       Col.version: 1,
     });
     kLocalDataRevision.value++;
-    AppLogger.instance.info(
-      'LOCAL',
-      '创建考点「$title」→ 同步写本地 $localId',
-    );
+    AppLogger.instance.info('LOCAL', '创建考点「$title」→ 同步写本地 $localId');
   } catch (e) {
-    AppLogger.instance.warn(
-      'LOCAL',
-      '创建考点「$title」同步写本地失败：$e',
-    );
+    AppLogger.instance.warn('LOCAL', '创建考点「$title」同步写本地失败：$e');
   }
 }
 
@@ -281,10 +282,12 @@ Future<List<DefectTicket>> loadDefectTickets(
   final String where = statusList != null && statusList.isNotEmpty
       ? 'dt.${Col.userId} = ? AND dt.${Col.status} IN (${List<String>.filled(statusList.length, '?').join(', ')})'
       : 'dt.${Col.userId} = ?';
-  final List<Object?> args = <Object?>[userId, if (statusList != null) ...statusList];
+  final List<Object?> args = <Object?>[
+    userId,
+    if (statusList != null) ...statusList,
+  ];
 
-  final List<Map<String, Object?>> rows = await db.rawQuery(
-    '''SELECT dt.*,
+  final List<Map<String, Object?>> rows = await db.rawQuery('''SELECT dt.*,
               kn.title   AS knowledge_node_title,
               kn.freq_tag AS knowledge_node_freq_tag,
               sub.name   AS subject_name
@@ -292,27 +295,35 @@ Future<List<DefectTicket>> loadDefectTickets(
          LEFT JOIN knowledge_nodes kn ON kn.local_id = dt.knowledge_node_id
          LEFT JOIN subjects sub       ON sub.local_id = kn.subject_id
         WHERE $where
-        ORDER BY dt.created_at ASC, dt.local_id ASC''',
-    args,
-  );
+        ORDER BY dt.created_at ASC, dt.local_id ASC''', args);
   if (rows.isEmpty) return const <DefectTicket>[];
 
-  final List<String> ticketIds =
-      rows.map((Map<String, Object?> r) => r['local_id']! as String).toList(growable: false);
+  final List<String> ticketIds = rows
+      .map((Map<String, Object?> r) => r['local_id']! as String)
+      .toList(growable: false);
 
   // 一次取回所有子行再在内存分组：N+1 查询在 100 单 × 3 子表上就是 300 次往返。
-  final Map<String, List<Map<String, Object?>>> verifications =
-      await _groupBy(db, 'verifications', ticketIds);
-  final Map<String, List<Map<String, Object?>>> actions = await _groupBy(db, 'actions', ticketIds);
+  final Map<String, List<Map<String, Object?>>> verifications = await _groupBy(
+    db,
+    'verifications',
+    ticketIds,
+  );
+  final Map<String, List<Map<String, Object?>>> actions = await _groupBy(
+    db,
+    'actions',
+    ticketIds,
+  );
 
   return rows
-      .map((Map<String, Object?> r) => _ticketFromRow(
-            r,
-            verifications[r['local_id']] ?? const <Map<String, Object?>>[],
-            actions[r['local_id']] ?? const <Map<String, Object?>>[],
-            // 列表页不展示关联题目，传空即可；详情页走 loadDefectTicketById。
-            const <DefectLinkedQuestion>[],
-          ))
+      .map(
+        (Map<String, Object?> r) => _ticketFromRow(
+          r,
+          verifications[r['local_id']] ?? const <Map<String, Object?>>[],
+          actions[r['local_id']] ?? const <Map<String, Object?>>[],
+          // 列表页不展示关联题目，传空即可；详情页走 loadDefectTicketById。
+          const <DefectLinkedQuestion>[],
+        ),
+      )
       .toList(growable: false);
 }
 
@@ -346,16 +357,24 @@ Future<DefectTicket?> loadDefectTicketById(String userId, String id) async {
   if (rows.isEmpty) return null;
 
   final String localId = rows.first['local_id']! as String;
-  final Map<String, List<Map<String, Object?>>> verifications =
-      await _groupBy(db, 'verifications', <String>[localId]);
-  final Map<String, List<Map<String, Object?>>> actions =
-      await _groupBy(db, 'actions', <String>[localId]);
+  final Map<String, List<Map<String, Object?>>> verifications = await _groupBy(
+    db,
+    'verifications',
+    <String>[localId],
+  );
+  final Map<String, List<Map<String, Object?>>> actions = await _groupBy(
+    db,
+    'actions',
+    <String>[localId],
+  );
 
   // 第二轮补漏（批次2）：关联题目以 defect_questions 多对多表为准；
   // 老单没有关联行时回落旧 question_local_id 列（首题兼容），这样详情页
   // 离线/联网都能看到题目，不再依赖云端 GET /defect-tickets/:id/questions。
-  final List<DefectLinkedQuestion> linkedQuestions =
-      await _loadLinkedQuestions(db, rows.first);
+  final List<DefectLinkedQuestion> linkedQuestions = await _loadLinkedQuestions(
+    db,
+    rows.first,
+  );
 
   return _ticketFromRow(
     rows.first,
@@ -374,11 +393,12 @@ Future<List<DefectLinkedQuestion>> _loadLinkedQuestions(
   Map<String, Object?> ticketRow,
 ) async {
   final String ticketLocalId = ticketRow[Col.localId]! as String;
-  final List<LocalDefectQuestion> links =
-      await const DefectQuestionsDao().listByTicket(db, ticketLocalId);
+  final List<LocalDefectQuestion> links = await const DefectQuestionsDao()
+      .listByTicket(db, ticketLocalId);
 
-  List<String> questionIds =
-      links.map((LocalDefectQuestion l) => l.questionLocalId).toList(growable: false);
+  List<String> questionIds = links
+      .map((LocalDefectQuestion l) => l.questionLocalId)
+      .toList(growable: false);
   // 关联表为空时回落两类老数据：①defect_tickets.question_local_id（第二轮 1:1）；
   // ②question_id（更早的云端 server_id）。题面优先用缺陷单快照，题目被删也能显示。
   if (questionIds.isEmpty) {
@@ -400,37 +420,40 @@ Future<List<DefectLinkedQuestion>> _loadLinkedQuestions(
     // 题目已删（软删/物理删）时用缺陷单快照兜底——`write_queue` 建单时写入的
     // stem/options/answer/type 冗余列，让级联删题后详情仍能看到当时的题面。
     if (q == null && i == 0) {
-      final QuestionSnapshotRow? snap =
-          await LocalDaos.defectTickets.readSnapshot(db, ticketLocalId);
+      final QuestionSnapshotRow? snap = await LocalDaos.defectTickets
+          .readSnapshot(db, ticketLocalId);
       if (snap != null && snap.hasSnapshot && (snap.stem ?? '').isNotEmpty) {
-        out.add(DefectLinkedQuestion(
-          id: snap.questionLocalId ?? ticketLocalId,
-          questionId: snap.questionLocalId ?? questionIds[i],
-          sort: links.isEmpty ? i : links[i].sort,
-          stem: snap.stem ?? '',
-          type: snap.questionType ?? '',
-          source: 'import',
-          difficulty: '',
-          createdAt: null,
-        ));
+        out.add(
+          DefectLinkedQuestion(
+            id: snap.questionLocalId ?? ticketLocalId,
+            questionId: snap.questionLocalId ?? questionIds[i],
+            sort: links.isEmpty ? i : links[i].sort,
+            stem: snap.stem ?? '',
+            type: snap.questionType ?? '',
+            source: 'import',
+            difficulty: '',
+            createdAt: null,
+          ),
+        );
         continue;
       }
     }
     if (q == null) continue;
-    out.add(DefectLinkedQuestion(
-      id: links.isEmpty ? q.localId : links[i].localId,
-      questionId: q.serverId ?? q.localId,
-      sort: links.isEmpty ? i : links[i].sort,
-      stem: q.stem,
-      type: q.type,
-      source: q.isOfficial ? 'official' : 'import',
-      difficulty: q.difficulty ?? '',
-      createdAt: null,
-    ));
+    out.add(
+      DefectLinkedQuestion(
+        id: links.isEmpty ? q.localId : links[i].localId,
+        questionId: q.serverId ?? q.localId,
+        sort: links.isEmpty ? i : links[i].sort,
+        stem: q.stem,
+        type: q.type,
+        source: q.isOfficial ? 'official' : 'import',
+        difficulty: q.difficulty ?? '',
+        createdAt: null,
+      ),
+    );
   }
   return out;
 }
-
 
 /// 按缺陷单本地 id 取题面快照（读路径批次3：详情展示优先用快照）。
 ///
@@ -446,8 +469,10 @@ Future<QuestionSnapshot?> loadTicketQuestionSnapshot(String ticketId) async {
     limit: 1,
   );
   if (rows.isEmpty) return null;
-  final QuestionSnapshotRow? snap =
-      await LocalDaos.defectTickets.readSnapshot(db, rows.first['local_id']! as String);
+  final QuestionSnapshotRow? snap = await LocalDaos.defectTickets.readSnapshot(
+    db,
+    rows.first['local_id']! as String,
+  );
   return snapshotFromRow(snap);
 }
 
@@ -462,14 +487,18 @@ Future<Map<String, List<Map<String, Object?>>>> _groupBy(
   String table,
   List<String> ticketIds,
 ) async {
-  final String placeholders = List<String>.filled(ticketIds.length, '?').join(', ');
+  final String placeholders = List<String>.filled(
+    ticketIds.length,
+    '?',
+  ).join(', ');
   final List<Map<String, Object?>> rows = await db.query(
     table,
     where: '${Col.defectTicketLocalId} IN ($placeholders)',
     whereArgs: ticketIds.cast<Object?>(),
     orderBy: 'created_at ASC, local_id ASC',
   );
-  final Map<String, List<Map<String, Object?>>> out = <String, List<Map<String, Object?>>>{};
+  final Map<String, List<Map<String, Object?>>> out =
+      <String, List<Map<String, Object?>>>{};
   for (final Map<String, Object?> row in rows) {
     final String key = row[Col.defectTicketLocalId]! as String;
     (out[key] ??= <Map<String, Object?>>[]).add(row);
@@ -487,7 +516,8 @@ DefectTicket _ticketFromRow(
   List<DefectLinkedQuestion> linkedQuestions,
 ) {
   final String? nodeId = text(row['knowledge_node_id']);
-  final String title = text(row['knowledge_node_title']) ??
+  final String title =
+      text(row['knowledge_node_title']) ??
       (nodeId == null ? '未关联考点' : '考点 ${nodeId.substring(0, 8)}');
   final int round = asInt(row['verification_round'], 1) ?? 1;
 
@@ -499,7 +529,8 @@ DefectTicket _ticketFromRow(
     results[stage] = VerifyResult.fromWire(text(v['result']) ?? 'pending');
   }
 
-  final DateTime created = parseLocalTime(row['created_at'])?.toLocal() ?? DateTime.now();
+  final DateTime created =
+      parseLocalTime(row['created_at'])?.toLocal() ?? DateTime.now();
 
   return DefectTicket(
     id: (row['server_id'] ?? row['local_id'])! as String,
@@ -517,13 +548,15 @@ DefectTicket _ticketFromRow(
     knowledgeNodeTitle: title,
     subjectName: text(row['subject_name']) ?? '',
     actions: actions
-        .map((Map<String, Object?> a) => DefectAction(
-              id: (a['server_id'] ?? a['local_id'])! as String,
-              content: text(a['content']) ?? '',
-              done: (asInt(a['done'], 0) ?? 0) != 0,
-              // R4a：动作行的乐观锁版本号是独立的一套，不能用缺陷单的 version。
-              version: asInt(a['version'], 1) ?? 1,
-            ))
+        .map(
+          (Map<String, Object?> a) => DefectAction(
+            id: (a['server_id'] ?? a['local_id'])! as String,
+            content: text(a['content']) ?? '',
+            done: (asInt(a['done'], 0) ?? 0) != 0,
+            // R4a：动作行的乐观锁版本号是独立的一套，不能用缺陷单的 version。
+            version: asInt(a['version'], 1) ?? 1,
+          ),
+        )
         .toList(growable: false),
     v1: results['V1'] ?? VerifyResult.pending,
     v2: results['V2'] ?? VerifyResult.pending,
@@ -550,8 +583,8 @@ Future<List<VerificationTask>> loadVerificationTasks(
   String? urgency,
 }) async {
   final Database db = await LocalDb.instance.database;
-  final List<Map<String, Object?>> rows =
-      await LocalDaos.defectTickets.listVerifiableWithEnteredAt(db, userId);
+  final List<Map<String, Object?>> rows = await LocalDaos.defectTickets
+      .listVerifiableWithEnteredAt(db, userId);
 
   final Map<String, String> nodeTitles = await _nodeTitleMap(db);
   final DateTime now = DateTime.now();
@@ -559,17 +592,23 @@ Future<List<VerificationTask>> loadVerificationTasks(
   final List<VerificationTask> out = <VerificationTask>[];
   for (final Map<String, Object?> row in rows) {
     final String status = text(row['status']) ?? 'V1';
-    if (stage != null && stage.isNotEmpty && stage.toUpperCase() != status) continue;
+    if (stage != null && stage.isNotEmpty && stage.toUpperCase() != status)
+      continue;
 
     final int window = windowDaysFor(status);
     // entered_at 由 SQL 的 COALESCE(上一阶段 pass, updated_at) 保证非空；
     // updated_at 在本地是 NOT NULL，所以这里 `!` 是安全的。
-    final UrgencyResult computed =
-        computeUrgency(row['entered_at']!, window, now: now);
-    if (urgency != null && urgency.isNotEmpty && urgency != computed.urgency) continue;
+    final UrgencyResult computed = computeUrgency(
+      row['entered_at']!,
+      window,
+      now: now,
+    );
+    if (urgency != null && urgency.isNotEmpty && urgency != computed.urgency)
+      continue;
 
     final String? nodeId = text(row['knowledge_node_id']);
-    final String title = text(row['knowledge_node_title']) ??
+    final String title =
+        text(row['knowledge_node_title']) ??
         nodeTitles[nodeId] ??
         (nodeId == null ? '未关联考点' : '考点 ${nodeId.substring(0, 8)}');
 
@@ -592,7 +631,10 @@ Future<List<VerificationTask>> loadVerificationTasks(
 
 /// 考点 id → 标题（列表 SQL 已 JOIN，这里只在个别查询缺列时兜底）。
 Future<Map<String, String>> _nodeTitleMap(Database db) async {
-  final List<Map<String, Object?>> rows = await db.query('knowledge_nodes', columns: <String>['local_id', 'title']);
+  final List<Map<String, Object?>> rows = await db.query(
+    'knowledge_nodes',
+    columns: <String>['local_id', 'title'],
+  );
   final Map<String, String> out = <String, String>{};
   for (final Map<String, Object?> row in rows) {
     final String? id = text(row['local_id']);
@@ -640,7 +682,8 @@ Future<VerificationSummary> loadVerificationSummary(String userId) async {
 Future<Map<String, Object?>> loadDefectStats(String userId) async {
   final Database db = await LocalDb.instance.database;
 
-  final Map<String, int> byLayer = await LocalDaos.defectTickets.countOpenByLayer(db, userId);
+  final Map<String, int> byLayer = await LocalDaos.defectTickets
+      .countOpenByLayer(db, userId);
 
   final List<Map<String, Object?>> statusRows = await db.rawQuery(
     'SELECT ${Col.status} AS s, COUNT(*) AS n FROM defect_tickets '
@@ -663,7 +706,8 @@ Future<Map<String, Object?>> loadDefectStats(String userId) async {
   for (final Map<String, Object?> row in statusRows) {
     final String? key = text(row['s']);
     final int? n = asInt(row['n'], 0);
-    if (key != null && byStatus.containsKey(key) && n != null) byStatus[key] = n;
+    if (key != null && byStatus.containsKey(key) && n != null)
+      byStatus[key] = n;
   }
 
   final int total = byStatus.values.fold<int>(0, (int a, int b) => a + b);
@@ -671,14 +715,89 @@ Future<Map<String, Object?>> loadDefectStats(String userId) async {
 
   return <String, Object?>{
     'by_layer': byLayer.entries
-        .map((MapEntry<String, int> e) => <String, Object?>{
-              'error_layer': e.key,
-              'count': e.value,
-            })
+        .map(
+          (MapEntry<String, int> e) => <String, Object?>{
+            'error_layer': e.key,
+            'count': e.value,
+          },
+        )
         .toList(growable: false),
     'by_status': byStatus,
     'open_total': total - closed,
     'closed_total': closed,
     'total': total,
   };
+}
+
+/// 建单页科目选择器（Bug2）：某考试目标下全部科目 + 每门考点数。
+///
+/// 入口（defects_page / home_page）用 loadFirstSubject 只取第一门科目，
+/// 导入兜底「未分类」常排第一且零考点，用户新建科目下的考点永远看不到。
+/// 这里一次 JOIN 拿到全部科目与各自考点数，让建单页能选科目并看到
+/// 「有考点的那门」。
+///
+/// 返回形状在 loadPracticeSubjects 基础上多一个 node_count：
+/// {id, name, kind, node_count}；id 仍是 wire id（server_id ?? local_id），
+/// 与 loadKnowledgeNodes 入参口径一致。
+Future<List<Map<String, Object?>>> loadSubjectsWithNodeCounts(
+  String examProfileId,
+) async {
+  final Database db = await LocalDb.instance.database;
+  final List<Map<String, Object?>> profileRows = await db.query(
+    'exam_profiles',
+    columns: <String>['local_id', 'server_id'],
+    where: 'server_id = ? OR local_id = ?',
+    whereArgs: <Object?>[examProfileId, examProfileId],
+    limit: 1,
+  );
+  final String localProfileId = profileRows.isEmpty
+      ? examProfileId
+      : (profileRows.first['local_id'] as String? ?? examProfileId);
+  // 兼容历史口径：subjects.exam_profile_id 可能存 profile 的 local_id 或
+  // server_id（阶段2b-1 级联删除同样按两套 id 处理）。
+  final String? serverProfileId = profileRows.isEmpty
+      ? null
+      : (profileRows.first['server_id'] as String?);
+  final List<Object?> args = <Object?>[localProfileId];
+  String where = 's.exam_profile_id = ?';
+  if (serverProfileId != null && serverProfileId != localProfileId) {
+    where += ' OR s.exam_profile_id = ?';
+    args.add(serverProfileId);
+  }
+  final List<Map<String, Object?>> rows = await db.rawQuery(
+    'SELECT s.local_id AS lid, s.server_id AS sid, s.name AS name, '
+    's.kind AS kind, '
+    '(SELECT COUNT(*) FROM knowledge_nodes kn '
+    ' WHERE kn.subject_id = s.local_id) AS node_count '
+    'FROM subjects s WHERE $where '
+    'ORDER BY s.created_at ASC, s.local_id ASC',
+    args,
+  );
+  return rows
+      .map(
+        (Map<String, Object?> row) => <String, Object?>{
+          'id': row['sid'] ?? row['lid'],
+          'name': row['name'],
+          'kind': row['kind'],
+          'node_count': asInt(row['node_count'], 0) ?? 0,
+        },
+      )
+      .toList(growable: false);
+}
+
+/// 建单页默认科目选择（纯函数，便于单测）：
+/// 入口传入的科目若属于本档案就沿用；否则退到第一门有考点的科目；再否则第一门。
+String? pickDefectDefaultSubjectId(
+  List<Map<String, Object?>> subjects,
+  String passedSubjectId,
+) {
+  if (subjects.isEmpty) return null;
+  final bool passedExists = subjects.any(
+    (Map<String, Object?> s) => '${s['id']}' == passedSubjectId,
+  );
+  if (passedExists) return passedSubjectId;
+  for (final Map<String, Object?> s in subjects) {
+    if (((s['node_count'] as int?) ?? 0) > 0) return '${s['id']}';
+  }
+  return '${subjects.first['id']}';
 }
