@@ -40,6 +40,20 @@ String _currentUserId = kDefaultUserId;
 /// 当前用户 id（默认是演示 id，登录后会被真实 id 覆盖）。
 String get kDemoUserId => _currentUserId;
 
+/// 当前选中的考试目标 id（wire id：`server_id ?? local_id`）。
+///
+/// 阶段3.5：主页堆叠卡左右切换目标时更新此值；练习配置页/卡片统计按它过滤，
+/// 避免多目标场景下串用别的目标的科目与统计。
+/// 只在内存中维护（不持久化）：冷启动时由主页按 active 优先顺序重选第一张卡。
+String _currentExamProfileId = '';
+
+String get kCurrentExamProfileId => _currentExamProfileId;
+
+/// 设置当前选中的考试目标；传空串可清空（无目标 / 账号切换时）。
+void setCurrentExamProfileId(String id) {
+  _currentExamProfileId = id.trim();
+}
+
 /// 设置当前用户 id（只改内存值；落盘请用 [persistCurrentUserId]）。
 void setCurrentUserId(String id) {
   final String normalized = id.trim();
@@ -92,7 +106,12 @@ String get kApiBaseUrlRaw {
 String? normalizeBaseUrl(String raw) {
   String s = raw.trim();
   // 半角/全角引号都剥掉：dart-define 或用户复制粘贴常带
-  s = s.replaceAll('"', '').replaceAll("'", '').replaceAll('\u201C', '').replaceAll('\u201D', '').trim();
+  s = s
+      .replaceAll('"', '')
+      .replaceAll("'", '')
+      .replaceAll('\u201C', '')
+      .replaceAll('\u201D', '')
+      .trim();
   if (s.isEmpty) return null;
   final Uri? uri = Uri.tryParse(s);
   if (uri == null) return null;
@@ -110,8 +129,8 @@ String? normalizeBaseUrl(String raw) {
 ///
 /// 清洗失败时保留原始值，让请求处抛出带原文的配置错误（便于用户自查），
 /// 而不是静默回落到官方地址连出一个「不该成功却成功」的结果。
-String get kApiBaseUrl => normalizeBaseUrl(kApiBaseUrlRaw) ?? kApiBaseUrlRaw.trim();
-
+String get kApiBaseUrl =>
+    normalizeBaseUrl(kApiBaseUrlRaw) ?? kApiBaseUrlRaw.trim();
 
 /// API token supplied at build/run time, or entered once on first launch.
 const String kApiTokenFromDefine = String.fromEnvironment('API_TOKEN');

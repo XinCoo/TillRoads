@@ -80,8 +80,10 @@ Future<SwitchTokenResult> switchApiToken(
   }
 
   // ① 先校验：新 token 必须真的能取到用户，否则一切都不动。
-  final UserProfile profile =
-      await UserApi.fetchMeWithToken(normalized, httpClient: httpClient);
+  final UserProfile profile = await UserApi.fetchMeWithToken(
+    normalized,
+    httpClient: httpClient,
+  );
 
   // ② 校验通过才写盘。
   await saveApiToken(normalized);
@@ -95,8 +97,9 @@ Future<SwitchTokenResult> switchApiToken(
 
   // ③ 清上一个账号的本机残留（串号防护）。
   final int removedFiles = await clearSessionLocalState();
-  final int removedPrefs =
-      await _removeOtherPreferences(keepLicenseCache: !accountChanged);
+  final int removedPrefs = await _removeOtherPreferences(
+    keepLicenseCache: !accountChanged,
+  );
   // m53225 C3：上一个账号的许可有效期 / 验证时间不能带给新账号——仅换账号
   // 时清（P0.4 之前无条件清，同一 token 重存也会把 5 天窗口打回零）。
   if (accountChanged) {
@@ -108,6 +111,9 @@ Future<SwitchTokenResult> switchApiToken(
   final String newUserId = profile.id.trim();
   if (newUserId.isNotEmpty) {
     await persistCurrentUserId(newUserId);
+    // 阶段4：换账号后切到新账号的独立库（clearSessionLocalState 已清旧库业务表，
+    // 这里把连接指向新库；旧账号的库文件保留）。
+    await LocalDb.instance.switchToUser(newUserId);
   }
   return SwitchTokenResult(
     profile: profile,
@@ -195,10 +201,7 @@ Future<int> _purgeDirectory(Directory dir) async {
         await entity.delete(recursive: true);
         removed++;
       } catch (e) {
-        AppLogger.instance.warn(
-          'SESSION',
-          '缓存文件删除失败：${entity.path} · $e',
-        );
+        AppLogger.instance.warn('SESSION', '缓存文件删除失败：${entity.path} · $e');
       }
     }
   } catch (e) {

@@ -103,8 +103,9 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
   /// 全程吞异常——调试面板失败绝不能挡住练习入口。
   Future<void> _collectDebugInfo() async {
     // A2：整次采集共用一份选择快照。原先 header 在 await 前读 _subjectId、
-    // WHERE 行在 await 后读，_loadSubjects 在中间写入默认值 031ee14f，
-    // 导致同一份 _debugInfo 里两行 id 不一致。
+    // WHERE 行在 await 后读，_loadSubjects 在中间写入默认值，导致同一份
+    // _debugInfo 里两行 id 不一致。阶段3.5 起不再预置默认科目，这里仍保留
+    // 快照以免将来再引入中间写入。
     final String? debugSubjectId = _subjectId;
     final String? debugNodeId = _nodeId;
     AppLogger.instance.info(
@@ -119,7 +120,9 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
 
     try {
       line('=== 练习抽题调试 ===');
-      line('选中 subjectId=${debugSubjectId ?? '(未选)'}  nodeId=${debugNodeId ?? '(未选)'}');
+      line(
+        '选中 subjectId=${debugSubjectId ?? '(未选)'}  nodeId=${debugNodeId ?? '(未选)'}',
+      );
 
       if (!kLocalDbReady) {
         line('本地库未就绪（kLocalDbReady=false）');
@@ -154,7 +157,9 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
           'GROUP BY knowledge_node_id ORDER BY n DESC',
         );
         for (final Map<String, Object?> r in nodeRows) {
-          line('  knowledge_node_id=${_short(r['knowledge_node_id'])}  n=${r['n']}');
+          line(
+            '  knowledge_node_id=${_short(r['knowledge_node_id'])}  n=${r['n']}',
+          );
         }
         if (nodeRows.isEmpty) line('  (空)');
 
@@ -246,12 +251,26 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
 
   Future<void> _loadProfiles() async {
     try {
-      final List<Map<String, Object?>> profiles =
-          await loadExamProfiles(kDemoUserId);
+      final List<Map<String, Object?>> profiles = await loadExamProfiles(
+        kDemoUserId,
+      );
       if (!mounted) return;
       setState(() {
-        _profileId = _profileId ??
-            (profiles.isEmpty ? null : '${profiles.first['id']}');
+        // 阶段3.5：目标优先级 = 页面显式带入 > 全局当前目标 > 第一张。
+        // 显式带入/全局值若不在列表里（目标被删）则回落第一张，绝不串用。
+        final String? wanted =
+            _profileId ??
+            (kCurrentExamProfileId.trim().isEmpty
+                ? null
+                : kCurrentExamProfileId.trim());
+        final bool wantedExists =
+            wanted != null &&
+            profiles.any((Map<String, Object?> p) => '${p['id']}' == wanted);
+        _profileId = wantedExists
+            ? wanted
+            : (profiles.isEmpty ? null : '${profiles.first['id']}');
+        // 同步回全局，保证其他入口拿到与主页一致的当前目标。
+        if (_profileId != null) setCurrentExamProfileId(_profileId!);
         _loadingProfiles = false;
       });
       if (_profileId != null) await _loadSubjects(_profileId!);
@@ -267,21 +286,22 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
   Future<void> _loadSubjects(String profileId) async {
     setState(() => _loadingSubjects = true);
     try {
-      final List<Map<String, Object?>> subjects =
-          await loadPracticeSubjects(profileId);
+      final List<Map<String, Object?>> subjects = await loadPracticeSubjects(
+        profileId,
+      );
       if (!mounted) return;
       setState(() {
         _subjects = subjects;
         _loadingSubjects = false;
         // 预置的科目若不存在（题库页带来的），清掉避免对不上。
         if (_subjectId != null &&
-            !subjects.any((Map<String, Object?> s) => '${s['id']}' == _subjectId)) {
+            !subjects.any(
+              (Map<String, Object?> s) => '${s['id']}' == _subjectId,
+            )) {
           _subjectId = null;
           _nodeId = null;
         }
-        if (_subjectId == null && subjects.isNotEmpty) {
-          _subjectId = '${subjects.first['id']}';
-        }
+        // 阶段3.5：允许不选科目 —— 不预置第一门，空 subjectId 走「全部科目」抽题。
       });
       if (_subjectId != null) await _loadNodes(_subjectId!);
       unawaited(_collectDebugInfo());
@@ -297,8 +317,9 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
   Future<void> _loadNodes(String subjectId) async {
     setState(() => _loadingNodes = true);
     try {
-      final List<Map<String, Object?>> nodes =
-          await loadKnowledgeNodes(subjectId);
+      final List<Map<String, Object?>> nodes = await loadKnowledgeNodes(
+        subjectId,
+      );
       if (!mounted) return;
       setState(() {
         _nodes = nodes;
@@ -406,10 +427,7 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
         actions: <Widget>[
           CupertinoDialogAction(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text(
-              '取消',
-              style: TextStyle(fontFamily: kFontFamily),
-            ),
+            child: const Text('取消', style: TextStyle(fontFamily: kFontFamily)),
           ),
           CupertinoDialogAction(
             isDefaultAction: true,
@@ -429,8 +447,7 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
     return FormScaffold(
       title: '开始练习',
       children: <Widget>[
-        if (_bannerError != null)
-          FormErrorBanner(message: _bannerError!),
+        if (_bannerError != null) FormErrorBanner(message: _bannerError!),
         FormFieldGroup(
           label: '来源',
           required: true,
@@ -440,8 +457,7 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
                 .map((PracticeSource s) => s.wire)
                 .toList(growable: false),
             selected: _source.wire,
-            labelOf: (String wire) =>
-                PracticeSource.fromWire(wire).label,
+            labelOf: (String wire) => PracticeSource.fromWire(wire).label,
             onChanged: (String wire) =>
                 setState(() => _source = PracticeSource.fromWire(wire)),
           ),
@@ -451,7 +467,9 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
           required: true,
           hint: '实际能抽到多少题由题库决定；不够时会先问你',
           child: FormChipGroup(
-            options: kPracticeCounts.map((int c) => '$c').toList(growable: false),
+            options: kPracticeCounts
+                .map((int c) => '$c')
+                .toList(growable: false),
             selected: '$_count',
             labelOf: (String c) => '$c 道',
             onChanged: (String c) => setState(() => _count = int.parse(c)),
@@ -461,9 +479,7 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
           label: '科目',
           hint: _loadingProfiles
               ? '正在加载考试目标…'
-              : (_loadingSubjects
-                  ? '正在加载科目…'
-                  : '不选则从全部科目里抽题'),
+              : (_loadingSubjects ? '正在加载科目…' : '不选则从全部科目里抽题'),
           child: _loadingProfiles || _loadingSubjects
               ? const Padding(
                   padding: EdgeInsets.symmetric(vertical: 8),
@@ -474,20 +490,20 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
                   ),
                 )
               : (_subjects.isEmpty
-                  ? const FormEmptyHint(text: '暂无科目，请先在「考试配置」里建一个')
-                  : FormChipGroup(
-                      options: _subjects
-                          .map((Map<String, Object?> s) => '${s['id']}')
-                          .toList(growable: false),
-                      selected: _subjectId,
-                      labelOf: (String id) {
-                        for (final Map<String, Object?> s in _subjects) {
-                          if ('${s['id']}' == id) return '${s['name'] ?? ''}';
-                        }
-                        return id;
-                      },
-                      onChanged: _pickSubject,
-                    )),
+                    ? const FormEmptyHint(text: '该目标下还没有科目，请先为该目标添加科目')
+                    : FormChipGroup(
+                        options: _subjects
+                            .map((Map<String, Object?> s) => '${s['id']}')
+                            .toList(growable: false),
+                        selected: _subjectId,
+                        labelOf: (String id) {
+                          for (final Map<String, Object?> s in _subjects) {
+                            if ('${s['id']}' == id) return '${s['name'] ?? ''}';
+                          }
+                          return id;
+                        },
+                        onChanged: _pickSubject,
+                      )),
         ),
         FormFieldGroup(
           label: '考点',
@@ -504,40 +520,37 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
                   ),
                 )
               : (_nodes.isEmpty
-                  ? const FormEmptyHint(text: '暂无可选考点')
-                  : FormChipGroup(
-                      options: _nodes
-                          .map((Map<String, Object?> n) => '${n['id']}')
-                          .toList(growable: false),
-                      selected: _nodeId,
-                      labelOf: (String id) {
-                        final int idx = _nodes.indexWhere(
-                          (Map<String, Object?> n) => '${n['id']}' == id,
-                        );
-                        if (idx < 0) return id;
-                        final String freq = '${_nodes[idx]['freq_tag'] ?? ''}';
-                        final String suffix = switch (freq) {
-                          'high' => ' · 高频',
-                          'mid' => ' · 中频',
-                          'low' => ' · 低频',
-                          _ => '',
-                        };
-                        return '${_nodes[idx]['title'] ?? ''}$suffix';
-                      },
-                      onChanged: (String v) {
-                        setState(() {
-                          _nodeId = _nodeId == v ? null : v;
-                        });
-                        unawaited(_collectDebugInfo());
-                      },
-                    )),
+                    ? const FormEmptyHint(text: '暂无可选考点')
+                    : FormChipGroup(
+                        options: _nodes
+                            .map((Map<String, Object?> n) => '${n['id']}')
+                            .toList(growable: false),
+                        selected: _nodeId,
+                        labelOf: (String id) {
+                          final int idx = _nodes.indexWhere(
+                            (Map<String, Object?> n) => '${n['id']}' == id,
+                          );
+                          if (idx < 0) return id;
+                          final String freq =
+                              '${_nodes[idx]['freq_tag'] ?? ''}';
+                          final String suffix = switch (freq) {
+                            'high' => ' · 高频',
+                            'mid' => ' · 中频',
+                            'low' => ' · 低频',
+                            _ => '',
+                          };
+                          return '${_nodes[idx]['title'] ?? ''}$suffix';
+                        },
+                        onChanged: (String v) {
+                          setState(() {
+                            _nodeId = _nodeId == v ? null : v;
+                          });
+                          unawaited(_collectDebugInfo());
+                        },
+                      )),
         ),
         const SizedBox(height: 8),
-        FormSubmitButton(
-          label: '抽题并开始',
-          busy: _busy,
-          onPressed: _start,
-        ),
+        FormSubmitButton(label: '抽题并开始', busy: _busy, onPressed: _start),
         const SizedBox(height: 12),
         Text(
           '练习不限时。抽到的题都同步过云端时，提交会存一次云端练习记录，'

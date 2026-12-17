@@ -15,6 +15,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import '../config/local_config.dart';
+import '../config/api_config.dart' show kDefaultUserId;
 import '../logging/app_logger.dart';
 import 'local_schema.dart';
 
@@ -33,6 +34,16 @@ class LocalDb {
 
   Database? _db;
 
+  /// 当前激活的账号库 key（'' = default 库）。由 [switchToUser] 驱动。
+  ///
+  /// 阶段4：分库隔离。所有 DAO 都走 [database] getter，getter 按这个 key
+  /// 打开独立文件；[switchToUser] 只切 key + 关旧连接，下一次 [database]
+  /// 调用才懒开新库——这样在没有 sqflite 实现的测试环境里切 key 也不会抛。
+  String _activeUserKey = '';
+
+  /// [_db] 当前实际打开的 key。database getter 靠它判断是否需要换库。
+  String _openedKey = '';
+
   /// 正在打开中的 Future：并发调用 [database] 只真正 open 一次。
   Future<Database>? _opening;
 
@@ -46,6 +57,12 @@ class LocalDb {
   static DatabaseFactory? debugFactoryOverride;
   static String? debugPathOverride;
 
+  /// 测试专用：覆盖数据库**目录**（分库测试用，指定临时目录）。
+  ///
+  /// 优先级低于 [debugPathOverride]：后者一旦设置，路径完全固定、忽略
+  /// 账号 key（兼容现有全部单库测试）。
+  static String? debugDirOverride;
+
   /// 拿到数据库连接（首次调用时打开并建表）。
   ///
   /// 失败时抛出原始异常——**降级由调用方决定**（`main()` 里 catch 后把
@@ -53,14 +70,17 @@ class LocalDb {
   /// 无法区分「建表 SQL 写错」与「平台不支持」。
   Future<Database> get database {
     final Database? existing = _db;
-    if (existing != null && existing.isOpen) return Future<Database>.value(existing);
+    if (existing != null && existing.isOpen && _openedKey == _activeUserKey) {
+      return Future<Database>.value(existing);
+    }
     return _opening ??= _open().whenComplete(() => _opening = null);
   }
 
   Future<Database> _open() async {
     final DatabaseFactory factory = debugFactoryOverride ?? databaseFactory;
-    final String dir = await factory.getDatabasesPath();
-    final String path = debugPathOverride ?? p.join(dir, kLocalDbFileName);
+    final String dir = debugDirOverride ?? await factory.getDatabasesPath();
+    final String path =
+        debugPathOverride ?? p.join(dir, _fileNameForKey(_activeUserKey));
 
     final Database db = await factory.openDatabase(
       path,
@@ -99,10 +119,7 @@ class LocalDb {
           // 只发生在这一个跳变（from < 8）；之后恢复常规增量迁移。
           if (from < 8) {
             await db.delete('questions');
-            AppLogger.instance.info(
-              'LOCAL',
-              '题库一次性清空（归属治理）',
-            );
+            AppLogger.instance.info('LOCAL', '题库一次性清空（归属治理）');
           }
 
           // v1 → v2：defect_tickets 新增 custom_reason 列（C3 自定义错因）。
@@ -153,8 +170,9 @@ class LocalDb {
             final List<Map<String, Object?>> cols = await db.rawQuery(
               "PRAGMA table_info(defect_tickets)",
             );
-            final Set<String> existing =
-                cols.map((Map<String, Object?> c) => c['name']! as String).toSet();
+            final Set<String> existing = cols
+                .map((Map<String, Object?> c) => c['name']! as String)
+                .toSet();
             const List<String> newColumns = <String>[
               'question_local_id',
               'stem_snapshot',
@@ -190,8 +208,53 @@ class LocalDb {
     );
 
     _db = db;
+    _openedKey = _activeUserKey;
     lastError = null;
     return db;
+  }
+
+  /// 把 user id 规范成分库文件名后缀。
+  ///
+  /// 空 id 或默认演示 id → ''（落到 default 库 tillroad_local.db）；
+  /// 其余取前 8 位（与导出文件名同口径，避免超长文件名）。
+  static String userKey(String userId) {
+    final String trimmed = userId.trim();
+    if (trimmed.isEmpty || trimmed == kDefaultUserId) return '';
+    return trimmed.length <= 8 ? trimmed : trimmed.substring(0, 8);
+  }
+
+  static String _fileNameForKey(String key) =>
+      key.isEmpty ? kLocalDbFileName : 'tillroad_local_$key.db';
+
+  /// 当前激活的账号库 key（只读，供诊断/测试断言）。
+  String get activeUserKey => _activeUserKey;
+
+  /// 切换到 [userId] 对应的账号库。
+  ///
+  /// 身份结算成功后调用：只更新 key + 关闭旧连接，新库在下次 [database]
+  /// 调用时懒开。切回同一账号时若库已打开则 no-op。旧账号的库文件**保留**
+  /// 不删（切回来数据还在），这是「物理隔离 + 切回恢复」的基础。
+  Future<void> switchToUser(String userId) async {
+    final String key = userKey(userId);
+    if (key == _activeUserKey &&
+        _db != null &&
+        _db!.isOpen &&
+        _openedKey == key) {
+      return;
+    }
+    _activeUserKey = key;
+    final Database? old = _db;
+    _db = null;
+    _opening = null;
+    _openedKey = '';
+    if (old != null && old.isOpen) {
+      try {
+        await old.close();
+      } catch (e) {
+        AppLogger.instance.warn('DB', '关闭旧账号库失败：$e');
+      }
+    }
+    AppLogger.instance.info('DB', '账号库切换 → ${_fileNameForKey(key)}');
   }
 
   /// 关闭连接（测试与「重建本地库」用）。
@@ -201,6 +264,7 @@ class LocalDb {
     final Database? db = _db;
     _db = null;
     _opening = null;
+    _openedKey = '';
     if (db != null && db.isOpen) await db.close();
   }
 
@@ -209,11 +273,7 @@ class LocalDb {
   /// 只在 onUpgrade 的 `from < 7` 分支调用一次；用户已确认放弃存量数据，
   /// 所以不做任何拉回/合并/幂等补列。DROP 与建表各走一个 Batch，
   /// 避免中途失败留下「部分表被删」的半截库。
-  Future<void> _rebuildForFreshStart(
-    Database db,
-    int from,
-    int to,
-  ) async {
+  Future<void> _rebuildForFreshStart(Database db, int from, int to) async {
     final List<Map<String, Object?>> tables = await db.rawQuery(
       "SELECT name FROM sqlite_master WHERE type = 'table' "
       "AND name NOT LIKE 'sqlite_%'",
@@ -248,8 +308,12 @@ class LocalDb {
       "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name",
     );
     return LocalDbInventory(
-      tables: tables.map((Map<String, Object?> r) => r['name']! as String).toList(growable: false),
-      indexes: indexes.map((Map<String, Object?> r) => r['name']! as String).toList(growable: false),
+      tables: tables
+          .map((Map<String, Object?> r) => r['name']! as String)
+          .toList(growable: false),
+      indexes: indexes
+          .map((Map<String, Object?> r) => r['name']! as String)
+          .toList(growable: false),
     );
   }
 }
@@ -262,12 +326,14 @@ class LocalDbInventory {
   final List<String> indexes;
 
   /// 缺失的表（期望 [kLocalTableNames] 全覆盖）。
-  List<String> get missingTables =>
-      kLocalTableNames.where((String t) => !tables.contains(t)).toList(growable: false);
+  List<String> get missingTables => kLocalTableNames
+      .where((String t) => !tables.contains(t))
+      .toList(growable: false);
 
   /// 缺失的索引（期望 [kLocalIndexNames] 全覆盖）。
-  List<String> get missingIndexes =>
-      kLocalIndexNames.where((String i) => !indexes.contains(i)).toList(growable: false);
+  List<String> get missingIndexes => kLocalIndexNames
+      .where((String i) => !indexes.contains(i))
+      .toList(growable: false);
 
   @override
   String toString() =>

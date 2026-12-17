@@ -18,12 +18,12 @@ import 'package:flutter/cupertino.dart';
 import 'package:http/http.dart' as http;
 
 import '../api/api_client.dart' show ApiException;
-import '../api/auth_api.dart'
-    show AuthApi, AuthDevice, LicenseVerifyResult;
+import '../api/auth_api.dart' show AuthApi, AuthDevice, LicenseVerifyResult;
 import '../api/user_api.dart' show UserApi, UserProfile;
 import '../config/api_config.dart'
     show kApiToken, kApiTimeout, persistCurrentUserId;
 import '../config/device_info.dart' show getDeviceName, getOrCreateDeviceId;
+import '../local/local.dart' show LocalDb;
 import '../logging/app_logger.dart';
 import '../theme/app_theme.dart';
 import '../utils/license_cache.dart';
@@ -68,6 +68,8 @@ Future<void> settleIdentityFromProfile(UserProfile profile) async {
   final String id = profile.id.trim();
   if (id.isEmpty) return;
   await persistCurrentUserId(id);
+  // 阶段4：身份结算成功后切到该账号的独立库。旧库文件保留，切回可恢复。
+  await LocalDb.instance.switchToUser(id);
 }
 
 /// 用 [token] 验证许可并登记设备；遇到 409 设备上限时弹列表让用户删一台，
@@ -95,11 +97,13 @@ Future<LicenseVerifyOutcome> verifyLicenseWithRetry(
   // 每轮都会再发一次 /me。失败被完整吞掉：身份结算失败绝不能让验证页报错。
   final Future<void> meFuture = settleIdentity == null
       ? Future<void>.value()
-      : UserApi.fetchMeWithToken(token, timeout: timeout, httpClient: httpClient)
-          .then(settleIdentity)
-          .catchError((Object e) {
-        AppLogger.instance.warn('LICENSE', '验证成功后拉取 /me 失败（身份沿用旧值）：$e');
-      });
+      : UserApi.fetchMeWithToken(
+          token,
+          timeout: timeout,
+          httpClient: httpClient,
+        ).then(settleIdentity).catchError((Object e) {
+          AppLogger.instance.warn('LICENSE', '验证成功后拉取 /me 失败（身份沿用旧值）：$e');
+        });
   // 409 的删除重试是有界的：每轮用户必须显式选一台删除才继续；
   // 加一个硬上限防止后端异常反复 409 造成无限循环。
   for (int attempt = 0; attempt < 8; attempt++) {
@@ -155,7 +159,10 @@ Future<LicenseVerifyOutcome> verifyLicenseWithRetry(
             timeout: timeout,
             httpClient: httpClient,
           );
-          AppLogger.instance.info('LICENSE', '已删除设备 ${chosen.displayName}，自动重试验证');
+          AppLogger.instance.info(
+            'LICENSE',
+            '已删除设备 ${chosen.displayName}，自动重试验证',
+          );
         } on ApiException catch (delErr) {
           return LicenseVerifyOutcome(
             LicenseVerifyOutcomeKind.failed,
@@ -228,13 +235,7 @@ class LicenseVerifyPage extends StatefulWidget {
 }
 
 /// 页面当前展示的状态。
-enum _VerifyView {
-  verifying,
-  expired,
-  unauthorized,
-  networkBlocked,
-  error,
-}
+enum _VerifyView { verifying, expired, unauthorized, networkBlocked, error }
 
 class _LicenseVerifyPageState extends State<LicenseVerifyPage> {
   _VerifyView _view = _VerifyView.verifying;
@@ -325,7 +326,10 @@ class _LicenseVerifyPageState extends State<LicenseVerifyPage> {
     final DateTime? exp = _cachedExpiry;
     if (exp != null) {
       kLicenseOfflineUntil.value = exp;
-      AppLogger.instance.info('LICENSE', '用户跳过验证，离线使用至 ${formatLicenseDate(exp)}');
+      AppLogger.instance.info(
+        'LICENSE',
+        '用户跳过验证，离线使用至 ${formatLicenseDate(exp)}',
+      );
     }
     // 任务 P0.4：离线跳过走的是本地缓存路径，没有 verify 成功回调，身份不在此
     // 结算（缓存里的 current_user_id 上次启动已由 initializeCurrentUserId 恢复）。
@@ -408,7 +412,10 @@ class _LicenseVerifyPageState extends State<LicenseVerifyPage> {
                 if (canSkip) ...<Widget>[
                   const SizedBox(height: 12),
                   CupertinoButton(
-                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 8,
+                      horizontal: 12,
+                    ),
                     onPressed: _skipOffline,
                     child: Text(
                       '跳过验证，离线使用（许可有效至 ${formatLicenseDate(_cachedExpiry)}）',

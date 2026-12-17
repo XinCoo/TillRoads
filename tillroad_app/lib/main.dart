@@ -14,9 +14,12 @@ import 'widgets/app_gate.dart' show AppGate;
 import 'storage/app_dirs.dart';
 import 'storage/log_migration.dart' show migrateLegacyLogs;
 import 'theme/app_theme.dart';
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeApiToken();
+  // 阶段4：冷启动时按恢复的 user id 打开对应账号库（已登录→真实库，未登录→default 库）。
+  await LocalDb.instance.switchToUser(kDemoUserId);
   // 日志初始化要尽可能早：越早接上，越不容易丢掉启动阶段的异常。
   await AppLogger.instance.init();
   // m32036：先建好 App 私有目录，再迁移旧日志目录。
@@ -53,8 +56,8 @@ Future<void> main() async {
   AppLogger.instance.info(
     'APP',
     '启动 $kAppName v$appVersion'
-    '${buildTag.isEmpty ? '' : '（$buildTag）'}'
-    '（API=$kApiBaseUrl，mock=$kUseMock）',
+        '${buildTag.isEmpty ? '' : '（$buildTag）'}'
+        '（API=$kApiBaseUrl，mock=$kUseMock）',
   );
 }
 
@@ -114,8 +117,7 @@ void _installErrorHandlers() {
     AppLogger.instance.error(
       'FLUTTER',
       details.exceptionAsString(),
-      stackTrace: details.stack?.toString() ??
-          details.context?.toString(),
+      stackTrace: details.stack?.toString() ?? details.context?.toString(),
     );
     // debug 下继续走框架默认输出（红屏/控制台），release 下安静记日志。
     original?.call(details);

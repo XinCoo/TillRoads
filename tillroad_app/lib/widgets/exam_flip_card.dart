@@ -1,8 +1,9 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
+
 import '../config/api_config.dart' show kDemoUserId;
-import '../local/local.dart' show LocalDb, QuestionDao;
+import '../local/local.dart' show loadExamProfileStats;
 import '../theme/app_theme.dart';
 
 /// 单卡固定高度（逻辑像素）。
@@ -48,7 +49,7 @@ class ExamFlipCard extends StatefulWidget {
     this.flipResetToken = 0,
   });
 
-  /// 考试目标 id（保留字段以兼容调用方；阶段3 后仅用于标识卡片）。
+  /// 考试目标 id（阶段3.5 起用于按目标过滤背面统计，避免多目标串数）。
   final String examProfileId;
 
   /// 正面标题（考试名称）。
@@ -90,11 +91,7 @@ class _ExamFlipCardState extends State<ExamFlipCard>
   ///   用 unbounded 是因为弹簧中间值会略微越过 1（ratio 0.85 时约 1.02），
   ///   有界 controller 会把它截断成硬停，弹性就没了。
   static final SpringDescription _kFlipSpring =
-      SpringDescription.withDampingRatio(
-    mass: 1,
-    stiffness: 220,
-    ratio: 0.85,
-  );
+      SpringDescription.withDampingRatio(mass: 1, stiffness: 220, ratio: 0.85);
 
   late final AnimationController _controller = AnimationController.unbounded(
     vsync: this,
@@ -109,10 +106,11 @@ class _ExamFlipCardState extends State<ExamFlipCard>
     upperBound: 1.02,
     value: 1.0,
   );
-  /// 本地题库总题数（翻到背面时读一次）。null = 还没统计过。
-  /// 阶段3：云端 GET /exam-profiles/:id/progress 已移除，本地没有「今日学习
-  /// 分钟数 / 正确率」的等价数据，这里只展示题库规模（0 / 总数），不伪造进度。
-  int? _localQuestionTotal;
+
+  /// 当前考试目标的本地统计（翻到背面时读一次）。null = 还没统计过。
+  /// 阶段3.5：三项均严格限定在本目标的科目范围内，切卡后重新统计。
+  Map<String, int>? _localStats;
+
   /// 统计中。
   bool _loadingProgress = false;
 
@@ -134,7 +132,7 @@ class _ExamFlipCardState extends State<ExamFlipCard>
     if (oldWidget.flipResetToken != widget.flipResetToken) {
       _controller.stop();
       _controller.value = 0;
-      _localQuestionTotal = null;
+      _localStats = null;
       _loadingProgress = false;
     }
   }
@@ -160,24 +158,28 @@ class _ExamFlipCardState extends State<ExamFlipCard>
   }
 
   /// 翻到背面时才统计：正面的倒计时不需要读库。
-  /// 本地没有与云端「今日学习分钟 / 正确率」等价的统计，只给出题库总题数与
-  /// 0 完成数，避免把本地题库规模伪装成云端学习进度。
+  /// 三项（题库 / 已练 / 缺陷单）均按 exam_profile_id 关联科目过滤。
   Future<void> _loadLocalStats() async {
-    if (_localQuestionTotal != null || _loadingProgress) return;
+    if (_localStats != null || _loadingProgress) return;
     setState(() => _loadingProgress = true);
     try {
-      final db = await LocalDb.instance.database;
-      final int total =
-          (await const QuestionDao().listForManage(db, kDemoUserId)).length;
+      final Map<String, int> stats = await loadExamProfileStats(
+        widget.examProfileId,
+        userId: kDemoUserId,
+      );
       if (!mounted) return;
       setState(() {
-        _localQuestionTotal = total;
+        _localStats = stats;
         _loadingProgress = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _localQuestionTotal = 0;
+        _localStats = const <String, int>{
+          'question_total': 0,
+          'practiced_total': 0,
+          'defect_total': 0,
+        };
         _loadingProgress = false;
       });
     }
@@ -225,10 +227,10 @@ class _ExamFlipCardState extends State<ExamFlipCard>
           // B6：只有位移 <18px（kTouchSlop）时 LongPress 才可能胜出；一旦
           // 水平位移超过 18px，外层 PageView 的拖拽识别器先赢，
           // onLongPressStart 根本不会触发——这就是「二者互斥」的实现机制。
-          onLongPressStart:
-              widget.onLongPress == null ? null : _onLongPressStart,
-          onLongPressEnd:
-              widget.onLongPress == null ? null : _onLongPressEnd,
+          onLongPressStart: widget.onLongPress == null
+              ? null
+              : _onLongPressStart,
+          onLongPressEnd: widget.onLongPress == null ? null : _onLongPressEnd,
           onLongPress: widget.onLongPress,
           child: AnimatedBuilder(
             animation: Listenable.merge(<Listenable>[_controller, _pressCtrl]),
@@ -243,9 +245,7 @@ class _ExamFlipCardState extends State<ExamFlipCard>
                 // 长按放大 1.02（B5）：放进同一个矩阵，避免为缩放再加一层
                 // Transform；两个 controller 由 Listenable.merge 一起驱动。
                 ..scale(_pressCtrl.value);
-              final Widget face = t > 0.5
-                  ? _buildBack()
-                  : _buildFront();
+              final Widget face = t > 0.5 ? _buildBack() : _buildFront();
               return Transform(
                 alignment: Alignment.center,
                 transform: matrix,
@@ -337,7 +337,7 @@ class _ExamFlipCardState extends State<ExamFlipCard>
   }
 
   Widget _buildBack() {
-    final int? total = _localQuestionTotal;
+    final Map<String, int>? stats = _localStats;
     return _shell(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -387,9 +387,11 @@ class _ExamFlipCardState extends State<ExamFlipCard>
             )
           else
             Text(
-              total == null
+              stats == null
                   ? '本地题库统计不可用'
-                  : '本地题库共 $total 题 · 今日完成 0 题',
+                  : '题库 ${stats['question_total']} 题 · '
+                        '已练 ${stats['practiced_total']} · '
+                        '缺陷 ${stats['defect_total']} 单',
               style: const TextStyle(
                 fontFamily: kFontFamily,
                 fontSize: 13,
@@ -400,7 +402,6 @@ class _ExamFlipCardState extends State<ExamFlipCard>
       ),
     );
   }
-
 
   Widget _shell({required Widget child}) {
     return Container(

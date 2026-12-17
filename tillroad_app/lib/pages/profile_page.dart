@@ -75,7 +75,6 @@ class _ProfilePageState extends State<ProfilePage> {
   /// 本机保存的昵称（改名是本地行为）。
   String? _localNickname;
 
-
   /// 用户资料加载失败的原因（非 null 时在卡片上给一行小字提示）。
   String? _userError;
 
@@ -127,14 +126,18 @@ class _ProfilePageState extends State<ProfilePage> {
   Future<void> _loadFromLocal() async {
     try {
       final Map<String, Object?> stats = await loadDefectStats(kDemoUserId);
-      final VerificationSummary summary = await loadVerificationSummary(kDemoUserId);
+      final VerificationSummary summary = await loadVerificationSummary(
+        kDemoUserId,
+      );
       final SharedPreferences prefs = await SharedPreferences.getInstance();
       final String? savedNickname = prefs.getString(_kLocalNicknameKey);
       if (!mounted) return;
       setState(() {
         _stats = stats;
         _summary = summary;
-        _localNickname = (savedNickname == null || savedNickname.isEmpty) ? null : savedNickname;
+        _localNickname = (savedNickname == null || savedNickname.isEmpty)
+            ? null
+            : savedNickname;
         _loading = false;
       });
     } catch (e) {
@@ -167,6 +170,8 @@ class _ProfilePageState extends State<ProfilePage> {
       // 后端给的才是真实 id；记下来，之后即使接口挂了也能显示正确的 id。
       if (profile.id.isNotEmpty) {
         await persistCurrentUserId(profile.id);
+        // 阶段4：/me 兜底拿到真实 id 时同步切到对应账号库。
+        await LocalDb.instance.switchToUser(profile.id);
       }
     } on ApiException catch (e) {
       debugPrint('[profile] 用户信息加载失败：${e.message}（uri=${e.uri}）');
@@ -320,8 +325,9 @@ class _ProfilePageState extends State<ProfilePage> {
   Future<void> _renameNickname() async {
     final String? name = await showCupertinoDialog<String>(
       context: context,
-      builder: (BuildContext ctx) =>
-          _RenameNicknameDialog(initialName: _localNickname ?? _user?.nickname ?? ''),
+      builder: (BuildContext ctx) => _RenameNicknameDialog(
+        initialName: _localNickname ?? _user?.nickname ?? '',
+      ),
     );
     if (name == null || name.isEmpty) return;
     if (!mounted) return;
@@ -340,7 +346,6 @@ class _ProfilePageState extends State<ProfilePage> {
       await _showRenameError('$e');
     }
   }
-
 
   /// 修改用户名失败时的报错弹窗（与 `_showSwitchError` 同形，只是文案不同）。
   Future<void> _showRenameError(String reason) async {
@@ -449,6 +454,8 @@ class _ProfilePageState extends State<ProfilePage> {
     // m53225 C3：退出登录时许可缓存属于上一个账号，一并清掉（device_id 保留）。
     await clearLicenseCache();
     await saveApiToken('');
+    // 阶段4：退出登录回到 default 库（旧账号库文件保留，重新登录可切回）。
+    await LocalDb.instance.switchToUser('');
     if (!mounted) return;
 
     setState(() {
@@ -604,7 +611,8 @@ class _ProfilePageState extends State<ProfilePage> {
   // ───────────────────────── 导航（全部 push）─────────────────────────
 
   void _openVerify() {
-    Navigator.of(context).push<void>(appRoute<void>(context, const VerifyPage()));
+    Navigator.of(context)
+        .push<void>(appRoute<void>(context, const VerifyPage()));
   }
 
   void _openMock() {
@@ -612,38 +620,36 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   void _openReview() {
-    Navigator.of(context).push<void>(appRoute<void>(context, const ReviewPage()));
+    Navigator.of(context)
+        .push<void>(appRoute<void>(context, const ReviewPage()));
   }
 
   /// 题库管理（R3）：批量移除 / 恢复、掌握度筛选。
   ///
   /// 页面右上角的「浏览」才是原来那个题库列表（导入 / 建题 / 练习入口）。
   void _openQuestionBank() {
-    Navigator.of(
-      context,
-    ).push<void>(appRoute<void>(context, const QuestionManagePage()));
+    Navigator.of(context)
+        .push<void>(appRoute<void>(context, const QuestionManagePage()));
   }
 
   /// 考试配置：目标 → 科目 → 考点树。
   /// 这条链路是「建题 / 导入 / 组卷」的前置 —— 没有科目就选不了归属。
   void _openExamConfig() {
-    Navigator.of(
-      context,
-    ).push<void>(appRoute<void>(context, const ExamConfigPage()));
+    Navigator.of(context)
+        .push<void>(appRoute<void>(context, const ExamConfigPage()));
   }
+
   /// 练习记录（练习模式 R1 的历史入口）。
   ///
   /// 服务端按 token 映射 userId，只能看到自己的练习，所以这里不做筛选。
   void _openPracticeHistory() {
-    Navigator.of(
-      context,
-    ).push<void>(appRoute<void>(context, const PracticeHistoryPage()));
+    Navigator.of(context)
+        .push<void>(appRoute<void>(context, const PracticeHistoryPage()));
   }
 
   void _openSettings() {
-    Navigator.of(
-      context,
-    ).push<void>(appRoute<void>(context, const SettingsPage()));
+    Navigator.of(context)
+        .push<void>(appRoute<void>(context, const SettingsPage()));
   }
 
   // ───────────────────────── 数据取值 ─────────────────────────
@@ -862,7 +868,7 @@ class _ProfilePageState extends State<ProfilePage> {
                           ),
                         ),
                       ],
-                      ],
+                    ],
                   ),
                 ),
               ],
@@ -981,11 +987,7 @@ class _ProfilePageState extends State<ProfilePage> {
         badge: _summary == null ? null : '${_summary!.total} 项',
         onTap: _openVerify,
       ),
-      _EntryRow(
-        icon: CupertinoIcons.timer,
-        title: '我的模考',
-        onTap: _openMock,
-      ),
+      _EntryRow(icon: CupertinoIcons.timer, title: '我的模考', onTap: _openMock),
       _EntryRow(
         icon: CupertinoIcons.chart_bar,
         title: '我的复盘',
@@ -1006,11 +1008,7 @@ class _ProfilePageState extends State<ProfilePage> {
         title: '练习记录',
         onTap: _openPracticeHistory,
       ),
-      _EntryRow(
-        icon: CupertinoIcons.gear,
-        title: '设置',
-        onTap: _openSettings,
-      ),
+      _EntryRow(icon: CupertinoIcons.gear, title: '设置', onTap: _openSettings),
     ];
 
     return _CardBox(
@@ -1056,8 +1054,9 @@ class _RenameNicknameDialog extends StatefulWidget {
 }
 
 class _RenameNicknameDialogState extends State<_RenameNicknameDialog> {
-  late final TextEditingController _controller =
-      TextEditingController(text: widget.initialName ?? '');
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialName ?? '',
+  );
 
   /// 本地校验错误；null 表示当前输入没问题。
   String? _error;

@@ -69,6 +69,7 @@ export 'local_queries.dart'
         loadDefectStats,
         loadDefectTicketById,
         loadDefectTickets,
+        loadExamProfileStats,
         loadExamProfiles,
         loadFirstSubject,
         loadSubjectsWithNodeCounts,

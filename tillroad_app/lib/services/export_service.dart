@@ -6,11 +6,11 @@
 //
 // 为什么先 jsonEncode 再压缩：
 //   1. .tillroad 是 JSON 快照格式（version / exported_at / user / subjects /
-//      knowledge_nodes / questions），压缩只发生在写入前的最后一步；
+//      knowledge_nodes / questions，v2.0 另含 7 张业务表），压缩只发生在写入前的最后一步；
 //   2. 50 题的导出体积只有百来 KB，压缩在客户端做代价可以忽略；
 //   3. 客户端压缩能让「压缩失败」成为可单独报错的一档（任务书 C3 要求分档）。
 //
-// 输出与原云端导出**逐字段一致**：schema 版本 '1.0'、时间戳 ISO 8601、
+// 输出 schema 版本 '2.0'（兼容 1.0 的旧文件）、时间戳 ISO 8601、
 // 科目/考点/题目的 wire id 统一用 server_id ?? local_id，并把题目里的
 // subject_id / knowledge_node_id 按同一套 id 重映射，保证导入端的引用匹配。
 //
@@ -28,7 +28,15 @@ import 'package:saf_stream/saf_stream.dart';
 
 import '../logging/app_logger.dart';
 import '../local/local.dart'
-    show KnowledgeNodesDao, LocalDb, nowIso, QuestionDao, SubjectsDao;
+    show
+        AttemptsDao,
+        KnowledgeNodesDao,
+        LocalDaos,
+        LocalDb,
+        nowIso,
+        PracticeSessionsDao,
+        QuestionDao,
+        SubjectsDao;
 import 'export_location.dart';
 
 /// 导出文件的 MIME。`.tillroad` 没有注册类型，用通用二进制。
@@ -118,7 +126,7 @@ class ExportService {
     // ---- 1. 读本地题库并组装 .tillroad 快照 ----------------------------------
     Map<String, Object?> payload;
     try {
-      payload = await _buildPayload(userId);
+      payload = await buildPayload(userId);
     } catch (e) {
       throw ExportException(
         ExportFailureKind.other,
@@ -135,9 +143,7 @@ class ExportService {
     Uint8List compressed;
     try {
       final String jsonString = jsonEncode(payload);
-      compressed = Uint8List.fromList(
-        gzip.encode(utf8.encode(jsonString)),
-      );
+      compressed = Uint8List.fromList(gzip.encode(utf8.encode(jsonString)));
     } catch (e) {
       throw ExportException(
         ExportFailureKind.compress,
@@ -163,18 +169,61 @@ class ExportService {
     );
   }
 
-  /// 从本地库组装 .tillroad 快照。
+  /// 从本地库组装 .tillroad 快照（公开以便测试直接断言 payload）。
   ///
-  /// 字段与云端 GET /export/questions 逐项对齐；wire id 一律用 server_id ?? local_id，
-  /// 并把题目 / 考点里的 subject_id、knowledge_node_id 按同一套映射改写，保证
-  /// 导入端按 id 关联时不会断链。阶段3 不再访问网络。
-  Future<Map<String, Object?>> _buildPayload(String userId) async {
+  /// v2.0 在原 subjects / knowledge_nodes / questions 三表之外，追加
+  /// exam_profiles / practice_sessions / attempts / defect_tickets / actions /
+  /// verifications / review_cycles 七张表的完整快照。wire id 一律用
+  /// server_id ?? local_id（review_cycles 主键即 server_id），并把所有外键按
+  /// 同一套 id 映射改写，保证导入端按 id 关联时不会断链。有 user_id 的表按
+  /// [userId] 过滤；actions / verifications 仅导出父缺陷单被导出的子行。
+  Future<Map<String, Object?>> buildPayload(String userId) async {
     final db = await LocalDb.instance.database;
-    final List<Map<String, Object?>> subjectRows =
-        await const SubjectsDao().list(db);
-    final List<Map<String, Object?>> nodeRows =
-        await const KnowledgeNodesDao().list(db);
+
+    // 目录表（无 user_id）：全量导出，保持原有行为。
+    final List<Map<String, Object?>> subjectRows = await const SubjectsDao()
+        .list(db);
+    final List<Map<String, Object?>> nodeRows = await const KnowledgeNodesDao()
+        .list(db);
     final questions = await const QuestionDao().listForManage(db, userId);
+
+    // v2.0：七张业务表用对应 DAO 取全部行，再按 user_id 过滤。
+    final List<Map<String, Object?>> examProfileRows = await LocalDaos
+        .examProfiles
+        .list(db);
+    final List<Map<String, Object?>> sessionRows =
+        await const PracticeSessionsDao().list(db);
+    final List<Map<String, Object?>> attemptRows = await const AttemptsDao()
+        .list(db);
+    final List<Map<String, Object?>> ticketRows = await LocalDaos.defectTickets
+        .list(db);
+    final List<Map<String, Object?>> actionRows = await LocalDaos.actions.list(
+      db,
+    );
+    final List<Map<String, Object?>> verificationRows = await LocalDaos
+        .verifications
+        .list(db);
+    final List<Map<String, Object?>> reviewCycleRows = await LocalDaos
+        .reviewCycles
+        .list(db);
+
+    bool ownedByUser(Map<String, Object?> row) => row['user_id'] == userId;
+
+    final List<Map<String, Object?>> userExamProfiles = examProfileRows
+        .where(ownedByUser)
+        .toList();
+    final List<Map<String, Object?>> userSessions = sessionRows
+        .where(ownedByUser)
+        .toList();
+    final List<Map<String, Object?>> userAttempts = attemptRows
+        .where(ownedByUser)
+        .toList();
+    final List<Map<String, Object?>> userTickets = ticketRows
+        .where(ownedByUser)
+        .toList();
+    final List<Map<String, Object?>> userReviewCycles = reviewCycleRows
+        .where(ownedByUser)
+        .toList();
 
     final Map<String, String> subjectIds = <String, String>{};
     for (final Map<String, Object?> row in subjectRows) {
@@ -185,6 +234,36 @@ class ExportService {
     for (final Map<String, Object?> row in nodeRows) {
       final String localId = row['local_id']! as String;
       nodeIds[localId] = (row['server_id'] as String?) ?? localId;
+    }
+
+    // 七张表的 wire id 映射：有 local_id 的表用 server_id ?? local_id；
+    // review_cycles 主键即 server_id，wire id 直接取 server_id。
+    String rowWireId(Map<String, Object?> row) {
+      final Object? serverId = row['server_id'];
+      if (serverId != null) return serverId as String;
+      return row['local_id']! as String;
+    }
+
+    final Map<String, String> examProfileIds = <String, String>{};
+    for (final row in userExamProfiles) {
+      final String localId = row['local_id']! as String;
+      examProfileIds[localId] = rowWireId(row);
+    }
+    final Map<String, String> sessionIds = <String, String>{};
+    for (final row in userSessions) {
+      final String localId = row['local_id']! as String;
+      sessionIds[localId] = rowWireId(row);
+    }
+    final Map<String, String> questionIds = <String, String>{};
+    for (final question in questions) {
+      questionIds[question.localId] = question.serverId ?? question.localId;
+    }
+    final Map<String, String> ticketIds = <String, String>{};
+    final Set<String> exportedTicketLocalIds = <String>{};
+    for (final row in userTickets) {
+      final String localId = row['local_id']! as String;
+      ticketIds[localId] = rowWireId(row);
+      exportedTicketLocalIds.add(localId);
     }
 
     String? wireId(Map<String, String> ids, Object? value) {
@@ -199,7 +278,9 @@ class ExportService {
           'id': wireId(subjectIds, row['local_id']),
           'name': row['name'],
           'kind': row['kind'],
-          'exam_profile_id': row['exam_profile_id'],
+          // 与其它外键一致：exam_profile_id 存的是本地 id，统一换成 wire id，
+          // 保证 2.0 快照自描述（导入端目前不读此字段，但快照对外语义要一致）。
+          'exam_profile_id': wireId(examProfileIds, row['exam_profile_id']),
         },
     ];
 
@@ -238,13 +319,155 @@ class ExportService {
         },
     ];
 
+    final List<Object?> exportedExamProfiles = <Object?>[
+      for (final row in userExamProfiles)
+        <String, Object?>{
+          'id': rowWireId(row),
+          'exam_type': row['exam_type'],
+          'target_label': row['target_label'],
+          'target_score': row['target_score'],
+          'subject_target': row['subject_target'],
+          'exam_date': row['exam_date'],
+          'daily_minutes': row['daily_minutes'],
+          'source_scope': row['source_scope'],
+          'baseline': row['baseline'],
+          'status': row['status'],
+          'created_at': row['created_at'],
+          'updated_at': row['updated_at'],
+          'version': row['version'],
+        },
+    ];
+
+    final List<Object?> exportedSessions = <Object?>[
+      for (final row in userSessions)
+        <String, Object?>{
+          'id': rowWireId(row),
+          'subject_id': wireId(subjectIds, row['subject_id']),
+          'knowledge_node_id': wireId(nodeIds, row['knowledge_node_id']),
+          'source': row['source'],
+          'total': row['total'],
+          'correct': row['correct'],
+          'wrong': row['wrong'],
+          'unjudged': row['unjudged'],
+          'accuracy': row['accuracy'],
+          'created_at': row['created_at'],
+          'updated_at': row['updated_at'],
+          'version': row['version'],
+        },
+    ];
+
+    final List<Object?> exportedAttempts = <Object?>[
+      for (final row in userAttempts)
+        <String, Object?>{
+          'id': rowWireId(row),
+          'question_id': wireId(questionIds, row['question_id']),
+          'session_id': wireId(sessionIds, row['session_id']),
+          'is_correct': row['is_correct'],
+          'duration_ms': row['duration_ms'],
+          'answer_text': row['answer_text'],
+          'mock_exam_id': row['mock_exam_id'],
+          'created_at': row['created_at'],
+          'updated_at': row['updated_at'],
+          'version': row['version'],
+        },
+    ];
+
+    final List<Object?> exportedTickets = <Object?>[
+      for (final row in userTickets)
+        <String, Object?>{
+          'id': rowWireId(row),
+          'exam_profile_id': wireId(examProfileIds, row['exam_profile_id']),
+          'knowledge_node_id': wireId(nodeIds, row['knowledge_node_id']),
+          'question_id': wireId(questionIds, row['question_id']),
+          'question_local_id': wireId(questionIds, row['question_local_id']),
+          'stem_snapshot': row['stem_snapshot'],
+          'options_snapshot': row['options_snapshot'],
+          'answer_snapshot': row['answer_snapshot'],
+          'question_type_snapshot': row['question_type_snapshot'],
+          'q_type': row['q_type'],
+          'error_layer': row['error_layer'],
+          'error_cause': row['error_cause'],
+          'custom_reason': row['custom_reason'],
+          'priority': row['priority'],
+          'status': row['status'],
+          'verification_round': row['verification_round'],
+          'reopen_count': row['reopen_count'],
+          'reopen_reason': row['reopen_reason'],
+          'closed_at': row['closed_at'],
+          'created_at': row['created_at'],
+          'updated_at': row['updated_at'],
+          'version': row['version'],
+        },
+    ];
+
+    // actions / verifications 只导出父缺陷单被导出的子行，避免跨用户数据泄漏。
+    final List<Object?> exportedActions = <Object?>[
+      for (final row in actionRows)
+        if (exportedTicketLocalIds.contains(row['defect_ticket_local_id']))
+          <String, Object?>{
+            'id': rowWireId(row),
+            'defect_ticket_local_id': wireId(
+              ticketIds,
+              row['defect_ticket_local_id'],
+            ),
+            'content': row['content'],
+            'done': row['done'],
+            'due': row['due'],
+            'created_at': row['created_at'],
+            'updated_at': row['updated_at'],
+            'version': row['version'],
+          },
+    ];
+
+    final List<Object?> exportedVerifications = <Object?>[
+      for (final row in verificationRows)
+        if (exportedTicketLocalIds.contains(row['defect_ticket_local_id']))
+          <String, Object?>{
+            'id': rowWireId(row),
+            'defect_ticket_local_id': wireId(
+              ticketIds,
+              row['defect_ticket_local_id'],
+            ),
+            'stage': row['stage'],
+            'round': row['round'],
+            'verify_type': row['verify_type'],
+            'question_id': row['question_id'],
+            'result': row['result'],
+            'evidence': row['evidence'],
+            'verified_at': row['verified_at'],
+            'created_at': row['created_at'],
+            'version': row['version'],
+          },
+    ];
+
+    final List<Object?> exportedReviewCycles = <Object?>[
+      for (final row in userReviewCycles)
+        <String, Object?>{
+          'id': row['server_id'],
+          'cycle_type': row['cycle_type'],
+          'period': row['period'],
+          'metrics': row['metrics'],
+          'completed': row['completed'],
+          'created_at': row['created_at'],
+          'updated_at': row['updated_at'],
+          'version': row['version'],
+        },
+    ];
+
     return <String, Object?>{
-      'version': '1.0',
+      'version': '2.0',
       'exported_at': nowIso(),
       'user': <String, Object?>{'id': userId, 'nickname': null},
       'subjects': exportedSubjects,
       'knowledge_nodes': exportedNodes,
       'questions': exportedQuestions,
+      'exam_profiles': exportedExamProfiles,
+      'practice_sessions': exportedSessions,
+      'attempts': exportedAttempts,
+      'defect_tickets': exportedTickets,
+      'actions': exportedActions,
+      'verifications': exportedVerifications,
+      'review_cycles': exportedReviewCycles,
     };
   }
 
@@ -270,10 +493,7 @@ class ExportService {
       }
       if (!picked.isPicked) {
         // 用户取消：不是错误，但仍然要中断导出。
-        throw ExportException(
-          ExportFailureKind.location,
-          '已取消选择导出位置，题库没有导出。',
-        );
+        throw ExportException(ExportFailureKind.location, '已取消选择导出位置，题库没有导出。');
       }
       token = picked.token!;
     }

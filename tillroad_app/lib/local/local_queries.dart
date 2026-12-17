@@ -801,3 +801,92 @@ String? pickDefectDefaultSubjectId(
   }
   return '${subjects.first['id']}';
 }
+
+/// 阶段3.5：按考试目标统计卡片背面的三项数据（题库 / 已练 / 缺陷单）。
+///
+/// 关键：questions / attempts / defect_tickets 自身都没有 exam_profile_id，
+/// 必须先解析目标 wire id → local id，再经 subjects.exam_profile_id 圈定该目标
+/// 关联的科目 local_id 集合；**禁止直接 COUNT 全库 questions**，否则多目标
+/// 场景下切卡后三项统计会串用别的目标的数据。
+/// 返回 `{question_total, practiced_total, defect_total}`。
+Future<Map<String, int>> loadExamProfileStats(
+  String examProfileId, {
+  required String userId,
+}) async {
+  final Database db = await LocalDb.instance.database;
+  final List<Map<String, Object?>> profileRows = await db.query(
+    'exam_profiles',
+    columns: <String>['local_id', 'server_id'],
+    where: 'server_id = ? OR local_id = ?',
+    whereArgs: <Object?>[examProfileId, examProfileId],
+    limit: 1,
+  );
+  final String localProfileId = profileRows.isEmpty
+      ? examProfileId
+      : (profileRows.first['local_id'] as String? ?? examProfileId);
+  final String? serverProfileId = profileRows.isEmpty
+      ? null
+      : (profileRows.first['server_id'] as String?);
+
+  final List<Object?> subArgs = <Object?>[localProfileId];
+  String subWhere = 'exam_profile_id = ?';
+  if (serverProfileId != null && serverProfileId != localProfileId) {
+    subWhere += ' OR exam_profile_id = ?';
+    subArgs.add(serverProfileId);
+  }
+  final List<Map<String, Object?>> subRows = await db.query(
+    'subjects',
+    columns: <String>['local_id'],
+    where: subWhere,
+    whereArgs: subArgs,
+  );
+  final List<String> subjectIds = subRows
+      .map((Map<String, Object?> r) => '${r['local_id']}')
+      .toList(growable: false);
+  if (subjectIds.isEmpty) {
+    return <String, int>{
+      'question_total': 0,
+      'practiced_total': 0,
+      'defect_total': 0,
+    };
+  }
+  final String inClause = List<String>.filled(subjectIds.length, '?').join(',');
+  final List<Object?> ids = List<Object?>.from(subjectIds);
+
+  // ① 题库总数：本人私有 + 官方题，未删除，且属于本目标的科目。
+  final List<Map<String, Object?>> qRows = await db.rawQuery(
+    'SELECT COUNT(*) AS n FROM questions '
+    'WHERE deleted_at IS NULL AND subject_id IN ($inClause) '
+    'AND (user_id = ? OR is_official = 1)',
+    <Object?>[...ids, userId],
+  );
+  // ② 已练题数：attempts 经 question_id 关联 questions.subject_id（local id 口径），
+  //    只数本人作答过的不同题目；同样限定在本目标的科目内。
+  final List<Map<String, Object?>> aRows = await db.rawQuery(
+    'SELECT COUNT(DISTINCT a.question_id) AS n FROM attempts a '
+    'JOIN questions q ON (q.local_id = a.question_id OR q.server_id = a.question_id) '
+    'WHERE a.user_id = ? AND q.deleted_at IS NULL AND q.subject_id IN ($inClause)',
+    <Object?>[userId, ...ids],
+  );
+  // ③ 缺陷单数：defect_tickets.exam_profile_id 直连，或经 knowledge_node → subject 兜底。
+  final String extraProfile = serverProfileId != null
+      ? 'OR d.exam_profile_id = ? '
+      : '';
+  final List<Map<String, Object?>> dRows = await db.rawQuery(
+    'SELECT COUNT(*) AS n FROM defect_tickets d '
+    'LEFT JOIN knowledge_nodes kn ON kn.local_id = d.knowledge_node_id '
+    'WHERE d.user_id = ? AND (d.exam_profile_id = ? $extraProfile'
+    'OR kn.subject_id IN ($inClause))',
+    <Object?>[
+      userId,
+      localProfileId,
+      if (serverProfileId != null) serverProfileId,
+      ...ids,
+    ],
+  );
+  return <String, int>{
+    'question_total': (qRows.first['n'] as int?) ?? 0,
+    'practiced_total': (aRows.first['n'] as int?) ?? 0,
+    'defect_total': (dRows.first['n'] as int?) ?? 0,
+  };
+}

@@ -75,7 +75,6 @@ class _HomePageState extends State<HomePage> {
   /// 首页这块是「今日待验证」的摘要位，样式沿用 FE-01。
   final HomeSnapshot _snapshot = kHomeSnapshot;
 
-
   /// —— 倒计时 ——
   ///
   /// 全部考试目标（B 任务：首页时间卡支持多张堆叠）。
@@ -98,6 +97,7 @@ class _HomePageState extends State<HomePage> {
 
   ApiException? _profileError;
   bool _profileLoaded = false;
+
   /// —— 今日待验证 ——
   vapi.VerificationSummary? _summary;
   ApiException? _summaryError;
@@ -150,11 +150,17 @@ class _HomePageState extends State<HomePage> {
   /// 避免「倒计时到了、分布还在跳」的中间态。
   Future<void> _loadFromLocal() async {
     try {
-      final List<Map<String, Object?>> profiles = await loadExamProfiles(kDemoUserId);
-      final vapi.VerificationSummary summary = await loadVerificationSummary(kDemoUserId);
+      final List<Map<String, Object?>> profiles = await loadExamProfiles(
+        kDemoUserId,
+      );
+      final vapi.VerificationSummary summary = await loadVerificationSummary(
+        kDemoUserId,
+      );
       final Map<String, Object?> stats = await loadDefectStats(kDemoUserId);
       // R4b：今日待验证也从本地算，不再渲染 mock。
-      final List<vapi.VerificationTask> rawTasks = await loadVerificationTasks(kDemoUserId);
+      final List<vapi.VerificationTask> rawTasks = await loadVerificationTasks(
+        kDemoUserId,
+      );
       AppLogger.instance.info('LOCAL', '读取验证任务 ${rawTasks.length} 条');
       final List<VerificationTask> tasks = rawTasks.map(_toHomeTask).toList();
       if (!mounted) return;
@@ -170,14 +176,20 @@ class _HomePageState extends State<HomePage> {
         _profileLoaded = true;
         _syncPending = false;
       });
+      // 阶段3.5：当前选中的考试目标以主页当前卡片为准。冷启动/账号切换时
+      // 全局值为空或已不在新列表里（目标被删）→ 重置到当前卡片（默认第一张）。
+      if (kCurrentExamProfileId.isEmpty ||
+          !profiles.any(
+            (Map<String, Object?> p) => '${p['id']}' == kCurrentExamProfileId,
+          )) {
+        setCurrentExamProfileId('${_profile?['id'] ?? ''}');
+      }
     } catch (e) {
       // 本地库异常（极少见：磁盘满、文件损坏）→ 记日志并保持骨架，
       // 不要在这里把页面变成错误页：后台刷新若成功仍可救回来。
       debugPrint('[home] 本地读取失败：$e');
     }
   }
-
-
 
   /// 下拉刷新。
   ///
@@ -198,7 +210,6 @@ class _HomePageState extends State<HomePage> {
     });
     await _loadAll();
   }
-
 
   void _toast(String title, String message) {
     showCupertinoDialog<void>(
@@ -254,7 +265,8 @@ class _HomePageState extends State<HomePage> {
   /// 而现在索引 2 是「我的」）——继续用切 Tab 会把用户送到错误页面，
   /// 所以一律改 push，导航意图不再依赖数字索引。
   void _openVerify() {
-    Navigator.of(context).push<void>(appRoute<void>(context, const VerifyPage()));
+    Navigator.of(context)
+        .push<void>(appRoute<void>(context, const VerifyPage()));
   }
 
   /// 考试配置（m18680 D1）：从「我的」也可以进，但首页空目标卡片直接跳更顺手。
@@ -270,9 +282,8 @@ class _HomePageState extends State<HomePage> {
     // 不看 pop 结果：配置页内部的新建/删除/科目编辑都只刷新它自己的列表，
     // 并不把「有没有改动」回传给调用方。等它返回就意味着用户可能已经改过什么，
     // 直接重新同步一次最简单也最可靠（多一次请求换来不会漏更新）。
-    await Navigator.of(context).push<void>(
-      appRoute<void>(context, const ExamConfigPage()),
-    );
+    await Navigator.of(context)
+        .push<void>(appRoute<void>(context, const ExamConfigPage()));
     if (!mounted) return;
     await _reloadAfterConfigChange();
   }
@@ -281,7 +292,6 @@ class _HomePageState extends State<HomePage> {
   Future<void> _reloadAfterConfigChange() async {
     await _loadFromLocal();
   }
-
 
   /// 缺陷单 id 必须是 UUID（v4 或服务端 `gen_random_uuid()`）。
   ///
@@ -314,11 +324,13 @@ class _HomePageState extends State<HomePage> {
 
   /// 打开某张缺陷单的详情页：从本地表取完整单（离线可用）。
   Future<void> _openTaskDetail(String ticketId) async {
-    final DefectTicket? ticket = await loadDefectTicketById(kDemoUserId, ticketId);
-    if (ticket == null || !mounted) return;
-    await Navigator.of(context).push<void>(
-      appRoute<void>(context, DefectDetailPage(ticket: ticket)),
+    final DefectTicket? ticket = await loadDefectTicketById(
+      kDemoUserId,
+      ticketId,
     );
+    if (ticket == null || !mounted) return;
+    await Navigator.of(context)
+        .push<void>(appRoute<void>(context, DefectDetailPage(ticket: ticket)));
     if (mounted) await _loadFromLocal();
   }
 
@@ -329,7 +341,9 @@ class _HomePageState extends State<HomePage> {
       knowledgeNodeTitle: (t.knowledgeNodeTitle ?? '').trim().isEmpty
           ? '未关联考点'
           : t.knowledgeNodeTitle!,
-      subjectName: (t.subjectName ?? '').trim().isEmpty ? '未分类科目' : t.subjectName!,
+      subjectName: (t.subjectName ?? '').trim().isEmpty
+          ? '未分类科目'
+          : t.subjectName!,
       stage: t.stage,
       daysLeft: t.daysLeft,
       urgency: TaskUrgency.fromWire(t.urgency),
@@ -369,7 +383,6 @@ class _HomePageState extends State<HomePage> {
       return const _SkeletonBlock(height: kExamFlipCardHeight);
     }
 
-
     // 失败或没有考试目标 → 空状态卡片（不显示 0 天）
     if (profile == null) {
       return _GoalEmptyCard(
@@ -388,6 +401,10 @@ class _HomePageState extends State<HomePage> {
         // 同步「当前是哪张卡」：建题 / 翻面报进度都得用当前这张的 id。
         if (_cardIndex == index) return;
         setState(() => _cardIndex = index);
+        // 阶段3.5：切卡即切换全局考试目标，练习页/卡片统计据此过滤。
+        if (index >= 0 && index < _profiles.length) {
+          setCurrentExamProfileId('${_profiles[index]['id'] ?? ''}');
+        }
       },
       onEdit: _editProfile,
       onOverflowTap: _openExamConfig,
@@ -556,7 +573,9 @@ class _HomePageState extends State<HomePage> {
 
   /// 把后端 `{by_layer:[{error_layer,count}]}` 转成卡片要的 `LayerDistribution`，
   /// 取前 4 条（卡片高度有限，5 条以上会挤），其余合并成「其他」。
-  static List<LayerDistribution> _distributionsFrom(Map<String, Object?>? stats) {
+  static List<LayerDistribution> _distributionsFrom(
+    Map<String, Object?>? stats,
+  ) {
     final Object? raw = stats?['by_layer'];
     if (raw is! List) return const <LayerDistribution>[];
     final List<MapEntry<String, int>> items = <MapEntry<String, int>>[];
@@ -573,22 +592,26 @@ class _HomePageState extends State<HomePage> {
     final List<LayerDistribution> out = <LayerDistribution>[];
     if (items.length <= kMaxRows) {
       for (final MapEntry<String, int> e in items) {
-        out.add(LayerDistribution(
-          layer: e.key,
-          label: _layerLabel(e.key),
-          count: e.value,
-        ));
+        out.add(
+          LayerDistribution(
+            layer: e.key,
+            label: _layerLabel(e.key),
+            count: e.value,
+          ),
+        );
       }
       return out;
     }
     int rest = 0;
     for (int i = 0; i < items.length; i++) {
       if (i < kMaxRows - 1) {
-        out.add(LayerDistribution(
-          layer: items[i].key,
-          label: _layerLabel(items[i].key),
-          count: items[i].value,
-        ));
+        out.add(
+          LayerDistribution(
+            layer: items[i].key,
+            label: _layerLabel(items[i].key),
+            count: items[i].value,
+          ),
+        );
       } else {
         rest += items[i].value;
       }
@@ -616,8 +639,9 @@ class _HomePageState extends State<HomePage> {
     }
 
     final bool offline = _statsError != null || stats == null;
-    final List<LayerDistribution> distributions =
-        offline ? _snapshot.distributions : _distributionsFrom(stats);
+    final List<LayerDistribution> distributions = offline
+        ? _snapshot.distributions
+        : _distributionsFrom(stats);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -668,7 +692,9 @@ class _HomePageState extends State<HomePage> {
       // ① 考试目标：优先用已加载的那条，本地读取。
       Map<String, Object?>? profile = _profile;
       if (profile == null) {
-        final List<Map<String, Object?>> profiles = await loadExamProfiles(kDemoUserId);
+        final List<Map<String, Object?>> profiles = await loadExamProfiles(
+          kDemoUserId,
+        );
         if (!mounted) return;
         if (profiles.isEmpty) {
           _toast('还没有考试目标', '请先创建考试目标，再建缺陷单。');
@@ -756,7 +782,10 @@ class _HomePageState extends State<HomePage> {
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text(
               '取消',
-              style: TextStyle(fontFamily: kFontFamily, color: AppColors.accent),
+              style: TextStyle(
+                fontFamily: kFontFamily,
+                color: AppColors.accent,
+              ),
             ),
           ),
           CupertinoDialogAction(
@@ -764,7 +793,10 @@ class _HomePageState extends State<HomePage> {
             onPressed: () => Navigator.of(ctx).pop(true),
             child: const Text(
               '重试',
-              style: TextStyle(fontFamily: kFontFamily, color: AppColors.accent),
+              style: TextStyle(
+                fontFamily: kFontFamily,
+                color: AppColors.accent,
+              ),
             ),
           ),
         ],
@@ -781,12 +813,14 @@ class _HomePageState extends State<HomePage> {
   /// 切 Tab 已不可能，改 push（复盘页内部自带列表→详情的二级栈，
   /// 返回手势会逐层退，不会把用户直接弹回首页）。
   void _openReview() {
-    Navigator.of(context).push<void>(appRoute<void>(context, const ReviewPage()));
+    Navigator.of(context)
+        .push<void>(appRoute<void>(context, const ReviewPage()));
   }
 
   /// 「设置」：push 设置页（原来在 trailing 里的诊断/日志入口已收进此页）。
   void _openSettings() {
-    Navigator.of(context).push<void>(appRoute<void>(context, const SettingsPage()));
+    Navigator.of(context)
+        .push<void>(appRoute<void>(context, const SettingsPage()));
   }
 
   /// 「开始模考」：直接进组卷配置页（考试目标 / 模式 / 范围 / 题量 / 限时）。
@@ -798,10 +832,10 @@ class _HomePageState extends State<HomePage> {
       _toast('限时模考', '离线演示模式（kUseMock=true）下无法组卷。');
       return;
     }
-    await Navigator.of(context).push<bool>(
-      appRoute<bool>(context, const MockCreatePage()),
-    );
+    await Navigator.of(context)
+        .push<bool>(appRoute<bool>(context, const MockCreatePage()));
   }
+
   /// 「开始练习」：push 练习配置页（练习模式 R1）。
   ///
   /// 与「开始模考」并列但语义不同：模考限时、生成报告、走 mock_exams；
@@ -812,7 +846,15 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     await Navigator.of(context).push<void>(
-      appRoute<void>(context, const PracticeConfigPage()),
+      appRoute<void>(
+        context,
+        PracticeConfigPage(
+          // 阶段3.5：带上当前目标，练习页科目列表严格按它过滤。
+          initialExamProfileId: kCurrentExamProfileId.isEmpty
+              ? null
+              : kCurrentExamProfileId,
+        ),
+      ),
     );
   }
 
@@ -873,19 +915,20 @@ class _HomePageState extends State<HomePage> {
                   // 重新验证成功由 license_gate 把 kLicenseOfflineUntil 置空而消失）。
                   ValueListenableBuilder<DateTime?>(
                     valueListenable: kLicenseOfflineUntil,
-                    builder: (
-                      BuildContext context,
-                      DateTime? offlineUntil,
-                      Widget? _,
-                    ) {
-                      if (offlineUntil == null) {
-                        return const SizedBox.shrink();
-                      }
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: _OfflineLicenseBanner(until: offlineUntil),
-                      );
-                    },
+                    builder:
+                        (
+                          BuildContext context,
+                          DateTime? offlineUntil,
+                          Widget? _,
+                        ) {
+                          if (offlineUntil == null) {
+                            return const SizedBox.shrink();
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: _OfflineLicenseBanner(until: offlineUntil),
+                          );
+                        },
                   ),
                   AnimatedSwitcher(
                     duration: const Duration(milliseconds: 250),
@@ -918,13 +961,8 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ],
                   const SizedBox(height: 20),
-                  SectionHeader(
-                    text: '今日待验证',
-                    trailing: _summaryTrailing(),
-                  ),
-                  _CardShell(
-                    child: _buildTaskList(),
-                  ),
+                  SectionHeader(text: '今日待验证', trailing: _summaryTrailing()),
+                  _CardShell(child: _buildTaskList()),
                   const SizedBox(height: 20),
 
                   SectionHeader(
@@ -1015,7 +1053,11 @@ class _SkeletonBlock extends StatelessWidget {
         color: AppColors.card,
         borderRadius: BorderRadius.circular(AppRadii.card),
         boxShadow: const <BoxShadow>[
-          BoxShadow(color: Color(0x0F000000), blurRadius: 12, offset: Offset(0, 2)),
+          BoxShadow(
+            color: Color(0x0F000000),
+            blurRadius: 12,
+            offset: Offset(0, 2),
+          ),
         ],
       ),
       padding: const EdgeInsets.all(AppSpacing.cardPadding),
@@ -1072,8 +1114,7 @@ class _Pulse extends StatefulWidget {
   State<_Pulse> createState() => _PulseState();
 }
 
-class _PulseState extends State<_Pulse>
-    with SingleTickerProviderStateMixin {
+class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1200),
@@ -1088,9 +1129,10 @@ class _PulseState extends State<_Pulse>
   @override
   Widget build(BuildContext context) {
     return FadeTransition(
-      opacity: Tween<double>(begin: 0.55, end: 1.0).animate(
-        CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
-      ),
+      opacity: Tween<double>(
+        begin: 0.55,
+        end: 1.0,
+      ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut)),
       child: widget.child,
     );
   }
@@ -1118,7 +1160,11 @@ class _GoalEmptyCard extends StatelessWidget {
         color: AppColors.card,
         borderRadius: BorderRadius.circular(AppRadii.card),
         boxShadow: const <BoxShadow>[
-          BoxShadow(color: Color(0x0F000000), blurRadius: 12, offset: Offset(0, 2)),
+          BoxShadow(
+            color: Color(0x0F000000),
+            blurRadius: 12,
+            offset: Offset(0, 2),
+          ),
         ],
       ),
       padding: const EdgeInsets.all(AppSpacing.cardPadding),
@@ -1146,9 +1192,7 @@ class _GoalEmptyCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            offline
-                ? '首次使用需要联网同步考试目标，请连接网络后重试。'
-                : '设置考试日期后，这里会显示距离考试还剩多少天。',
+            offline ? '首次使用需要联网同步考试目标，请连接网络后重试。' : '设置考试日期后，这里会显示距离考试还剩多少天。',
             style: const TextStyle(
               fontFamily: kFontFamily,
               fontSize: 13,
@@ -1285,4 +1329,3 @@ class _OfflineLicenseBanner extends StatelessWidget {
     );
   }
 }
-

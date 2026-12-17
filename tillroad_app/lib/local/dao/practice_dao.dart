@@ -16,7 +16,7 @@ import 'sync_table_dao.dart';
 /// 一次练习的归组行（字段形状见 local_schema.dart 的 kLocalPracticeSchemaStatements）。
 class PracticeSessionsDao extends SyncTableDao {
   const PracticeSessionsDao()
-      : super(table: 'practice_sessions', primaryKey: Col.localId);
+    : super(table: 'practice_sessions', primaryKey: Col.localId);
 
   /// 某用户的练习会话，新的在前（对齐云端 list /practice-sessions 的排序）。
   Future<List<Map<String, Object?>>> listByUser(
@@ -58,6 +58,7 @@ class AttemptsDao extends SyncTableDao {
       ),
     );
   }
+
   /// 按本地 id + 用户取一条会话（详情入口；非该用户的会话视为不存在）。
   Future<Map<String, Object?>?> getByIdentity(
     DatabaseExecutor db,
@@ -89,6 +90,6 @@ class AttemptsDao extends SyncTableDao {
   }
 
   /// 删除某会话的全部作答（本地重做该会话时用）。
-  Future<int> deleteBySession(DatabaseExecutor db, String sessionId) =>
-      db.delete(table, where: 'session_id = ?', whereArgs: <Object?>[sessionId]);
+  Future<int> deleteBySession(DatabaseExecutor db, String sessionId) => db
+      .delete(table, where: 'session_id = ?', whereArgs: <Object?>[sessionId]);
 }

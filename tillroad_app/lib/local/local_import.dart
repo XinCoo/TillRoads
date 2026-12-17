@@ -37,7 +37,8 @@
 import 'dart:convert' show jsonDecode, jsonEncode, utf8;
 import 'dart:io' show gzip;
 
-import 'package:sqflite/sqflite.dart' show Database, DatabaseExecutor, Transaction;
+import 'package:sqflite/sqflite.dart'
+    show Database, DatabaseExecutor, Transaction;
 
 import '../config/api_config.dart';
 import '../config/local_config.dart';
@@ -49,6 +50,7 @@ import 'question_hash.dart';
 import 'write_queue.dart' show newLocalId;
 
 import '../logging/app_logger.dart';
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 常量
 // ─────────────────────────────────────────────────────────────────────────────
@@ -73,6 +75,18 @@ const String kImportFallbackProfileLabel = '未命名目标';
 
 /// 写入阶段每多少题回调一次进度（50 条 ≈ 一次 Batch 的一半，进度条不会卡）。
 const int kImportProgressStride = 50;
+
+/// `.tillroad` 2.0 新增的 7 张表的顶层键。行里的 id / 外键都是 wire id
+/// （= 源设备的 `server_id ?? local_id`），导入时统一翻译到本库新 local_id。
+const List<String> _kTillroadExtraTableKeys = <String>[
+  'exam_profiles',
+  'practice_sessions',
+  'attempts',
+  'defect_tickets',
+  'actions',
+  'verifications',
+  'review_cycles',
+];
 
 /// 与 `server/import/json_import.mjs` 的 `KNOWN_TYPES` 完全一致。
 const List<String> _kKnownTypes = <String>[
@@ -271,6 +285,7 @@ class ImportLocalSubjectMatch {
   /// m59429 批次2：文件里没写科目名（或写的名字在本地对不上），
   /// 落到了用户在界面上显式选的「兜底科目」。
   final bool selectedFallback;
+
   /// 是兜底的「未分类」。
   final bool fallback;
 
@@ -475,6 +490,7 @@ class _ParsedQuestion {
     this.difficulty,
     this.subjectName,
     this.nodePath = const <String>[],
+    this.wireId = '',
   });
 
   final String type;
@@ -494,6 +510,11 @@ class _ParsedQuestion {
   /// 文件里这道题的考点路径（已拆层、已截断）。空 = 这道题没考点。
   final List<String> nodePath;
 
+  /// 文件里这道题的 wire id（`server_id ?? local_id`）。完整迁移时按
+  /// content_hash 回填的本库 local_id 建立映射，供 attempts / defect_tickets
+  /// 把 question_id 从 wire id 翻译成本库 local_id。
+  final String wireId;
+
   /// 判重用的内容 hash，查重阶段回填。
   ///
   /// 不在构造函数里算：`questionContentHash` 要等 options 归一化成
@@ -507,12 +528,20 @@ class _ParsedQuestion {
 
 /// 一次解析的产物。
 class _ParsedFile {
-  _ParsedFile({required this.questions, required this.errors});
+  _ParsedFile({
+    required this.questions,
+    required this.errors,
+    this.extraTables = const <String, List<Map<String, Object?>>>{},
+  });
 
   final List<_ParsedQuestion> questions;
 
   /// 逐题失败原因（「第 3 题：缺少题干」这种）。
   final List<String> errors;
+
+  /// `.tillroad` 2.0 顶层新增的 7 张表的原始行（wire id 原样保留，不翻译）。
+  /// version '1.0' 文件没有这些键 → 空 Map，恢复函数直接 no-op。
+  final Map<String, List<Map<String, Object?>>> extraTables;
 }
 
 /// 解压 + 解码 + `jsonDecode` + 逐题归一化。失败抛 [FormatException]。
@@ -557,7 +586,12 @@ _ParsedFile _parseBytes(List<int> bytes, String filename) {
   if (data is List) {
     questionItems = data;
   } else if (data is Map) {
-    questionItems = _pickArray(data, const <String>['questions', 'items', 'data', 'list']);
+    questionItems = _pickArray(data, const <String>[
+      'questions',
+      'items',
+      'data',
+      'list',
+    ]);
   } else {
     throw const FormatException('JSON 顶层既不是数组，也没有 questions 数组');
   }
@@ -577,11 +611,33 @@ _ParsedFile _parseBytes(List<int> bytes, String filename) {
       final String name = _trim(s['name'] ?? s['title']);
       if (id.isNotEmpty && name.isNotEmpty) subjectIdToName[id] = name;
     }
-    for (final Object? n in _pickArray(data, const <String>['knowledge_nodes', 'knowledgeNodes'])) {
+    for (final Object? n in _pickArray(data, const <String>[
+      'knowledge_nodes',
+      'knowledgeNodes',
+    ])) {
       if (n is! Map) continue;
       final String id = _field(n, 'id', 'local_id');
       final List<String> path = _nodePathOf(n);
       if (id.isNotEmpty && path.isNotEmpty) nodeIdToPath[id] = path;
+    }
+  }
+
+  // `.tillroad` 2.0 会多带 7 张表的原始行。这里只做「原样收集」：行内 id 与
+  // 外键保持 wire id，真正的翻译在 restoreTillroadTables 的写事务里完成。
+  // version '1.0' 文件没有这些键 → extraTables 为空。
+  final Map<String, List<Map<String, Object?>>> extraTables =
+      <String, List<Map<String, Object?>>>{};
+  if (data is Map) {
+    for (final String key in _kTillroadExtraTableKeys) {
+      final List<Map<String, Object?>> rows = <Map<String, Object?>>[];
+      for (final Object? item in _pickArray(data, <String>[key])) {
+        if (item is! Map) continue;
+        rows.add(<String, Object?>{
+          for (final MapEntry<Object?, Object?> entry in item.entries)
+            '${entry.key}': entry.value,
+        });
+      }
+      if (rows.isNotEmpty) extraTables[key] = rows;
     }
   }
 
@@ -600,39 +656,54 @@ _ParsedFile _parseBytes(List<int> bytes, String filename) {
     // 原有的 snake/camel 双写（_field）保持兼容——camelCase 键归一化后正是
     // 对应的 snake_case；键名两侧的空白（手写 JSON）也在这里剥掉。
     final Map<Object?, Object?> question = _normalizeQuestionKeys(item);
-    final String stem =
-        _trim(question['stem'] ?? question['question'] ?? question['title']);
+    final String stem = _trim(
+      question['stem'] ?? question['question'] ?? question['title'],
+    );
     if (stem.isEmpty) {
       errors.add('第 $index 题：缺少题干');
       continue;
     }
 
-    final List<LocalQuestionOption> options =
-        _normalizeOptions(question['options'] ?? question['choices']);
-    final String? answer =
-        _normalizeAnswer(question['answer'] ?? question['correct_answer']);
-    final String? analysis = _nullable(_trim(
-      question['analysis'] ?? question['explain'] ?? question['explanation'],
-    ));
-    final String? formulaText =
-        _nullable(_field(question, 'formula_text', 'formulaText'));
-    final String? reviewNote =
-        _nullable(_field(question, 'review_note', 'reviewNote'));
+    final List<LocalQuestionOption> options = _normalizeOptions(
+      question['options'] ?? question['choices'],
+    );
+    final String? answer = _normalizeAnswer(
+      question['answer'] ?? question['correct_answer'],
+    );
+    final String? analysis = _nullable(
+      _trim(
+        question['analysis'] ?? question['explain'] ?? question['explanation'],
+      ),
+    );
+    final String? formulaText = _nullable(
+      _field(question, 'formula_text', 'formulaText'),
+    );
+    final String? reviewNote = _nullable(
+      _field(question, 'review_note', 'reviewNote'),
+    );
     final String? difficulty = _normalizeDifficulty(question['difficulty']);
     final List<String> tags = _normalizeTags(question['tags']);
 
     // 文件里显式声明了 type 就用它（与后端一致：declared 优先，不再启发式覆盖）。
     final String? declared = _normalizeType(question['type']);
-    final bool flagged =
-        _isTrueish(_field(question, 'needs_review', 'needsReview'));
-    final ({String type, bool needsReview, String confidence, String source}) detected =
-        _detectType(declared: declared, options: options, answer: answer);
+    final bool flagged = _isTrueish(
+      _field(question, 'needs_review', 'needsReview'),
+    );
+    final ({String type, bool needsReview, String confidence, String source})
+    detected = _detectType(
+      declared: declared,
+      options: options,
+      answer: answer,
+    );
 
     // 科目：优先 `subject` 文本；否则把 `source_subject_id` 用文件自带 subjects 表翻译。
     String subjectName = _trim(question['subject']);
     if (subjectName.isEmpty) {
-      final String srcId =
-          _field(question, 'source_subject_id', 'sourceSubjectId');
+      final String srcId = _field(
+        question,
+        'source_subject_id',
+        'sourceSubjectId',
+      );
       final String? mapped = subjectIdToName[srcId];
       if (mapped != null) subjectName = mapped;
     }
@@ -641,13 +712,20 @@ _ParsedFile _parseBytes(List<int> bytes, String filename) {
     // `source_knowledge_node_id`（文件自带 knowledgeNodes 时按 id 翻译）。
     List<String> nodePath = const <String>[];
     final Object? rawNode =
-        question['node'] ?? question['knowledge_node'] ?? question['knowledgeNode'];
+        question['node'] ??
+        question['knowledge_node'] ??
+        question['knowledgeNode'];
     if (rawNode != null) {
-      nodePath = rawNode is Map ? _nodePathOf(rawNode) : _splitNodePath(_trim(rawNode));
+      nodePath = rawNode is Map
+          ? _nodePathOf(rawNode)
+          : _splitNodePath(_trim(rawNode));
     }
     if (nodePath.isEmpty) {
-      final String srcNodeId =
-          _field(question, 'source_knowledge_node_id', 'sourceKnowledgeNodeId');
+      final String srcNodeId = _field(
+        question,
+        'source_knowledge_node_id',
+        'sourceKnowledgeNodeId',
+      );
       final List<String>? mapped = nodeIdToPath[srcNodeId];
       if (mapped != null) nodePath = mapped;
     }
@@ -663,23 +741,40 @@ _ParsedFile _parseBytes(List<int> bytes, String filename) {
     if (flagged) meta['flagged_for_review'] = true;
     if (declared != null) meta['declared_type'] = declared;
 
-    questions.add(_ParsedQuestion(
-      type: detected.type,
-      stem: stem,
-      options: options,
-      tags: tags,
-      isSubjective: _kSubjectiveTypes.contains(detected.type),
-      generationMeta: meta,
-      answer: answer,
-      analysis: analysis,
-      formulaText: formulaText,
-      difficulty: difficulty,
-      subjectName: _nullable(subjectName),
-      nodePath: nodePath,
-    ));
+    questions.add(
+      _ParsedQuestion(
+        type: detected.type,
+        stem: stem,
+        options: options,
+        tags: tags,
+        isSubjective: _kSubjectiveTypes.contains(detected.type),
+        generationMeta: meta,
+        answer: answer,
+        analysis: analysis,
+        formulaText: formulaText,
+        difficulty: difficulty,
+        subjectName: _nullable(subjectName),
+        nodePath: nodePath,
+        wireId: _wireIdOf(question),
+      ),
+    );
   }
 
-  return _ParsedFile(questions: questions, errors: errors);
+  return _ParsedFile(
+    questions: questions,
+    errors: errors,
+    extraTables: extraTables,
+  );
+}
+
+/// 文件里一行的 wire id：导出端写 `id = server_id ?? local_id`；兼容
+/// 直接写 server_id / local_id 的手工文件。
+String _wireIdOf(Map<Object?, Object?> row) {
+  final String id = _trim(row['id']);
+  if (id.isNotEmpty) return id;
+  final String serverId = _trim(row['server_id']);
+  if (serverId.isNotEmpty) return serverId;
+  return _trim(row['local_id']);
 }
 
 /// 后端 `pickArray`：先看 `data` 自己，再看 `data.data`（有些模型会多包一层）。
@@ -726,14 +821,19 @@ String _snakeizeJsonKey(String key) {
   final String s = key.trim().replaceAllMapped(boundary, (Match m) {
     final String head = m.group(1) ?? m.group(3) ?? '';
     final String tail = m.group(2) ?? m.group(4) ?? '';
-    return '${head}_${tail}';
+    return '${head}_$tail';
   });
   final StringBuffer sb = StringBuffer();
   bool lastWasSeparator = true; // 首尾分隔符都要剥掉：按「上一个是分隔符」起步。
   for (final int code in s.codeUnits) {
     final String ch = String.fromCharCode(code);
     final bool isSeparator =
-        ch == ' ' || ch == '\t' || ch == '\u3000' || ch == '-' || ch == '.' || ch == '_';
+        ch == ' ' ||
+        ch == '\t' ||
+        ch == '\u3000' ||
+        ch == '-' ||
+        ch == '.' ||
+        ch == '_';
     if (isSeparator) {
       if (!lastWasSeparator) sb.write('_');
       lastWasSeparator = true;
@@ -787,21 +887,27 @@ List<LocalQuestionOption> _normalizeOptions(Object? raw) {
     for (final Object? item in raw) {
       if (item is Map) {
         final String key = _trim(item['key'] ?? item['label']);
-        final String text = _trim(item['text'] ?? item['content'] ?? item['value']);
+        final String text = _trim(
+          item['text'] ?? item['content'] ?? item['value'],
+        );
         if (text.isEmpty) continue;
-        out.add(LocalQuestionOption(
-          key: key.isEmpty ? _letterOf(out.length) : key.toUpperCase(),
-          text: text,
-        ));
+        out.add(
+          LocalQuestionOption(
+            key: key.isEmpty ? _letterOf(out.length) : key.toUpperCase(),
+            text: text,
+          ),
+        );
       } else {
         final String line = _trim(item);
         if (line.isEmpty) continue;
         final RegExpMatch? m = prefixed.firstMatch(line);
         if (m != null) {
-          out.add(LocalQuestionOption(
-            key: m.group(1)!.toUpperCase(),
-            text: (m.group(2) ?? '').trim(),
-          ));
+          out.add(
+            LocalQuestionOption(
+              key: m.group(1)!.toUpperCase(),
+              text: (m.group(2) ?? '').trim(),
+            ),
+          );
         } else {
           out.add(LocalQuestionOption(key: _letterOf(out.length), text: line));
         }
@@ -866,13 +972,19 @@ List<String> _normalizeTags(Object? raw) {
 /// 有选项就看答案里有几个不同字母（≥2 → multi，否则 choice）；没选项就是 fill。
 /// 与任务书写的「answer 长度 > 1 → multi」略有出入（这里按**字母个数**判）：
 /// 因为答案可能是「正确」这种两个字的中文，按长度判会把它误判成多选。
-({String type, bool needsReview, String confidence, String source}) _detectType({
+({String type, bool needsReview, String confidence, String source})
+_detectType({
   required String? declared,
   required List<LocalQuestionOption> options,
   required String? answer,
 }) {
   if (declared != null) {
-    return (type: declared, needsReview: false, confidence: 'high', source: 'declared');
+    return (
+      type: declared,
+      needsReview: false,
+      confidence: 'high',
+      source: 'declared',
+    );
   }
   final bool hasAnswer = (answer ?? '').isNotEmpty;
   if (options.length >= 2) {
@@ -1018,6 +1130,7 @@ _SubjectTierHit? _findFuzzySubjectRow(
   }
   return best;
 }
+
 /// 把界面传来的「所选科目 id」解析成 [ImportLocalSubjectMatch]。
 ///
 /// 界面下拉给的是 `loadPracticeSubjects` 返回的 wire id（`server_id ?? local_id`），
@@ -1122,8 +1235,11 @@ Future<ImportLocalSubjectMatch> localImportSubjectMatch({
   }
 
   // 界面所选科目（from_file 模式的兜底）：解析一次。
-  final ImportLocalSubjectMatch? selectedHit =
-      await _resolveSelectedSubjectHit(db, userId, selectedSubjectId);
+  final ImportLocalSubjectMatch? selectedHit = await _resolveSelectedSubjectHit(
+    db,
+    userId,
+    selectedSubjectId,
+  );
 
   final String key = _normalizeSubjectKey(name);
 
@@ -1261,6 +1377,7 @@ Future<ImportLocalSubjectMatch> localImportSubjectMatch({
 
   return useFallback();
 }
+
 /// 一次 `SELECT` 把整库 hash 收进内存。
 ///
 /// 只取两列（`local_id` 用于 overwrite 定位，`content_hash` 用于判重），
@@ -1342,7 +1459,8 @@ class _NodeResolver {
     String? parentServerId,
     String title,
   ) {
-    final Map<String, List<Map<String, Object?>>> buckets = _byParent[subjectId]!;
+    final Map<String, List<Map<String, Object?>>> buckets =
+        _byParent[subjectId]!;
     final Set<String> parentKeys = <String>{};
     if (parentLocalId == null && parentServerId == null) {
       parentKeys.add('');
@@ -1352,7 +1470,8 @@ class _NodeResolver {
     }
     final String wanted = title.toLowerCase();
     for (final String parentKey in parentKeys) {
-      for (final Map<String, Object?> row in buckets[parentKey] ?? const <Map<String, Object?>>[]) {
+      for (final Map<String, Object?> row
+          in buckets[parentKey] ?? const <Map<String, Object?>>[]) {
         if (_trim(row['title']).toLowerCase() == wanted) return row;
       }
     }
@@ -1360,7 +1479,8 @@ class _NodeResolver {
   }
 
   void _register(String subjectId, Map<String, Object?> row) {
-    final Map<String, List<Map<String, Object?>>> buckets = _byParent[subjectId]!;
+    final Map<String, List<Map<String, Object?>>> buckets =
+        _byParent[subjectId]!;
     final String parentKey = (row['parent_id'] as String?) ?? '';
     final List<Map<String, Object?>> bucket = _bucket(buckets, parentKey);
     // 新建节点的 parent_id 一定是我们自己的 local_id 或 null，所以只需这一个桶。
@@ -1387,8 +1507,12 @@ class _NodeResolver {
       if (title.isEmpty) continue;
       accumulated = accumulated.isEmpty ? title : '$accumulated/$title';
 
-      final Map<String, Object?>? hit =
-          _findChild(subjectId, parentLocalId, parentServerId, title);
+      final Map<String, Object?>? hit = _findChild(
+        subjectId,
+        parentLocalId,
+        parentServerId,
+        title,
+      );
       if (hit != null) {
         parentLocalId = hit['local_id'] as String?;
         parentServerId = hit['server_id'] as String?;
@@ -1401,10 +1525,7 @@ class _NodeResolver {
 
       // 未命中才新建 —— 已按 parentKeys（local/server 双 id）+ 标题精确匹配。
       final String id = newLocalId();
-      AppLogger.instance.info(
-        'LOCAL',
-        '导入考点「$accumulated」→ 新建 local_id=$id',
-      );
+      AppLogger.instance.info('LOCAL', '导入考点「$accumulated」→ 新建 local_id=$id');
       final String now = nowIso();
       final Map<String, Object?> row = <String, Object?>{
         Col.localId: id,
@@ -1443,20 +1564,368 @@ Map<String, Object?> _overwriteValues(LocalQuestion q) {
     'stem': q.stem,
     'options': q.options.isEmpty
         ? null
-        : jsonEncode(q.options.map((LocalQuestionOption o) => o.toJson()).toList()),
+        : jsonEncode(
+            q.options.map((LocalQuestionOption o) => o.toJson()).toList(),
+          ),
     'answer': q.answer,
     'analysis': q.analysis,
     'formula_text': q.formulaText,
     'difficulty': q.difficulty,
     'tags': q.tags.isEmpty ? null : jsonEncode(q.tags),
     'is_subjective': q.isSubjective ? 1 : 0,
-    'generation_meta': q.generationMeta.isEmpty ? null : jsonEncode(q.generationMeta),
+    'generation_meta': q.generationMeta.isEmpty
+        ? null
+        : jsonEncode(q.generationMeta),
   };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 主入口
 // ─────────────────────────────────────────────────────────────────────────────
+
+/// `.tillroad` 2.0 完整迁移通道：把 7 张附加表从 wire id 还原到当前库。
+///
+/// 必须在已经写好 questions / subjects / knowledge_nodes 的**同一个写事务**里
+/// 调用，这样科目 / 考点 / 题目的新 local_id 才能被外键翻译复用。恢复顺序
+/// 严格按父→子：exam_profiles → practice_sessions → attempts → defect_tickets
+/// → actions → verifications → review_cycles。
+///
+/// [questionWireToLocal] 由导入主流程在题目落库后按 content_hash 回填：
+/// wire id → 本库 questions.local_id。查不到的行再按 wire id 直接查本地。
+/// 恢复失败由调用方 catch 并记 AppLogger.warn，不影响导入主结果。
+Future<void> restoreTillroadTables(
+  DatabaseExecutor db,
+  String userId,
+  Map<String, List<Map<String, Object?>>> extraTables, {
+  Map<String, String> questionWireToLocal = const <String, String>{},
+}) async {
+  // version '1.0' 文件没有这些键：严格 no-op。
+  if (extraTables.isEmpty) return;
+
+  String text(Object? v) => v == null ? '' : v.toString().trim();
+  String? nullableText(Object? v) {
+    final String s = text(v);
+    return s.isEmpty ? null : s;
+  }
+
+  int asInt(Object? v, [int fallback = 0]) {
+    if (v is num) return v.round();
+    return int.tryParse(text(v)) ?? fallback;
+  }
+
+  double? asDouble(Object? v) {
+    if (v is num) return v.toDouble();
+    return double.tryParse(text(v));
+  }
+
+  int asBoolInt(Object? v, [bool fallback = false]) {
+    if (v is bool) return v ? 1 : 0;
+    if (v is num) return v != 0 ? 1 : 0;
+    final String s = text(v).toLowerCase();
+    if (s.isEmpty) return fallback ? 1 : 0;
+    return (s == 'true' || s == '1') ? 1 : 0;
+  }
+
+  /// JSON 列在 SQLite 里存 TEXT；已经是字符串就原样保留。
+  Object? asStoredText(Object? v) {
+    if (v == null) return null;
+    if (v is String) return v;
+    return jsonEncode(v);
+  }
+
+  /// 冲突身份：文件行的 server_id 优先；没带 server_id 就把 wire id 当
+  /// server_id 写入新库，这样重复导入同一份文件能命中同一行（保护本地数据）。
+  String identityOf(Map<String, Object?> row) {
+    final String serverId = text(row['server_id']);
+    return serverId.isNotEmpty ? serverId : text(row['id']);
+  }
+
+  /// 按身份查本地行：命中则复用其 local_id（且跳过插入，不覆盖）。
+  Future<String?> locateLocalId(String table, String identity) async {
+    if (identity.isEmpty) return null;
+    final List<Map<String, Object?>> rows = await db.query(
+      table,
+      columns: const <String>['local_id'],
+      where: 'server_id = ? OR local_id = ?',
+      whereArgs: <Object?>[identity, identity],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first['local_id'] as String?;
+  }
+
+  /// 目录表（subjects / knowledge_nodes）外键：按 wire id 查本库 local_id。
+  /// 题目已由 importQuestionsLocally 建好科目 / 考点，这里不重复建；查不到
+  /// 时回落原 wire id，与现有导入对科目 / 考点的口径一致。
+  Future<String?> directoryLocalId(String table, String wireId) =>
+      locateLocalId(table, wireId);
+
+  Future<String?> questionLocalId(String wireId) async {
+    if (wireId.isEmpty) return null;
+    final String? mapped = questionWireToLocal[wireId];
+    if (mapped != null) return mapped;
+    final List<Map<String, Object?>> rows = await db.query(
+      'questions',
+      columns: const <String>['local_id'],
+      where: 'server_id = ? OR local_id = ? OR content_hash = ?',
+      whereArgs: <Object?>[wireId, wireId, wireId],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first['local_id'] as String?;
+  }
+
+  /// 6 张 local_id 主键表的统一恢复器：生成新 local_id、按身份查重、回填
+  /// wireToLocal 供下游外键翻译。命中本地行时只建立映射、跳过插入。
+  Future<Map<String, String>> restoreLocalIdTable({
+    required String table,
+    required List<Map<String, Object?>> rows,
+    required bool includeUserId,
+    required bool includeUpdatedAt,
+    required Future<Map<String, Object?>> Function(
+      Map<String, Object?> row,
+      String localId,
+      String now,
+    )
+    build,
+  }) async {
+    final Map<String, String> wireToLocal = <String, String>{};
+    for (final Map<String, Object?> row in rows) {
+      final String wireId = text(row['id']);
+      if (wireId.isEmpty) continue;
+      final String identity = identityOf(row);
+      final String? existing = await locateLocalId(table, identity);
+      if (existing != null) {
+        wireToLocal[wireId] = existing;
+        continue;
+      }
+      final String localId = newLocalId();
+      final String createdAt = text(row['created_at']).isEmpty
+          ? nowIso()
+          : text(row['created_at']);
+      final String updatedAt = text(row['updated_at']).isEmpty
+          ? createdAt
+          : text(row['updated_at']);
+      final Map<String, Object?> out = <String, Object?>{
+        'local_id': localId,
+        'server_id': identity,
+        'sync_state': SyncState.synced,
+        'created_at': createdAt,
+        if (includeUpdatedAt) 'updated_at': updatedAt,
+        'version': asInt(row['version'], 1),
+        if (includeUserId) 'user_id': userId,
+      };
+      out.addAll(await build(row, localId, createdAt));
+      await db.insert(table, normalizeRow(out));
+      wireToLocal[wireId] = localId;
+    }
+    return wireToLocal;
+  }
+
+  // 1) exam_profiles（父：defect_tickets.exam_profile_id 引用）
+  final Map<String, String> profileToLocal = await restoreLocalIdTable(
+    table: 'exam_profiles',
+    rows: extraTables['exam_profiles'] ?? const <Map<String, Object?>>[],
+    includeUserId: true,
+    includeUpdatedAt: true,
+    build: (row, localId, now) async => <String, Object?>{
+      'exam_type': nullableText(row['exam_type']),
+      'target_label': nullableText(row['target_label']),
+      'target_score': asDouble(row['target_score']),
+      'subject_target': nullableText(row['subject_target']),
+      'exam_date': nullableText(row['exam_date']),
+      'daily_minutes': asInt(row['daily_minutes']),
+      'source_scope': nullableText(row['source_scope']),
+      'baseline': nullableText(row['baseline']),
+      'status': nullableText(row['status']),
+    },
+  );
+
+  // 2) practice_sessions（父：attempts.session_id 引用）
+  final Map<String, String> sessionToLocal = await restoreLocalIdTable(
+    table: 'practice_sessions',
+    rows: extraTables['practice_sessions'] ?? const <Map<String, Object?>>[],
+    includeUserId: true,
+    includeUpdatedAt: true,
+    build: (row, localId, now) async {
+      final String? subjectLocal = await directoryLocalId(
+        'subjects',
+        text(row['subject_id']),
+      );
+      final String? nodeLocal = await directoryLocalId(
+        'knowledge_nodes',
+        text(row['knowledge_node_id']),
+      );
+      return <String, Object?>{
+        'subject_id': subjectLocal ?? nullableText(row['subject_id']),
+        'knowledge_node_id':
+            nodeLocal ?? nullableText(row['knowledge_node_id']),
+        'source': nullableText(row['source']),
+        'total': asInt(row['total']),
+        'correct': asInt(row['correct']),
+        'wrong': asInt(row['wrong']),
+        'unjudged': asInt(row['unjudged']),
+        'accuracy': asDouble(row['accuracy']),
+      };
+    },
+  );
+
+  // 3) attempts
+  await restoreLocalIdTable(
+    table: 'attempts',
+    rows: extraTables['attempts'] ?? const <Map<String, Object?>>[],
+    includeUserId: true,
+    includeUpdatedAt: true,
+    build: (row, localId, now) async {
+      final String sessionWire = text(row['session_id']);
+      final String questionWire = text(row['question_id']);
+      final String? questionLocal = await questionLocalId(questionWire);
+      return <String, Object?>{
+        // question_id 是 NOT NULL：查不到时保留原 wire id，不让整行写失败。
+        'question_id': questionLocal ?? questionWire,
+        'session_id':
+            (sessionWire.isEmpty ? null : sessionToLocal[sessionWire]) ??
+            nullableText(row['session_id']),
+        'is_correct': row['is_correct'] == null
+            ? null
+            : asBoolInt(row['is_correct']),
+        'duration_ms': row['duration_ms'] == null
+            ? null
+            : asInt(row['duration_ms']),
+        'answer_text': nullableText(row['answer_text']),
+        'mock_exam_id': nullableText(row['mock_exam_id']),
+      };
+    },
+  );
+
+  // 4) defect_tickets（父：actions / verifications 引用）
+  final Map<String, String> ticketToLocal = await restoreLocalIdTable(
+    table: 'defect_tickets',
+    rows: extraTables['defect_tickets'] ?? const <Map<String, Object?>>[],
+    includeUserId: true,
+    includeUpdatedAt: true,
+    build: (row, localId, now) async {
+      final String profileWire = text(row['exam_profile_id']);
+      final String? nodeLocal = await directoryLocalId(
+        'knowledge_nodes',
+        text(row['knowledge_node_id']),
+      );
+      final String questionWire = text(row['question_id']);
+      final String questionLocalWire = text(row['question_local_id']);
+      final String? questionLocal = await questionLocalId(
+        questionWire.isNotEmpty ? questionWire : questionLocalWire,
+      );
+      return <String, Object?>{
+        'exam_profile_id':
+            (profileWire.isEmpty ? null : profileToLocal[profileWire]) ??
+            nullableText(row['exam_profile_id']),
+        'knowledge_node_id':
+            nodeLocal ?? nullableText(row['knowledge_node_id']),
+        'question_id': questionLocal ?? nullableText(row['question_id']),
+        'question_local_id':
+            questionLocal ?? nullableText(row['question_local_id']),
+        'stem_snapshot': asStoredText(row['stem_snapshot']),
+        'options_snapshot': asStoredText(row['options_snapshot']),
+        'answer_snapshot': asStoredText(row['answer_snapshot']),
+        'question_type_snapshot': asStoredText(row['question_type_snapshot']),
+        'q_type': nullableText(row['q_type']),
+        'error_layer': nullableText(row['error_layer']),
+        'error_cause': nullableText(row['error_cause']),
+        'custom_reason': nullableText(row['custom_reason']),
+        'priority': nullableText(row['priority']),
+        'status': nullableText(row['status']) ?? 'DRAFT',
+        'verification_round': asInt(row['verification_round'], 1),
+        'reopen_count': asInt(row['reopen_count']),
+        'reopen_reason': nullableText(row['reopen_reason']),
+        'closed_at': nullableText(row['closed_at']),
+      };
+    },
+  );
+
+  // 5) actions（无 user_id 列）
+  await restoreLocalIdTable(
+    table: 'actions',
+    rows: extraTables['actions'] ?? const <Map<String, Object?>>[],
+    includeUserId: false,
+    includeUpdatedAt: true,
+    build: (row, localId, now) async {
+      final String ticketWire = text(row['defect_ticket_local_id']);
+      return <String, Object?>{
+        'defect_ticket_local_id':
+            (ticketWire.isEmpty ? null : ticketToLocal[ticketWire]) ??
+            nullableText(row['defect_ticket_local_id']) ??
+            '',
+        'content': nullableText(row['content']) ?? '',
+        'done': asBoolInt(row['done']),
+        'due': nullableText(row['due']),
+      };
+    },
+  );
+
+  // 6) verifications（无 user_id、也没有 updated_at 列）
+  await restoreLocalIdTable(
+    table: 'verifications',
+    rows: extraTables['verifications'] ?? const <Map<String, Object?>>[],
+    includeUserId: false,
+    includeUpdatedAt: false,
+    build: (row, localId, now) async {
+      final String ticketWire = text(row['defect_ticket_local_id']);
+      return <String, Object?>{
+        'defect_ticket_local_id':
+            (ticketWire.isEmpty ? null : ticketToLocal[ticketWire]) ??
+            nullableText(row['defect_ticket_local_id']) ??
+            '',
+        'stage': nullableText(row['stage']) ?? 'V1',
+        'round': asInt(row['round'], 1),
+        'verify_type': nullableText(row['verify_type']),
+        // 导出端按设计文档保留该字段原值（非 wire id），不做翻译。
+        'question_id': nullableText(row['question_id']),
+        'result': nullableText(row['result']) ?? 'pending',
+        'evidence': asStoredText(row['evidence']),
+        'verified_at': nullableText(row['verified_at']),
+      };
+    },
+  );
+
+  // 7) review_cycles：PK 是 server_id（无 local_id），直接保留 wire id。
+  // user_id + cycle_type + period 组合唯一，冲突则跳过（保护本地新增）。
+  for (final Map<String, Object?> row
+      in extraTables['review_cycles'] ?? const <Map<String, Object?>>[]) {
+    final String serverId = text(row['id']);
+    if (serverId.isEmpty) continue;
+    final String? cycleType = nullableText(row['cycle_type']);
+    final String? period = nullableText(row['period']);
+    final List<Map<String, Object?>> existing = await db.query(
+      'review_cycles',
+      columns: const <String>['server_id'],
+      where:
+          "server_id = ? OR (user_id = ? AND COALESCE(cycle_type, '') = ? "
+          "AND COALESCE(period, '') = ?)",
+      whereArgs: <Object?>[serverId, userId, cycleType ?? '', period ?? ''],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) continue;
+    final String createdAt = text(row['created_at']).isEmpty
+        ? nowIso()
+        : text(row['created_at']);
+    final String updatedAt = text(row['updated_at']).isEmpty
+        ? createdAt
+        : text(row['updated_at']);
+    await db.insert(
+      'review_cycles',
+      normalizeRow(<String, Object?>{
+        'server_id': serverId,
+        'sync_state': SyncState.synced,
+        'user_id': userId,
+        'cycle_type': cycleType,
+        'period': period,
+        'metrics': asStoredText(row['metrics']),
+        'completed': asBoolInt(row['completed']),
+        'created_at': createdAt,
+        'updated_at': updatedAt,
+        'version': asInt(row['version'], 1),
+      }),
+    );
+  }
+}
 
 /// 把一份导入文件直接写进本地 `questions` 表。**不联网**。
 ///
@@ -1476,7 +1945,9 @@ Future<ImportLocalResult> importQuestionsLocally({
 }) async {
   final Stopwatch watch = Stopwatch()..start();
   void report(ImportLocalPhase phase, [int current = 0, int total = 0]) {
-    onProgress?.call(ImportLocalProgress(phase: phase, current: current, total: total));
+    onProgress?.call(
+      ImportLocalProgress(phase: phase, current: current, total: total),
+    );
   }
 
   // 导入必须走本地：库不可用时**不能**静默退回云端（那会把题写进云端、
@@ -1494,9 +1965,15 @@ Future<ImportLocalResult> importQuestionsLocally({
   try {
     parsed = _parseBytes(bytes, filename);
   } on FormatException catch (e) {
-    return ImportLocalResult(error: e.message, elapsedMs: watch.elapsedMilliseconds);
+    return ImportLocalResult(
+      error: e.message,
+      elapsedMs: watch.elapsedMilliseconds,
+    );
   } catch (e) {
-    return ImportLocalResult(error: '解析失败：$e', elapsedMs: watch.elapsedMilliseconds);
+    return ImportLocalResult(
+      error: '解析失败：$e',
+      elapsedMs: watch.elapsedMilliseconds,
+    );
   }
 
   final List<_ParsedQuestion> all = parsed.questions;
@@ -1512,7 +1989,10 @@ Future<ImportLocalResult> importQuestionsLocally({
   try {
     db = await LocalDb.instance.database;
   } catch (e) {
-    return ImportLocalResult(error: '本地数据库不可用：$e', elapsedMs: watch.elapsedMilliseconds);
+    return ImportLocalResult(
+      error: '本地数据库不可用：$e',
+      elapsedMs: watch.elapsedMilliseconds,
+    );
   }
 
   // ── 阶段 2：查重 ────────────────────────────────────────────────────────
@@ -1521,7 +2001,10 @@ Future<ImportLocalResult> importQuestionsLocally({
   try {
     existing = await _loadExistingHashes(db, userId);
   } catch (e) {
-    return ImportLocalResult(error: '查重失败：$e', elapsedMs: watch.elapsedMilliseconds);
+    return ImportLocalResult(
+      error: '查重失败：$e',
+      elapsedMs: watch.elapsedMilliseconds,
+    );
   }
 
   final List<String> errors = <String>[...parsed.errors];
@@ -1548,13 +2031,15 @@ Future<ImportLocalResult> importQuestionsLocally({
     if (!seenInFile.add(hash)) {
       duplicated++;
       if (duplicates.length < kImportMaxDuplicateDetails) {
-        duplicates.add(ImportLocalDuplicate(
-          localId: '',
-          stemPreview: q.stem,
-          type: q.type,
-          contentHash: hash,
-          inFile: true,
-        ));
+        duplicates.add(
+          ImportLocalDuplicate(
+            localId: '',
+            stemPreview: q.stem,
+            type: q.type,
+            contentHash: hash,
+            inFile: true,
+          ),
+        );
       }
       continue;
     }
@@ -1570,12 +2055,14 @@ Future<ImportLocalResult> importQuestionsLocally({
     }
     duplicated++;
     if (duplicates.length < kImportMaxDuplicateDetails) {
-      duplicates.add(ImportLocalDuplicate(
-        localId: existingId,
-        stemPreview: q.stem,
-        type: q.type,
-        contentHash: hash,
-      ));
+      duplicates.add(
+        ImportLocalDuplicate(
+          localId: existingId,
+          stemPreview: q.stem,
+          type: q.type,
+          contentHash: hash,
+        ),
+      );
     }
   }
 
@@ -1617,8 +2104,12 @@ Future<ImportLocalResult> importQuestionsLocally({
             cache: subjectCache,
             selectedSubjectId: subjectId,
           );
-          if (match.missing && !match.uniform && (q.subjectName ?? '').isNotEmpty) {
-            if (!unmatched.contains(q.subjectName)) unmatched.add(q.subjectName!);
+          if (match.missing &&
+              !match.uniform &&
+              (q.subjectName ?? '').isNotEmpty) {
+            if (!unmatched.contains(q.subjectName)) {
+              unmatched.add(q.subjectName!);
+            }
           }
         }
 
@@ -1686,7 +2177,9 @@ Future<ImportLocalResult> importQuestionsLocally({
           // 批次2：兜底到界面所选科目 → 按所选科目聚合，不把空名/匹配不上的
           // 文件内名字当成单独一组（否则结果页会出现「未分类」+ 原文件名两组）。
           tallyKey = 'selected:${match.subjectId ?? ''}';
-          tallyName = match.name.isEmpty ? kImportFallbackSubjectName : match.name;
+          tallyName = match.name.isEmpty
+              ? kImportFallbackSubjectName
+              : match.name;
         } else {
           tallyKey = _normalizeSubjectKey(q.subjectName);
           tallyName = q.subjectName ?? kImportFallbackSubjectName;
@@ -1710,6 +2203,41 @@ Future<ImportLocalResult> importQuestionsLocally({
         await const QuestionDao().insertQuestions(txn, rows);
       }
 
+      // `.tillroad` 2.0 完整迁移：题目与科目/考点落库后恢复 7 张附加表。
+      // 恢复失败只记日志，不让整个导入崩；added/duplicated/... 主结果不变。
+      try {
+        final Map<String, String> questionWireToLocal = <String, String>{};
+        if (parsed.extraTables.isNotEmpty) {
+          final List<Map<String, Object?>> insertedQuestions = await txn.query(
+            'questions',
+            columns: const <String>['local_id', 'content_hash'],
+            where: 'user_id = ? AND deleted_at IS NULL',
+            whereArgs: <Object?>[userId],
+          );
+          final Map<String, String> hashToLocal = <String, String>{};
+          for (final Map<String, Object?> q in insertedQuestions) {
+            final Object? hash = q['content_hash'];
+            final Object? localId = q['local_id'];
+            if (hash != null && localId != null) {
+              hashToLocal['$hash'] = '$localId';
+            }
+          }
+          for (final _ParsedQuestion q in parsed.questions) {
+            if (q.wireId.isEmpty || q.contentHash == null) continue;
+            final String? localId = hashToLocal[q.contentHash];
+            if (localId != null) questionWireToLocal[q.wireId] = localId;
+          }
+        }
+        await restoreTillroadTables(
+          txn,
+          userId,
+          parsed.extraTables,
+          questionWireToLocal: questionWireToLocal,
+        );
+      } catch (e) {
+        AppLogger.instance.warn('IMPORT', '恢复 .tillroad 附加表失败（导入主结果不受影响）：$e');
+      }
+
       writtenNodesCreated = resolver.createdPaths.length;
       createdNodePaths.addAll(resolver.createdPaths);
     });
@@ -1727,8 +2255,9 @@ Future<ImportLocalResult> importQuestionsLocally({
 
   // 任务 m52673/F + P0.3：subject_id 分布（含 'null' 桶）写进日志，纯函数
   // 实现见 summarizeSubjectIdDistribution，边界由 T4 单测覆盖。
-  final Map<String, int> subjectIdCounts =
-      summarizeSubjectIdDistribution(subjectTally.values);
+  final Map<String, int> subjectIdCounts = summarizeSubjectIdDistribution(
+    subjectTally.values,
+  );
   AppLogger.instance.info(
     'IMPORT',
     '导入完成：${added + overwritten} 题，subject_id 分布：$subjectIdCounts',
@@ -1792,22 +2321,29 @@ Future<ImportLocalPreview> previewImportLocally({
 
   final Set<String> seenInFile = <String>{};
   final List<ImportLocalDuplicate> duplicates = <ImportLocalDuplicate>[];
-  final Map<String, ImportLocalSubjectCount> tally = <String, ImportLocalSubjectCount>{};
+  final Map<String, ImportLocalSubjectCount> tally =
+      <String, ImportLocalSubjectCount>{};
   final List<String> unmatched = <String>[];
   int newCount = 0;
 
   // 界面所选科目（from_file 模式的兜底）：与正式导入口径一致 —— 解析成
   // subjects.local_id，解析不到则 selectedHit 为 null、走原有逻辑。
   final Database previewDb = await LocalDb.instance.database;
-  final ImportLocalSubjectMatch? selectedHit =
-      await _resolveSelectedSubjectHit(previewDb, userId, subjectId);
+  final ImportLocalSubjectMatch? selectedHit = await _resolveSelectedSubjectHit(
+    previewDb,
+    userId,
+    subjectId,
+  );
   // 与正式导入一致的三档匹配（exact > contains > contained，同档取最短）：
   // 预览只读、不建科目；空名且没选科目时按「未分类」聚合、不报 unmatched
   // （正式导入 createFallback=true 时会把它建出来）。
-  final List<Map<String, Object?>> previewRows =
-      await _listUserSubjects(previewDb, userId);
-  final String previewFallbackKey =
-      _normalizeSubjectKey(kImportFallbackSubjectName);
+  final List<Map<String, Object?>> previewRows = await _listUserSubjects(
+    previewDb,
+    userId,
+  );
+  final String previewFallbackKey = _normalizeSubjectKey(
+    kImportFallbackSubjectName,
+  );
   String? previewFallbackId;
   for (final Map<String, Object?> row in previewRows) {
     if (_normalizeSubjectKey(row['name']) == previewFallbackKey) {
@@ -1885,25 +2421,29 @@ Future<ImportLocalPreview> previewImportLocally({
 
     if (!seenInFile.add(hash)) {
       if (duplicates.length < kImportMaxDuplicateDetails) {
-        duplicates.add(ImportLocalDuplicate(
-          localId: '',
-          stemPreview: q.stem,
-          type: q.type,
-          contentHash: hash,
-          inFile: true,
-        ));
+        duplicates.add(
+          ImportLocalDuplicate(
+            localId: '',
+            stemPreview: q.stem,
+            type: q.type,
+            contentHash: hash,
+            inFile: true,
+          ),
+        );
       }
       continue;
     }
     final String? existingId = existing[hash];
     if (existingId != null) {
       if (duplicates.length < kImportMaxDuplicateDetails) {
-        duplicates.add(ImportLocalDuplicate(
-          localId: existingId,
-          stemPreview: q.stem,
-          type: q.type,
-          contentHash: hash,
-        ));
+        duplicates.add(
+          ImportLocalDuplicate(
+            localId: existingId,
+            stemPreview: q.stem,
+            type: q.type,
+            contentHash: hash,
+          ),
+        );
       }
       continue;
     }
