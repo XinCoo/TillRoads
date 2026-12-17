@@ -1,5 +1,3 @@
-import 'api_client.dart';
-
 /// 验证任务（FE-04）。
 ///
 /// 字段与后端 `GET /users/:userId/verification-tasks` 的 items 逐字对齐
@@ -198,66 +196,3 @@ class VerificationSummary {
   }
 }
 
-/// 验证任务的读接口（FE-04）。
-///
-/// 与 `DefectApi` 分开的理由：这两个端点在 BE-04 归属「验证任务」域，
-/// 后续如果加「标记提醒已读」之类不会污染缺陷单 API 的职责。
-class VerificationApi {
-  VerificationApi({ApiClient? client}) : _client = client ?? ApiClient();
-
-  final ApiClient _client;
-
-  /// `GET /users/:userId/verification-tasks`
-  ///
-  /// [status] 传逗号分隔的 stage（`'V1,V2'`），后端参数名沿用 BE-03 列表端点的
-  /// `status` 但语义是「当前验证 stage」。
-  /// [urgency] 传逗号分隔的 `overdue,due_soon`。
-  Future<List<VerificationTask>> fetchVerificationTasks(
-    String userId, {
-    String? status,
-    String? urgency,
-    int? limit,
-    int? offset,
-  }) async {
-    final query = <String, String>{};
-    if (status != null && status.isNotEmpty) query['status'] = status;
-    if (urgency != null && urgency.isNotEmpty) query['urgency'] = urgency;
-    if (limit != null) query['limit'] = '$limit';
-    if (offset != null) query['offset'] = '$offset';
-
-    final raw = await _client.get(
-      '/users/${Uri.encodeComponent(userId)}/verification-tasks',
-      query: query.isEmpty ? null : query,
-    );
-    final items = _extractItems(raw);
-    return items.map(VerificationTask.fromJson).toList(growable: false);
-  }
-
-  /// `GET /users/:userId/verification-summary`
-  Future<VerificationSummary> fetchVerificationSummary(String userId) async {
-    final raw = await _client.get(
-      '/users/${Uri.encodeComponent(userId)}/verification-summary',
-    );
-    if (raw is! Map) {
-      throw ApiException('验证摘要响应不是 JSON 对象', body: raw);
-    }
-    return VerificationSummary.fromJson(raw.cast<String, Object?>());
-  }
-
-  /// 后端返回 `{ items: [...], total, limit, offset }`；仍容错裸数组。
-  List<Map<String, Object?>> _extractItems(Object? raw) {
-    Object? listLike = raw;
-    if (raw is Map) {
-      final items = raw['items'];
-      if (items == null) return const <Map<String, Object?>>[];
-      listLike = items;
-    }
-    if (listLike is! List) return const <Map<String, Object?>>[];
-    return listLike
-        .whereType<Map>()
-        .map((m) => m.cast<String, Object?>())
-        .toList(growable: false);
-  }
-
-  void close() => _client.close();
-}

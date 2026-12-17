@@ -429,7 +429,7 @@ class _ExamCardStackState extends State<ExamCardStack> {
         opacity = 0;
         interactive = false;
         // opacity 恒为 0，不必为它建真卡片：每张真卡片都会建一个
-        // AnimationController 外加一个 http.Client，n 很大时不该白花。
+        // AnimationController，n 很大时不该白花。
         child = _emptyShell();
       }
 

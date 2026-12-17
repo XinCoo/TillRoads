@@ -26,11 +26,13 @@ import '../local/local.dart'
         LocalQuestionOption,
         QuestionDao,
         kLocalDataRevision,
+        loadExamProfiles,
+        loadKnowledgeNodes,
+        loadPracticeSubjects,
         newLocalId,
         nowIso,
         questionContentHash;
-import '../api/defect_api.dart';
-import '../api/question_api.dart';
+import '../api/question_api.dart' show QuestionDetail, QuestionOption;
 import '../config/api_config.dart';
 import '../theme/app_theme.dart';
 import '../widgets/form_field.dart';
@@ -90,8 +92,6 @@ class QuestionEditPage extends StatefulWidget {
 }
 
 class _QuestionEditPageState extends State<QuestionEditPage> {
-  final DefectApi _defectApi = DefectApi();
-
   final TextEditingController _stem = TextEditingController();
   final TextEditingController _answer = TextEditingController();
   final TextEditingController _analysis = TextEditingController();
@@ -154,14 +154,13 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
     for (final _OptionDraft o in _options) {
       o.dispose();
     }
-    _defectApi.close();
     super.dispose();
   }
 
   Future<void> _load() async {
     try {
-      final List<Map<String, Object?>> profiles = await _defectApi
-          .fetchExamProfiles(kDemoUserId);
+      final List<Map<String, Object?>> profiles =
+          await loadExamProfiles(kDemoUserId);
       if (!mounted) return;
       setState(() {
         _profiles = profiles;
@@ -185,8 +184,8 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
     });
     if (subjectId.isEmpty) return;
     try {
-      final List<Map<String, Object?>> nodes = await _defectApi
-          .fetchKnowledgeNodes(subjectId);
+      final List<Map<String, Object?>> nodes =
+          await loadKnowledgeNodes(subjectId);
       if (!mounted) return;
       setState(() => _nodes = nodes);
     } catch (_) {
@@ -650,9 +649,8 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
     final List<Map<String, Object?>>? cached = _subjectCache[profileId];
     if (cached != null) return cached;
     try {
-      final List<Map<String, Object?>> list = await _defectApi.fetchSubjects(
-        profileId,
-      );
+      final List<Map<String, Object?>> list =
+          await loadPracticeSubjects(profileId);
       _subjectCache[profileId] = list;
       return list;
     } catch (_) {

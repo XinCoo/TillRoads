@@ -3,7 +3,6 @@ import 'dart:async' show unawaited;
 import 'package:flutter/cupertino.dart';
 
 import '../api/api_client.dart' show ApiException;
-import '../api/defect_api.dart';
 // 只拿 summary 相关的两个类型：`VerificationTask` 在 home_mock.dart 里已有一个
 // 首页专用版本（展示字段不同），两个都导入会 ambiguous_import。
 // 用前缀别名导入：`VerificationTask` 在 home_mock.dart 里已有一个首页专用版本
@@ -11,7 +10,6 @@ import '../api/defect_api.dart';
 // 逐项 `as` 前缀，所以这里整个模块用别名。
 import '../api/verification_api.dart' as vapi;
 import '../config/api_config.dart';
-import '../config/local_config.dart';
 import '../local/local.dart';
 import '../logging/app_logger.dart';
 import '../mock/home_mock.dart';
@@ -77,16 +75,6 @@ class _HomePageState extends State<HomePage> {
   /// 首页这块是「今日待验证」的摘要位，样式沿用 FE-01。
   final HomeSnapshot _snapshot = kHomeSnapshot;
 
-  final vapi.VerificationApi _verifyApi = vapi.VerificationApi();
-  final DefectApi _defectApi = DefectApi();
-
-  /// 「建题」这类**读接口**单独放宽的超时（B1）。
-  ///
-  /// 全局 `kApiTimeout` 是 15s，但 Railway 免费实例休眠后冷启动时首连实测
-  /// 出现 10.7s 的 undici 连接超时，服务端自身也在 25s 才收口；
-  /// 读接口等一等总比直接报错强，所以这几个请求用 30s。
-  /// 写接口仍用默认 15s（写超时要尽快让用户知道，避免重复提交）。
-  static const Duration _kReadTimeout = Duration(seconds: 30);
 
   /// —— 倒计时 ——
   ///
@@ -136,7 +124,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    if (kLocalFirstEnabled) kLocalDataRevision.addListener(_onLocalDataChanged);
+    kLocalDataRevision.addListener(_onLocalDataChanged);
     _loadAll();
   }
 
@@ -148,61 +136,20 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
-    if (kLocalFirstEnabled) kLocalDataRevision.removeListener(_onLocalDataChanged);
-    _verifyApi.close();
-    _defectApi.close();
+    kLocalDataRevision.removeListener(_onLocalDataChanged);
     super.dispose();
   }
 
-  /// 三段式加载（本地优先 R2）：
-  ///   ① 读本地 → 有数据立刻渲染（不等网络，冷启动不再卡 Neon 10–30s）；
-  ///   ② 后台打云端刷新（不显示全屏 loading）；
-  ///   ③ 刷新写回本地后由 `kLocalDataRevision` 触发重读。
-  ///
-  /// `kLocalFirstEnabled = false` 时走旧路径（三路并发直连），完全不变。
+  /// 加载看板数据：纯本地读取（无云端心跳/刷新）。
   Future<void> _loadAll() async {
     if (kUseMock) return;
-    if (!kLocalFirstEnabled) {
-      await _loadFromCloud();
-      return;
-    }
     await _loadFromLocal();
-    unawaited(_refreshFromCloud());
-  }
-
-  /// 旧路径：三路并发。每路自己吞掉异常并记在各自的 error 字段上，
-  /// 所以 `Future.wait` 不会因一路失败而整体抛出（也就不会让另两路白拉）。
-  Future<void> _loadFromCloud() async {
-    await Future.wait<void>(<Future<void>>[
-      _loadProfile(),
-      _loadSummary(),
-      _loadStats(),
-    ]);
   }
 
   /// 本地读取：一次 `Future.wait` 读三块，全部同步完成后再 `setState`，
   /// 避免「倒计时到了、分布还在跳」的中间态。
   Future<void> _loadFromLocal() async {
     try {
-      final bool hasData = await localHasAnyData();
-      // 首次填充是否已跑完：未跑完时「本地为空」只意味着「还没拉下来」，
-      // 不能当成「确定没有数据」——两者的 UI 语义完全不同（任务书 C5）。
-      final bool fillDone = hasData || await isFirstFillComplete();
-      if (!fillDone) {
-        if (!mounted) return;
-        setState(() {
-          _profiles = const <Map<String, Object?>>[];
-          _summary = null;
-          _stats = null;
-          _profileError = null;
-          _summaryError = null;
-          _statsError = null;
-          // 关键：保持 false，让倒计时继续显示骨架而不是「还没有设置考试目标」。
-          _profileLoaded = false;
-          _syncPending = true;
-        });
-        return;
-      }
       final List<Map<String, Object?>> profiles = await loadExamProfiles(kDemoUserId);
       final vapi.VerificationSummary summary = await loadVerificationSummary(kDemoUserId);
       final Map<String, Object?> stats = await loadDefectStats(kDemoUserId);
@@ -230,85 +177,7 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  /// 后台刷新：失败只在日志里 warn，本地数据继续可用。
-  Future<void> _refreshFromCloud() async {
-    try {
-      await refreshLocalFromCloud();
-    } catch (e) {
-      debugPrint('[home] 后台刷新异常：$e');
-    }
-  }
 
-  Future<void> _loadProfile() async {
-    try {
-      final profiles = await _defectApi.fetchExamProfiles(kDemoUserId);
-      if (!mounted) return;
-      setState(() {
-        // m29656：保留全部考试目标（首页卡片堆叠），active 排到最前。
-        // 旧代码用 firstWhere 只取一条，其余 profile 被丢弃。
-        final List<Map<String, Object?>> active = <Map<String, Object?>>[];
-        final List<Map<String, Object?>> others = <Map<String, Object?>>[];
-        for (final Map<String, Object?> p in profiles) {
-          (p['status'] == 'active' ? active : others).add(p);
-        }
-        _profiles = <Map<String, Object?>>[...active, ...others];
-        _cardIndex = 0;
-        _profileLoaded = true;
-      });
-    } on ApiException catch (e) {
-      debugPrint('[home] 考试目标加载失败：${e.message}（uri=${e.uri}, status=${e.statusCode}）');
-      if (!mounted) return;
-      setState(() {
-        _profileError = e;
-        _profileLoaded = true;
-      });
-    } catch (e) {
-      debugPrint('[home] 考试目标解析异常：$e');
-      if (!mounted) return;
-      setState(() {
-        _profileError = ApiException('考试目标解析失败：$e');
-        _profileLoaded = true;
-      });
-    }
-  }
-
-  Future<void> _loadSummary() async {
-    try {
-      final summary = await _verifyApi.fetchVerificationSummary(kDemoUserId);
-      if (!mounted) return;
-      setState(() {
-        _summary = summary;
-        _summaryError = null;
-      });
-    } on ApiException catch (e) {
-      debugPrint('[home] 验证摘要加载失败：${e.message}（uri=${e.uri}, status=${e.statusCode}）');
-      if (!mounted) return;
-      setState(() => _summaryError = e);
-    } catch (e) {
-      debugPrint('[home] 验证摘要解析异常：$e');
-      if (!mounted) return;
-      setState(() => _summaryError = ApiException('验证摘要解析失败：$e'));
-    }
-  }
-
-  Future<void> _loadStats() async {
-    try {
-      final stats = await _defectApi.fetchDefectStats(kDemoUserId);
-      if (!mounted) return;
-      setState(() {
-        _stats = stats;
-        _statsError = null;
-      });
-    } on ApiException catch (e) {
-      debugPrint('[home] 缺陷统计加载失败：${e.message}（uri=${e.uri}, status=${e.statusCode}）');
-      if (!mounted) return;
-      setState(() => _statsError = e);
-    } catch (e) {
-      debugPrint('[home] 缺陷统计解析异常：$e');
-      if (!mounted) return;
-      setState(() => _statsError = ApiException('缺陷统计解析失败：$e'));
-    }
-  }
 
   /// 下拉刷新。
   ///
@@ -327,14 +196,9 @@ class _HomePageState extends State<HomePage> {
       _statsError = null;
       _profileLoaded = false;
     });
-    if (kLocalFirstEnabled) {
-      await _loadFromLocal();
-      await refreshLocalFromCloud();
-      await _loadFromLocal();
-      return;
-    }
     await _loadAll();
   }
+
 
   void _toast(String title, String message) {
     showCupertinoDialog<void>(
@@ -415,19 +279,9 @@ class _HomePageState extends State<HomePage> {
 
   /// 考试配置变更后重新同步并重读首页数据。
   Future<void> _reloadAfterConfigChange() async {
-    if (kLocalFirstEnabled) {
-      // 先把云端的最新目标写回本地表（writeExamProfiles + kLocalDataRevision++），
-      // 再重读本地。顺序不能反：先重读的话拿到的还是旧数据。
-      try {
-        await refreshLocalFromCloud();
-      } catch (e) {
-        debugPrint('[home] 考试配置变更后刷新本地失败：$e');
-      }
-      await _loadFromLocal();
-      return;
-    }
-    await _loadFromCloud();
+    await _loadFromLocal();
   }
+
 
   /// 缺陷单 id 必须是 UUID（v4 或服务端 `gen_random_uuid()`）。
   ///
@@ -451,35 +305,21 @@ class _HomePageState extends State<HomePage> {
     }
     // R4b：本地优先时直接进缺陷单详情（详情页自己会从本地表读完整数据），
     // 断网也能看到归因、动作与验证进度；读不到才回落到验证任务页。
-    if (kLocalFirstEnabled && !kUseMock) {
+    if (!kUseMock) {
       unawaited(_openTaskDetail(task.id));
       return;
     }
     _openVerify();
   }
 
-  /// 打开某张缺陷单的详情页：先从本地表取完整单（离线可用），
-  /// 取不到再回落云端。
+  /// 打开某张缺陷单的详情页：从本地表取完整单（离线可用）。
   Future<void> _openTaskDetail(String ticketId) async {
-    try {
-      DefectTicket? ticket = await loadDefectTicketById(kDemoUserId, ticketId);
-      if (ticket == null) {
-        ticket = await _defectApi.fetchDefectDetail(ticketId);
-      }
-      if (!mounted) return;
-      await Navigator.of(context).push<void>(
-        appRoute<void>(context, DefectDetailPage(ticket: ticket)),
-      );
-      if (mounted) await _loadFromLocal();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      _toast(
-        '打开详情',
-        e.isNetworkError
-            ? '无法连接后端，且本地没有这条缺陷单。'
-            : '打开详情失败（HTTP ${e.statusCode}）',
-      );
-    }
+    final DefectTicket? ticket = await loadDefectTicketById(kDemoUserId, ticketId);
+    if (ticket == null || !mounted) return;
+    await Navigator.of(context).push<void>(
+      appRoute<void>(context, DefectDetailPage(ticket: ticket)),
+    );
+    if (mounted) await _loadFromLocal();
   }
 
   /// 把 API 层的验证任务转成首页卡片用的模型（字段名不同，见 home_mock）。
@@ -825,13 +665,10 @@ class _HomePageState extends State<HomePage> {
     if (_creating) return;
     setState(() => _creating = true);
     try {
-      // ① 考试目标：优先用已加载的那条（首页 _loadProfile 已经拉过）
+      // ① 考试目标：优先用已加载的那条，本地读取。
       Map<String, Object?>? profile = _profile;
       if (profile == null) {
-        final List<Map<String, Object?>> profiles = await _defectApi.fetchExamProfiles(
-          kDemoUserId,
-          timeout: _kReadTimeout,
-        );
+        final List<Map<String, Object?>> profiles = await loadExamProfiles(kDemoUserId);
         if (!mounted) return;
         if (profiles.isEmpty) {
           _toast('还没有考试目标', '请先创建考试目标，再建缺陷单。');
@@ -847,23 +684,12 @@ class _HomePageState extends State<HomePage> {
         _toast('还没有考试目标', '请先创建考试目标，再建缺陷单。');
         return;
       }
-      // ② 科目：本地优先（本地库里的 exam_profile_id 就是 server id），
-      //    本地没有才打云端。两次请求不再串行叠加。
-      Map<String, Object?>? subject;
-      if (kLocalFirstEnabled) {
-        subject = await loadFirstSubject(profileId);
-      }
+      // ② 科目：从本地库读取。
+      final Map<String, Object?>? subject = await loadFirstSubject(profileId);
       if (subject == null) {
-        final List<Map<String, Object?>> subjects = await _defectApi.fetchSubjects(
-          profileId,
-          timeout: _kReadTimeout,
-        );
         if (!mounted) return;
-        if (subjects.isEmpty) {
-          _toast('还没有科目', '该考试目标下没有科目，无法建单。');
-          return;
-        }
-        subject = subjects.first;
+        _toast('还没有科目', '该考试目标下没有科目，无法建单。');
+        return;
       }
       final String subjectId = '${subject['id'] ?? ''}'.trim();
       if (subjectId.isEmpty) {

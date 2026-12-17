@@ -1,7 +1,7 @@
 // 第二轮缺陷单本地化：离线五操作端到端 + 题面快照 + 删题级联。
 //
-// 测试只用 sqflite_common_ffi 的宿主 SQLite，全程不调用 ApiClient / DefectApi /
-// PushEngine 的任何方法，因此「无云端请求」由静态事实保证；同时断言
+// 测试只用 sqflite_common_ffi 的宿主 SQLite，全程走本地 DAO，
+// 不发任何网络请求，因此「无云端请求」由静态事实保证；同时断言
 // pending_operations 与所有同步元数据停留在「本地已一致」状态。
 //
 // 与 defect_local_v5_test.dart / local_import_test.dart 同一套 DB 搭法：

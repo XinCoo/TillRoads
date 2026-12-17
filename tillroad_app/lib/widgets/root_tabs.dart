@@ -4,7 +4,7 @@
 // 而 main.dart 是入口、不适合被反向 import；把 RootTabs 挪到独立文件避免循环。
 import 'package:flutter/cupertino.dart';
 
-import '../local/local.dart' show PushScheduler, kLocalDataRevision;
+import '../local/local.dart' show kLocalDataRevision;
 import '../logging/nav_observer.dart' show LoggingNavigatorObserver;
 import '../pages/defects_page.dart';
 import '../pages/home_page.dart';
@@ -34,15 +34,14 @@ class _RootTabsState extends State<RootTabs> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    // R4a：回前台时补推（任务 C2）。用生命周期观察者而不是 connectivity_plus，
-    // 因为硬约束禁止新依赖，而「从后台切回来」正是用户联网后最常见的时刻。
+    // R4a：回前台时刷新本地数据。用生命周期观察者而不是 connectivity_plus，
+    // 因为硬约束禁止新依赖；阶段3 已移除云端补推。
     WidgetsBinding.instance.addObserver(this);
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      PushScheduler.schedule();
       kLocalDataRevision.value++;
     }
   }

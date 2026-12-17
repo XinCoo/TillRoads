@@ -19,15 +19,15 @@
 //
 // ── V3 候选引导 ───────────────────────────────────────────────────────────
 // `v3_candidates` 是「本次错题命中了处于 V3 的缺陷单」。点击去提交验证时，
-// 必须先 `fetchDefectDetail(defect_ticket_id)` 拿到完整 DefectTicket，
+// 必须先从本地库 `loadDefectTicketById(kDemoUserId, defect_ticket_id)` 拿到完整 DefectTicket，
 // 因为 `DefectVerifyPage` 的构造要求真实工单（要读 version 与当前 status）。
 // V3 阶段的白名单只有 `timed_mock` 一种验证方式（core/index.mjs 的
 // STAGE_WINDOWS.V3.types），所以这里不做选择，直接进 V3 表单。
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart';
-import '../api/defect_api.dart';
 import '../api/mock_api.dart';
+import '../config/api_config.dart' show kDemoUserId;
+import '../local/local.dart' show loadDefectTicketById;
 import '../theme/app_theme.dart';
 import '../widgets/defect_badges.dart';
 import '../mock/defects_mock.dart';
@@ -84,14 +84,7 @@ class MockReportPage extends StatefulWidget {
 }
 
 class _MockReportPageState extends State<MockReportPage> {
-  final DefectApi _defectApi = DefectApi();
   String? _openingId;
-
-  @override
-  void dispose() {
-    _defectApi.close();
-    super.dispose();
-  }
 
   MockReport get _report => widget.report;
 
@@ -106,22 +99,19 @@ class _MockReportPageState extends State<MockReportPage> {
   Future<void> _openV3(V3Candidate candidate) async {
     if (_openingId != null) return;
     setState(() => _openingId = candidate.defectTicketId);
-    try {
-      final DefectTicket ticket =
-          await _defectApi.fetchDefectDetail(candidate.defectTicketId);
-      if (!mounted) return;
-      setState(() => _openingId = null);
-      // DefectVerifyPage 提交成功后 pop(true)；本页只是引导，不需要刷新报告。
-      await Navigator.of(context).push<bool>(
-        appRoute<bool>(context, DefectVerifyPage(ticket: ticket)),
-      );
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _openingId = null);
-      _toast(e.isNetworkError
-          ? '无法连接后端，请确认服务已启动。'
-          : '打开验证页失败（HTTP ${e.statusCode}）');
+    // 阶段3：云端 GET /defect-tickets/:id 已移除，改从本地库按 id 读工单。
+    final DefectTicket? ticket =
+        await loadDefectTicketById(kDemoUserId, candidate.defectTicketId);
+    if (!mounted) return;
+    setState(() => _openingId = null);
+    if (ticket == null) {
+      _toast('未找到对应的本地缺陷单，无法打开验证页。');
+      return;
     }
+    // DefectVerifyPage 提交成功后 pop(true)；本页只是引导，不需要刷新报告。
+    await Navigator.of(context).push<bool>(
+      appRoute<bool>(context, DefectVerifyPage(ticket: ticket)),
+    );
   }
 
   void _toast(String message) {

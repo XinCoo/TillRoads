@@ -33,13 +33,11 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/api_client.dart' show ApiException;
-import '../api/defect_api.dart';
 import '../api/user_api.dart';
 // 只取 summary 相关的两个类型：`VerificationTask` 与首页 mock 里的同名类型
 // 不是一回事，这里不需要任务级模型，用 show 收窄可避免将来 ambiguous_import。
-import '../api/verification_api.dart' show VerificationApi, VerificationSummary;
+import '../api/verification_api.dart' show VerificationSummary;
 import '../config/api_config.dart';
-import '../config/local_config.dart';
 import '../local/local.dart';
 import '../theme/app_theme.dart';
 import '../utils/license_cache.dart' show clearLicenseCache;
@@ -63,8 +61,7 @@ class ProfilePage extends StatefulWidget {
 }
 
 class _ProfilePageState extends State<ProfilePage> {
-  final DefectApi _defectApi = DefectApi();
-  final VerificationApi _verifyApi = VerificationApi();
+  static const String _kLocalNicknameKey = 'local_nickname';
 
   /// 当前用户资料（`GET /me`）。
   final UserApi _userApi = UserApi();
@@ -74,6 +71,10 @@ class _ProfilePageState extends State<ProfilePage> {
 
   /// 用户资料是否还在加载中。
   bool _userLoading = true;
+
+  /// 本机保存的昵称（改名是本地行为）。
+  String? _localNickname;
+
 
   /// 用户资料加载失败的原因（非 null 时在卡片上给一行小字提示）。
   String? _userError;
@@ -97,7 +98,7 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   void initState() {
     super.initState();
-    if (kLocalFirstEnabled) kLocalDataRevision.addListener(_onLocalDataChanged);
+    kLocalDataRevision.addListener(_onLocalDataChanged);
     if (!kUseMock) {
       _loadAll();
       _loadUser();
@@ -112,48 +113,28 @@ class _ProfilePageState extends State<ProfilePage> {
 
   @override
   void dispose() {
-    if (kLocalFirstEnabled) kLocalDataRevision.removeListener(_onLocalDataChanged);
-    _highlightTimer?.cancel();
-    _defectApi.close();
-    _verifyApi.close();
+    kLocalDataRevision.removeListener(_onLocalDataChanged);
     _userApi.close();
     super.dispose();
   }
 
-  /// 三段式加载（本地优先 R2）。
-  ///
-  /// `kLocalFirstEnabled = false` 时走旧路径（两路并发直连），完全不变。
+  /// 加载看板数据：纯本地读取（/me 账号资料仍按白名单单独拉取）。
   Future<void> _loadAll() async {
-    if (!kLocalFirstEnabled) {
-      // 旧路径：两路各自吞异常（见各 loader），所以 Future.wait 不会整体抛出，
-      // 一路超时也不影响另一路已经拿到的数字。
-      await Future.wait<void>(<Future<void>>[_loadStats(), _loadSummary()]);
-      if (!mounted) return;
-      setState(() => _loading = false);
-      return;
-    }
     await _loadFromLocal();
-    unawaited(_refreshFromCloud());
   }
 
-  /// 本地读取：本页只需要两样东西——缺陷聚合 + 进行中的验证数。
-  ///
-  /// 本地为空时保持 `_loading`（四格显示骨架）而不显示「0 条」：
-  /// 还没同步下来不等于你确实没有数据（任务书 C5）。
+  /// 本地读取：缺陷聚合 + 进行中的验证数 + 本机昵称。
   Future<void> _loadFromLocal() async {
     try {
-      final bool hasData = await localHasAnyData();
-      if (!hasData && !await isFirstFillComplete()) {
-        if (!mounted) return;
-        setState(() => _loading = true);
-        return;
-      }
       final Map<String, Object?> stats = await loadDefectStats(kDemoUserId);
       final VerificationSummary summary = await loadVerificationSummary(kDemoUserId);
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final String? savedNickname = prefs.getString(_kLocalNicknameKey);
       if (!mounted) return;
       setState(() {
         _stats = stats;
         _summary = summary;
+        _localNickname = (savedNickname == null || savedNickname.isEmpty) ? null : savedNickname;
         _loading = false;
       });
     } catch (e) {
@@ -163,53 +144,13 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
-  /// 后台刷新：失败只记日志，四格继续显示本地数字。
-  Future<void> _refreshFromCloud() async {
-    await refreshLocalFromCloud();
-  }
-
   Future<void> _refresh() async {
     if (kUseMock) return;
     setState(() => _loading = true);
-    if (kLocalFirstEnabled) {
-      await _loadFromLocal();
-      await refreshLocalFromCloud();
-      await _loadFromLocal();
-      // 昵称不在本地库里（唯一真源是云端 users.nickname），所以必须单独重拉：
-      // 否则「另一端改了名，这台下拉刷新」看不到变化，就不是真·多端同步。
-      await _loadUser();
-      if (mounted) setState(() => _loading = false);
-      return;
-    }
-    await _loadAll();
+    await _loadFromLocal();
+    if (mounted) setState(() => _loading = false);
   }
 
-  Future<void> _loadStats() async {
-    try {
-      final Map<String, Object?> stats =
-          await _defectApi.fetchDefectStats(kDemoUserId);
-      if (!mounted) return;
-      setState(() => _stats = stats);
-    } on ApiException catch (e) {
-      // 不往界面上抛：这一路的失败只该让三个数字变成「—」。
-      debugPrint('[profile] 缺陷统计加载失败：${e.message}（uri=${e.uri}）');
-    } catch (e) {
-      debugPrint('[profile] 缺陷统计解析异常：$e');
-    }
-  }
-
-  Future<void> _loadSummary() async {
-    try {
-      final VerificationSummary summary =
-          await _verifyApi.fetchVerificationSummary(kDemoUserId);
-      if (!mounted) return;
-      setState(() => _summary = summary);
-    } on ApiException catch (e) {
-      debugPrint('[profile] 验证摘要加载失败：${e.message}（uri=${e.uri}）');
-    } catch (e) {
-      debugPrint('[profile] 验证摘要解析异常：$e');
-    }
-  }
   /// 拉取当前用户资料（`GET /me`）。
   ///
   /// 失败只记日志 + 记下 `_userError`：昵称与 id 有本地回退（见 `_buildAccountCard`），
@@ -375,62 +316,31 @@ class _ProfilePageState extends State<ProfilePage> {
     showAppToast(context, '已切换至 ${result.displayName}');
   }
 
-  /// 修改用户名（m28943）。
-  ///
-  /// 需求：入口就在用户名旁边（不新增独立页面），点击弹框修改；并且必须
-  /// 「多端同步」。所以这里**不写任何本地缓存**，成功后直接用后端返回的
-  /// 最新资料覆盖 `_user`。`users.nickname` 是唯一真源，其他端下次
-  /// `GET /me` 自然读到新值（下拉刷新 / 切 Token 都会重拉）。
-  ///
-  /// 失败必须报错，不得静默失败（与 A3 同一条要求）。
+  /// 修改用户名（m28943）：本机行为，写入 SharedPreferences，不再调用云端。
   Future<void> _renameNickname() async {
     final String? name = await showCupertinoDialog<String>(
       context: context,
       builder: (BuildContext ctx) =>
-          _RenameNicknameDialog(initialName: _user?.nickname ?? ''),
+          _RenameNicknameDialog(initialName: _localNickname ?? _user?.nickname ?? ''),
     );
-    // 弹框已出栈；null = 用户取消。
     if (name == null || name.isEmpty) return;
     if (!mounted) return;
     try {
-      final UserProfile profile = await _userApi.updateNickname(name);
-      if (!mounted) return;
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kLocalNicknameKey, name);
+      kLocalDataRevision.value++;
       setState(() {
-        _user = profile;
+        _localNickname = name;
         _userError = null;
       });
-      // 与切换 Token 同一套反馈：高亮闪一下 + 顶部 toast。
       _flashHighlight();
-      showAppToast(context, '用户名已更新');
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      await _showRenameError(_renameErrorText(e));
+      showAppToast(context, '用户名已更新（仅保存在本机）');
     } catch (e) {
       if (!mounted) return;
       await _showRenameError('$e');
     }
   }
 
-  /// 把 `PATCH /me` 的错误翻成能直接给人看的一句话。
-  ///
-  /// 后端 400 的 `message` 就是面向用户的（与前端本地校验同一套规则），
-  /// 优先用它；拿不到 message 时才退回通用文案。
-  static String _renameErrorText(ApiException e) {
-    final Object? body = e.body;
-    if (body is Map) {
-      final Object? code = body['error'];
-      final Object? message = body['message'];
-      if (code == 'INVALID_NICKNAME' &&
-          message is String &&
-          message.isNotEmpty) {
-        return message;
-      }
-      if (code == 'MISSING_NICKNAME') return '没有收到新的用户名，请重试。';
-      if (code == 'not_found') return '这个账号已不存在，请重新输入 Token。';
-    }
-    if (e.statusCode == 401) return '当前 Token 已失效，请重新输入 Token。';
-    return e.message;
-  }
 
   /// 修改用户名失败时的报错弹窗（与 `_showSwitchError` 同形，只是文案不同）。
   Future<void> _showRenameError(String reason) async {
@@ -481,7 +391,7 @@ class _ProfilePageState extends State<ProfilePage> {
   /// （`'api_token'`），而不是自己另起一个 key —— 否则下次启动
   /// `initializeApiToken()` 读到的还是旧值，「退出」就成了假的。
   /// 同时调 `saveApiToken('')` 把进程内的 `_apiToken` 一起置空，
-  /// 这样已持有的 ApiClient 下一次请求就不会再带旧凭证。
+  /// 这样已持有的客户端下一次请求就不会再带旧凭证。
   Future<void> _logout() async {
     final bool? confirmed = await showCupertinoDialog<bool>(
       context: context,
@@ -871,13 +781,12 @@ class _ProfilePageState extends State<ProfilePage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      // 昵称来自后端 `GET /me`（display_name）；拿不到时回退到占位文案，
-                      // 不伪造一个看起来像真的名字。
+                      // 昵称优先取本机保存值（改名是本地行为），否则用 /me 的 displayName。
                       Row(
                         children: <Widget>[
                           Flexible(
                             child: Text(
-                              _user?.displayName ?? '未命名用户',
+                              _localNickname ?? _user?.displayName ?? '未命名用户',
                               style: const TextStyle(
                                 fontFamily: kFontFamily,
                                 fontSize: 20,

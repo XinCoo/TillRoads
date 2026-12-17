@@ -12,7 +12,6 @@ import '../../logging/app_logger.dart';
 import '../../local/local.dart'
     show
         LocalValidationException,
-        PushScheduler,
         WriteQueue,
         WriteQueueResult,
         kLocalDataRevision,
@@ -20,7 +19,6 @@ import '../../local/local.dart'
         loadDefectTicketById;
 import '../../api/defect_api.dart'
     show
-        DefectApi,
         kVerifyTypeLabels,
         verifyTypesForStage;
 import '../../theme/app_theme.dart';
@@ -39,7 +37,6 @@ class DefectVerifyPage extends StatefulWidget {
 }
 
 class _DefectVerifyPageState extends State<DefectVerifyPage> {
-  final DefectApi _api = DefectApi();
 
   final TextEditingController _evidence = TextEditingController();
   final TextEditingController _questionId = TextEditingController();
@@ -70,7 +67,6 @@ class _DefectVerifyPageState extends State<DefectVerifyPage> {
   void dispose() {
     _evidence.dispose();
     _questionId.dispose();
-    _api.close();
     super.dispose();
   }
 
@@ -159,12 +155,7 @@ class _DefectVerifyPageState extends State<DefectVerifyPage> {
 
     setState(() => _busy = true);
     try {
-      // R4b：写路径的判据从 `kLocalFirstEnabled` 改成 `kLocalDbReady`。
-      //
-      // 原来用 `kLocalFirstEnabled`，而它在本地库初始化失败时会被置成 false，
-      // 于是**整个 App（含写操作）静默退回直连云端**——用户看到「提交成功」，
-      // 其实请求打到了云端，断网时直接失败且没有任何提示。
-      // 现在写操作只看「本地库能不能用」；读路径仍由 `kLocalFirstEnabled` 控制。
+      // R4b：写路径判据为 kLocalDbReady（本地库能不能用）。
       if (kLocalDbReady) {
         // 本地优先（R4a）：本地立即推进状态（pass→下一阶段 / V3 pass→CLOSED），
         // 联网后由推送引擎发给云端。
@@ -183,7 +174,6 @@ class _DefectVerifyPageState extends State<DefectVerifyPage> {
           '（stage=$_stage result=$_result 本地 status=${queued.status}）',
         );
         kLocalDataRevision.value++;
-        PushScheduler.schedule();
         Navigator.of(context).pop(true);
         return;
       }

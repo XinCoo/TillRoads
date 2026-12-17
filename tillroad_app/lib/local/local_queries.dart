@@ -30,6 +30,23 @@ import 'dao/defect_questions_dao.dart' show DefectQuestionsDao, LocalDefectQuest
 import '../api/defect_api.dart' show DefectLinkedQuestion;
 
 import 'question_snapshot.dart';
+
+// 值转换 helper（与 dao_base.toLocalValue 约定一致）。
+// 阶段3 精简 first_fill.dart 后这些 helper 从那里移出，改由本文件自带，
+// 避免读查询依赖一个已经只剩版本号/水位的模块。
+String? text(Object? value) {
+  if (value == null) return null;
+  final String s = '$value'.trim();
+  return s.isEmpty ? null : s;
+}
+
+int? asInt(Object? value, int? fallback) {
+  if (value is int) return value;
+  if (value is num) return value.round();
+  if (value is String) return int.tryParse(value.trim()) ?? fallback;
+  return fallback;
+}
+
 /// 本地是否已经有可展示的数据（任一业务表非空）。
 ///
 /// 页面在「false 且首次填充未完成」时显示加载态，而不是「暂无缺陷单」——
@@ -168,6 +185,8 @@ Future<List<Map<String, Object?>>> loadKnowledgeNodes(String subjectId) async {
             'title': row['title'],
             'freq_tag': row['freq_tag'],
             'parent_id': row['parent_id'],
+            'version': row['version'] ?? 1,
+            'weight_to_target': row['weight_to_target'] ?? 0,
           })
       .toList();
 }

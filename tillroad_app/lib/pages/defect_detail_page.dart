@@ -3,8 +3,8 @@ import 'dart:async' show unawaited;
 import 'package:sqflite/sqflite.dart' show Database, DatabaseExecutor, Transaction;
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart';
-import '../api/defect_api.dart';
+import '../api/api_client.dart' show ApiException;
+import '../api/defect_api.dart' show DefectLinkedQuestion, SelectableQuestion;
 import '../config/api_config.dart';
 import '../logging/app_logger.dart';
 // 只取写队列相关符号：`local.dart` 与 defect_api 都有 forbidden 相关同名函数。
@@ -12,13 +12,11 @@ import '../local/local.dart'
     show
         DefectQuestionsDao,
         LocalValidationException,
-        PushScheduler,
         WriteQueue,
         WriteQueueResult,
         WriteQueueStatus,
         kLocalDataRevision,
         kLocalDbReady,
-        kLocalFirstEnabled,
         loadDefectTicketById,
         LocalDb,
         QuestionDao,
@@ -58,7 +56,6 @@ class DefectDetailPage extends StatefulWidget {
 class _DefectDetailPageState extends State<DefectDetailPage> {
   late DefectTicket ticket = widget.ticket;
 
-  final DefectApi _api = DefectApi();
   ApiException? _refreshError;
 
   /// 关联题目（任务 C4）。后端在详情返回体里带 `questions`，
@@ -77,7 +74,6 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
 
   @override
   void dispose() {
-    _api.close();
     super.dispose();
   }
 
@@ -94,7 +90,6 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
 
   /// R4a：冲突标记不在单行上（它属于队列），要单独查一次。
   Future<void> _refreshConflictFlag() async {
-    if (!kLocalFirstEnabled) return;
     try {
       final Set<String> conflicts = await WriteQueueStatus.ticketIdsInConflict();
       if (!mounted) return;
@@ -104,7 +99,7 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
     }
   }
 
-  /// R4a：冲突后用户点「刷新」——先清掉本地冲突操作，再以云端为准重拉。
+  /// R4a：冲突后用户点「刷新」——先清掉本地冲突操作，再以本地数据为准重拉。
   Future<void> _resolveConflict() async {
     try {
       await WriteQueueStatus.clearConflicts(ticket.id);
@@ -115,7 +110,7 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
     setState(() => _hasConflict = false);
     await _refreshDetail();
     if (!mounted) return;
-    _toast(context, '已丢弃本地冲突的修改，并以云端数据为准。');
+    _toast(context, '已丢弃本地冲突的修改。');
   }
 
   Future<void> _readLocalDetail() async {
@@ -442,8 +437,7 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
     }
     setState(() => _busy = true);
     try {
-      // R4b：写路径判据改为 `kLocalDbReady`（本地库能不能用），
-      // 不再用 `kLocalFirstEnabled`——后者失败时会连写操作一起关掉。
+      // R4b：写路径判据为 kLocalDbReady（本地库能不能用）。
       if (kLocalDbReady) {
         final WriteQueueResult queued = await WriteQueue.enqueueMarkAction(
           ticketId: ticket.id,
@@ -458,7 +452,6 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
         if (!mounted) return;
         setState(() => _busy = false);
         kLocalDataRevision.value++;
-        PushScheduler.schedule();
         await _refreshDetail();
         return;
       }
@@ -496,7 +489,6 @@ class _DefectDetailPageState extends State<DefectDetailPage> {
         if (!mounted) return;
         setState(() => _busy = false);
         kLocalDataRevision.value++;
-        PushScheduler.schedule();
         await _refreshDetail();
         if (!mounted) return;
         _toast(context, '已进入第 1 次验证（V1），联网后会自动同步。');

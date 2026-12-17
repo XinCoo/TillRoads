@@ -15,15 +15,14 @@ import 'package:flutter/cupertino.dart';
 import 'package:sqflite/sqflite.dart';
 
 // 题型下拉的选项来源（GET /question-types）与中文标签口径。
-import '../../api/api_client.dart';
+import '../../api/api_client.dart' show ApiException;
 import '../../api/defect_api.dart'
     show
-        DefectApi,
         findForbiddenPhrases,
         kErrorLayerOptions,
         kCustomErrorLayerValue,
         kPracticeDefaultErrorLayer;
-import '../../api/question_api.dart';
+import '../../api/question_api.dart' show QuestionTypeCount, questionTypeLabel;
 import '../../config/api_config.dart';
 import '../../logging/app_logger.dart';
 // 只取写队列相关符号：`local.dart` 也导出 `findForbiddenPhrases`，
@@ -32,11 +31,9 @@ import '../../local/local.dart'
     show
         kLocalDataRevision,
         kLocalDbReady,
-        kLocalFirstEnabled,
         loadKnowledgeNodes,
         LocalDb,
         LocalValidationException,
-        PushScheduler,
         WriteQueue,
         WriteQueueResult;
 import '../../local/local_db.dart';
@@ -80,7 +77,6 @@ class DefectCreatePage extends StatefulWidget {
 }
 
 class _DefectCreatePageState extends State<DefectCreatePage> {
-  final DefectApi _api = DefectApi();
 
   final TextEditingController _qType = TextEditingController();
   final TextEditingController _errorCause = TextEditingController();
@@ -149,7 +145,6 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
     for (final TextEditingController c in _actionControllers) {
       c.dispose();
     }
-    _api.close();
     super.dispose();
   }
 
@@ -160,39 +155,17 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
     }
     // 本地优先（批次3）：考点列表只读本地，断网也绝不发云端请求。
     // 本地为空就保持空列表（考点可选项，允许不选直接提交）。
-    if (kLocalFirstEnabled) {
-      try {
-        final List<Map<String, Object?>> local =
-            await loadKnowledgeNodes(widget.subjectId);
-        if (!mounted) return;
-        setState(() {
-          _nodes = local;
-          _loadingNodes = false;
-        });
-      } catch (e) {
-        debugPrint('[create] 本地考点读取失败：$e');
-        if (mounted) setState(() => _loadingNodes = false);
-      }
-      return;
-    }
     try {
-      final nodes = await _api.fetchKnowledgeNodes(widget.subjectId);
-      if (!mounted) return;
-      final bool offline = !kLocalFirstEnabled;
-      setState(() {
-        _nodes = nodes;
-        _loadingNodes = false;
-        // 本地优先时拉不到考点不算致命错误：考点是可选项，允许不选直接提交。
-        if (offline) _bannerError = null;
-      });
-    } on ApiException catch (e) {
+      final List<Map<String, Object?>> local =
+          await loadKnowledgeNodes(widget.subjectId);
       if (!mounted) return;
       setState(() {
+        _nodes = local;
         _loadingNodes = false;
-        if (!kLocalFirstEnabled) {
-          _bannerError = '考点列表加载失败：${e.message}';
-        }
       });
+    } catch (e) {
+      debugPrint('[create] 本地考点读取失败：$e');
+      if (mounted) setState(() => _loadingNodes = false);
     }
   }
 
@@ -539,9 +512,7 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
         .toList(growable: false);
 
     try {
-      // R4b：写路径判据改为 `kLocalDbReady`（本地库能不能用）。
-      // 原来用 `kLocalFirstEnabled`，本地库初始化失败时会连写操作一起关掉，
-      // 静默退回直连云端——用户看到「提交成功」但请求其实打到了云端。
+      // R4b：写路径判据为 kLocalDbReady（本地库能不能用）。
       if (kLocalDbReady) {
         // 本地优先（R4a）：写本地库 + 入队，用户立刻看到新单；推送由后台完成。
         // 校验已在 WriteQueue 内部跑过一遍状态机，非法操作在这里抛出，不会落库。
@@ -584,8 +555,6 @@ class _DefectCreatePageState extends State<DefectCreatePage> {
         );
         if (!mounted) return;
         kLocalDataRevision.value++;
-        // 尽力而为地推一次；离线时会静默留在队列里，联网后自动补发。
-        PushScheduler.schedule();
         Navigator.of(context).pop(true);
         return;
       }

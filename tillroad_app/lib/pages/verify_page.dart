@@ -2,11 +2,9 @@ import 'dart:async' show unawaited;
 
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart';
-import '../api/defect_api.dart';
+import '../api/api_client.dart' show ApiException;
 import '../api/verification_api.dart';
 import '../config/api_config.dart';
-import '../config/local_config.dart';
 import '../local/local.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
@@ -63,8 +61,6 @@ enum _StageFilter {
 }
 
 class _VerifyPageState extends State<VerifyPage> {
-  final VerificationApi _api = VerificationApi();
-  final DefectApi _defectApi = DefectApi();
 
   /// 正在拉取详情的任务 id（只用于给该卡片显示局部 loading）。
   String? _openingId;
@@ -78,7 +74,7 @@ class _VerifyPageState extends State<VerifyPage> {
   @override
   void initState() {
     super.initState();
-    if (kLocalFirstEnabled) kLocalDataRevision.addListener(_onLocalDataChanged);
+    kLocalDataRevision.addListener(_onLocalDataChanged);
     _load();
   }
 
@@ -89,9 +85,7 @@ class _VerifyPageState extends State<VerifyPage> {
   }
   @override
   void dispose() {
-    if (kLocalFirstEnabled) kLocalDataRevision.removeListener(_onLocalDataChanged);
-    _api.close();
-    _defectApi.close();
+    kLocalDataRevision.removeListener(_onLocalDataChanged);
     super.dispose();
   }
 
@@ -117,43 +111,10 @@ class _VerifyPageState extends State<VerifyPage> {
       return;
     }
 
-    if (!kLocalFirstEnabled) {
-      await _loadFromCloud();
-      return;
-    }
 
     await _readLocal(firstPaint: true);
-    unawaited(_refreshFromCloud());
   }
 
-  /// 旧路径：两次并发请求（列表随筛选、摘要始终全量）。
-  Future<void> _loadFromCloud() async {
-    setState(() {
-      _items = null;
-      _error = null;
-    });
-    try {
-      final results = await Future.wait(<Future<Object>>[
-        _api.fetchVerificationTasks(
-          kDemoUserId,
-          status: _stage.wire,
-          urgency: _urgency.wire,
-          limit: 100,
-        ),
-        // 摘要始终拉全量，不随筛选变（否则「逾期 3」会在筛选到 V1 时变成「逾期 1」，
-        // 用户会以为数据丢了）。
-        _api.fetchVerificationSummary(kDemoUserId),
-      ]);
-      if (!mounted) return;
-      setState(() {
-        _items = results[0] as List<VerificationTask>;
-        _summary = results[1] as VerificationSummary;
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _error = e);
-    }
-  }
 
   /// 本地读取 + 本地筛选。摘要始终不带筛选（与旧路径同一个语义）。
   Future<void> _readLocal({required bool firstPaint}) async {
@@ -172,7 +133,6 @@ class _VerifyPageState extends State<VerifyPage> {
       AppLogger.instance.info('LOCAL', '读取验证任务 ${items.length} 条');
       final VerificationSummary summary = await loadVerificationSummary(kDemoUserId);
       // 本地空且首次填充没跑完 → 保持加载态，不报「暂无待验证任务」（C5）。
-      if (items.isEmpty && !await isFirstFillComplete()) return;
       if (!mounted) return;
       setState(() {
         _items = items;
@@ -183,11 +143,6 @@ class _VerifyPageState extends State<VerifyPage> {
       debugPrint('[verify] 本地读取失败：$e');
       if (firstPaint && mounted) setState(() => _items = <VerificationTask>[]);
     }
-  }
-
-  /// 后台刷新：失败只记日志，本地列表继续可用。
-  Future<void> _refreshFromCloud() async {
-    await refreshLocalFromCloud();
   }
 
   Future<void> _applyUrgency(_UrgencyFilter f) async {
@@ -215,14 +170,12 @@ class _VerifyPageState extends State<VerifyPage> {
     }
     setState(() => _openingId = task.id);
     try {
-      // R4b：本地优先——先从本地表取完整缺陷单（断网也能进详情），
-      // 取不到再回落云端。否则断网点卡片会直接报错。
-      DefectTicket? ticket;
-      if (kLocalFirstEnabled) {
-        ticket = await loadDefectTicketById(kDemoUserId, task.id);
+      // 从本地表取完整缺陷单（断网也能进详情）。
+      final DefectTicket? ticket = await loadDefectTicketById(kDemoUserId, task.id);
+      if (ticket == null || !mounted) {
+        if (mounted) setState(() => _openingId = null);
+        return;
       }
-      ticket ??= await _defectApi.fetchDefectDetail(task.id);
-      if (!mounted) return;
       setState(() => _openingId = null);
       final changed = await Navigator.of(context).push<bool>(
         appRoute<bool>(context, DefectDetailPage(ticket: ticket)),

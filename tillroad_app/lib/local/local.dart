@@ -55,21 +55,9 @@ export 'verify_window.dart'
         windowDaysFor;
 export 'first_fill.dart'
     show
-        LocalCache,
-        ensureInitialData,
         isFirstFillComplete,
-        kFillPageSize,
         kLocalDataRevision,
-        kFillMaxDetailTickets,
         localDefectCount;
-export 'local_refresh.dart'
-    show
-        checkLocalStatusConsistency,
-        clearLocalCache,
-        isRefreshingFromCloud,
-        kRefreshMaxPages,
-        kRefreshPageSize,
-        refreshLocalFromCloud;
 export 'local_queries.dart'
     show
         loadActiveExamProfile,
@@ -151,12 +139,6 @@ export 'local_mock.dart'
         readLocalMockReportJson,
         saveLocalMockAnswer,
         submitLocalMockExam;
-export 'private_question_migration.dart'
-    show
-        PrivateQuestionMigrationResult,
-        kPrivateMigrateMaxDetails,
-        kPrivateQuestionMigratedKey,
-        migratePrivateQuestions;
 export 'local_state_machine.dart'
     show
         LocalActionState,
@@ -185,13 +167,3 @@ export 'local_state_machine.dart'
 
 export 'write_queue.dart'
     show WriteQueue, WriteQueueResult, WriteQueueStatus, newLocalId;
-
-export 'push_engine.dart'
-    show
-        PushEngine,
-        PushOutcome,
-        PushReport,
-        PushScheduler,
-        kPushBackoffCapSeconds,
-        kPushBackoffBaseSeconds,
-        kPushMaxRetry;

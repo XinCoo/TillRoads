@@ -2,10 +2,8 @@ import 'dart:async' show unawaited;
 
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart';
-import '../api/defect_api.dart';
+import '../api/api_client.dart' show ApiException;
 import '../config/api_config.dart';
-import '../config/local_config.dart';
 import '../local/local.dart';
 import '../logging/app_logger.dart';
 import '../mock/defects_mock.dart';
@@ -18,7 +16,7 @@ import 'defect_detail_page.dart';
 /// 缺陷单列表页（FE-03A）。
 ///
 /// 数据来源有两种（由 `kUseMock` 决定）：
-///   · `kUseMock == false`（默认）→ `DefectApi.fetchDefectTickets` 打真实后端
+///   · `kUseMock == false`（默认）→ 只读本地库
 ///   · `kUseMock == true` → 使用 `kDefectTickets` 离线演示数据
 class DefectsPage extends StatefulWidget {
   const DefectsPage({super.key});
@@ -30,7 +28,6 @@ class DefectsPage extends StatefulWidget {
 class _DefectsPageState extends State<DefectsPage> {
   DefectFilter _filter = DefectFilter.all;
 
-  final DefectApi _api = DefectApi();
 
   /// null = 正在加载；非 null = 已拿到结果（可能是空列表）
   List<DefectTicket>? _all;
@@ -46,13 +43,12 @@ class _DefectsPageState extends State<DefectsPage> {
   @override
   void initState() {
     super.initState();
-    if (kLocalFirstEnabled) kLocalDataRevision.addListener(_onLocalDataChanged);
+    kLocalDataRevision.addListener(_onLocalDataChanged);
     _load();
   }
 
   /// 重读本地写队列状态（待同步角标 + 冲突标记）。
   Future<void> _readSyncStates() async {
-    if (!kLocalFirstEnabled) return;
     try {
       final Map<String, int> states = await WriteQueueStatus.ticketSyncStates();
       final Set<String> conflicts = await WriteQueueStatus.ticketIdsInConflict();
@@ -75,15 +71,11 @@ class _DefectsPageState extends State<DefectsPage> {
 
   @override
   void dispose() {
-    if (kLocalFirstEnabled) kLocalDataRevision.removeListener(_onLocalDataChanged);
-    _api.close();
+    kLocalDataRevision.removeListener(_onLocalDataChanged);
     super.dispose();
   }
 
-  /// 三段式加载（本地优先 R2）。
-  ///
-  /// `kUseMock` 与 `kLocalFirstEnabled == false` 两条旧路径保持原样：
-  /// 前者是离线演示，后者是出问题时改一行开关就能回退的逃生通道。
+  /// 加载数据：`kUseMock` 为离线演示分支，其余情况只读本地库。
   Future<void> _load() async {
     if (kUseMock) {
       setState(() {
@@ -97,30 +89,10 @@ class _DefectsPageState extends State<DefectsPage> {
       return;
     }
 
-    if (!kLocalFirstEnabled) {
-      await _loadFromCloud();
-      return;
-    }
 
     await _readLocal(firstPaint: true);
     unawaited(_readSyncStates());
     // 第二轮缺陷单本地化：列表只读本地库。
-  }
-
-  /// 旧路径：直接请求云端（一次拉全量，筛选仍在内存做）。
-  Future<void> _loadFromCloud() async {
-    setState(() {
-      _all = null;
-      _error = null;
-    });
-    try {
-      final list = await _api.fetchDefectTickets(kDemoUserId);
-      if (!mounted) return;
-      setState(() => _all = list);
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _error = e);
-    }
   }
 
   /// 本地读取。[firstPaint] 为 true 时才清空 `_all` 进加载态；
@@ -137,7 +109,6 @@ class _DefectsPageState extends State<DefectsPage> {
       AppLogger.instance.info('LOCAL', '读取缺陷单 ${list.length} 条');
       // 本地为空且首次填充还没跑完 → 继续保持加载态（_all 仍为 null）。
       // 直接给空列表会把「还没同步下来」误报成「你确实没有缺陷单」（C5）。
-      if (list.isEmpty && !await isFirstFillComplete()) return;
       if (!mounted) return;
       setState(() {
         _all = list;
@@ -190,56 +161,24 @@ class _DefectsPageState extends State<DefectsPage> {
       String? subjectId;
       String? subjectName;
 
-      if (kLocalFirstEnabled) {
-        final Map<String, Object?>? profile =
-            await loadActiveExamProfile(kDemoUserId);
-        if (profile != null) {
-          profileId = '${profile['id']}';
-          examLabel = '${profile['target_label'] ?? profile['exam_type'] ?? '考试目标'}';
-          final Map<String, Object?>? subject =
-              await loadFirstSubject(profileId);
-          if (subject != null) {
-            subjectId = '${subject['id']}';
-            subjectName = '${subject['name'] ?? '未命名科目'}';
-          }
+      final Map<String, Object?>? profile =
+          await loadActiveExamProfile(kDemoUserId);
+      if (profile != null) {
+        profileId = '${profile['id']}';
+        examLabel = '${profile['target_label'] ?? profile['exam_type'] ?? '考试目标'}';
+        final Map<String, Object?>? subject =
+            await loadFirstSubject(profileId);
+        if (subject != null) {
+          subjectId = '${subject['id']}';
+          subjectName = '${subject['name'] ?? '未命名科目'}';
         }
       }
 
-      // 本地还没有目录数据（首次填充没跑完 / 已关闭本地优先）→ 走云端。
       if (profileId == null || subjectId == null) {
-        try {
-          final profiles = await _api.fetchExamProfiles(kDemoUserId);
-          if (!mounted) return;
-          if (profiles.isEmpty) {
-            setState(() => _creating = false);
-            _toast('还没有考试目标。请先创建考试目标（FE-02）后再建缺陷单。');
-            return;
-          }
-          final Map<String, Object?> first = profiles.first;
-          profileId = '${first['id']}';
-          examLabel = '${first['target_label'] ?? first['exam_type'] ?? '考试目标'}';
-          final subjects = await _api.fetchSubjects(profileId);
-          if (!mounted) return;
-          if (subjects.isEmpty) {
-            setState(() => _creating = false);
-            _toast('这个考试目标下还没有科目。请先套用模板或添加科目后再建缺陷单。');
-            return;
-          }
-          final Map<String, Object?> subject = subjects.first;
-          subjectId = '${subject['id']}';
-          subjectName = '${subject['name'] ?? '未命名科目'}';
-        } on ApiException catch (e) {
-          if (!mounted) return;
-          setState(() => _creating = false);
-          // 本地优先（批次3）：本地目录为空、云端又连不上时，给出可操作提示，
-          // 而不是暴露「无法获取考试目标：xxx」这类底层错误。
-          if (kLocalFirstEnabled && e.isNetworkError) {
-            _toast('首次使用需要联网同步考试目标，请连接网络后重试。');
-          } else {
-            _toast('无法获取考试目标：${e.message}');
-          }
-          return;
-        }
+        if (!mounted) return;
+        setState(() => _creating = false);
+        _toast('还没有考试目标或科目。请先在首页创建考试目标并添加科目后再建缺陷单。');
+        return;
       }
 
       setState(() => _creating = false);

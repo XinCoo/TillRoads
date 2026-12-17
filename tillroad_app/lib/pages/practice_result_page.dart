@@ -28,7 +28,6 @@ import '../local/local.dart'
         kLocalDataRevision,
         LocalDb,
         LocalPracticeSubmit,
-        PushScheduler,
         QuestionDao,
         WriteQueue;
 import '../logging/app_logger.dart' show AppLogger;
@@ -296,7 +295,6 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
       '（本地 status=${queued.status}）',
     );
     kLocalDataRevision.value++;
-    PushScheduler.schedule();
   }
 
   /// 「全部标记已掌握」：把展开后的对题批量写本地 mastery=true。

@@ -26,8 +26,10 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../api/api_client.dart' show ApiClient, ApiException;
+import '../api/api_client.dart' show ApiException;
 import '../config/api_config.dart';
+import '../local/local.dart'
+    show kLocalDataRevision, LocalDaos, LocalDb, SyncTableDao;
 import '../config/app_info.dart';
 import '../logging/app_logger.dart';
 import '../logging/log_export.dart';
@@ -44,7 +46,6 @@ import '../services/export_service.dart'
 import '../config/device_info.dart' show kDeviceIdPrefsKey;
 import '../utils/license_cache.dart'
     show
-        clearLicenseCache,
         kLastVerifiedAtPrefsKey,
         kLicenseExpiresAtPrefsKey;
 import '../utils/session.dart'
@@ -81,7 +82,7 @@ class _SettingsPageState extends State<SettingsPage> {
   /// 账户分区展示用的当前 Token（脱敏后仅显示前 4 位）。
   String? _token = kApiToken;
 
-  /// 云端删除进行中 —— 避免重复点、也让列表项可以置灰。
+  /// 删除进行中 —— 避免重复点、也让列表项可以置灰。
   bool _deleting = false;
 
   /// 通知权限状态。`null` = 还没读出来（首帧显示「检查中…」）。
@@ -335,14 +336,14 @@ class _SettingsPageState extends State<SettingsPage> {
             style: TextStyle(fontFamily: kFontFamily, color: AppColors.overdue),
           ),
           subtitle: const Text(
-            '云端与本机全部删除，不可恢复',
+            '本机全部数据永久删除，不可恢复',
             style: TextStyle(
               fontFamily: kFontFamily,
               fontSize: 12,
               color: AppColors.secondaryLabel,
             ),
           ),
-          // 删除进行中时置灰，避免重复提交（云端要跑 9 条 UPDATE）。
+          // 删除进行中时置灰，避免重复提交。
           onTap: _deleting ? null : _deleteAllData,
         ),
       ],
@@ -622,7 +623,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _clearLocalCache() async {
     final bool ok = await _confirm(
       title: '清除本地缓存',
-      message: '将清除本地缓存的题目和日志，不影响云端数据',
+      message: '将清除本地缓存的题目和日志，不影响已保存的数据',
       confirmText: '清除',
       destructive: true,
     );
@@ -645,16 +646,10 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  /// 删除我的所有数据（m18680 B1）：云端软删 + 本机全清，然后退回 Token 页。
+  /// 删除我的所有数据（A3）：纯本机全清，然后退回 Token 页。
   ///
-  /// 为什么要输入「确认删除」而不是普通二次确认：
-  ///   它同时清云端（缺陷单 / 模考 / 复盘 / 自己导入的题），不可撤销，
-  ///   代价远高于「清除本地缓存」；一次误触就要重录几十张缺陷单。
-  ///   要求手打四个字能拦住绝大多数误触，且不需要用户理解技术细节。
-  ///
-  /// 为什么要先调云端再清本地：
-  ///   云端请求需要 Token；先把本地 Token 清掉就删不了云端了。
-  ///   云端失败时**不清本地**并如实报错 —— 不让用户以为删干净了（这正是本轮要修的旧问题）。
+  /// 要手打四个字而不是普通二次确认：这是不可撤销的本机数据删除，
+  /// 一次误触就要重录几十张缺陷单。
   Future<void> _deleteAllData() async {
     final bool? ok = await showCupertinoDialog<bool>(
       context: context,
@@ -663,62 +658,57 @@ class _SettingsPageState extends State<SettingsPage> {
     if (ok != true || !mounted) return;
 
     setState(() => _deleting = true);
-    int total = 0;
-    Map<String, Object?>? deleted;
+    int removedRows = 0;
+    int removedKeys = 0;
     try {
-      final Object? raw = await ApiClient().delete('/users/$kDemoUserId/data');
-      final Map<String, Object?> body =
-          raw is Map<String, Object?> ? raw : const <String, Object?>{};
-      total = (body['total'] as num?)?.toInt() ?? 0;
-      final Object? d = body['deleted'];
-      deleted = d is Map<String, Object?> ? d : null;
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _deleting = false);
-      AppLogger.instance.error('CLEAR', '删除云端数据失败：${e.message}（status=${e.statusCode}）');
-      await _info(
-        title: '云端删除失败',
-        message: e.isNetworkError
-            ? '无法连接后端，云端数据未删除，本机数据也没有清。请联网后重试。'
-            : '服务端返回 ${e.statusCode}：${e.message}\n\n云端数据未删除，本机数据也没有清。',
-      );
-      return;
+      final db = await LocalDb.instance.database;
+      for (final SyncTableDao dao in LocalDaos.all) {
+        removedRows += await dao.deleteAll(db);
+      }
+      removedRows += await LocalDaos.questions.deleteAll(db);
+      removedRows += await LocalDaos.practiceSessions.deleteAll(db);
+      removedRows += await LocalDaos.attempts.deleteAll(db);
+      removedRows += await LocalDaos.pending.deleteAll(db);
+      removedRows += await LocalDaos.meta.deleteAll(db);
+
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final Set<String> keep = <String>{
+        _kTokenPrefsKey,
+        kCurrentUserIdPrefsKey,
+        kDeviceIdPrefsKey,
+        kLicenseExpiresAtPrefsKey,
+        kLastVerifiedAtPrefsKey,
+      };
+      final List<String> keys = prefs
+          .getKeys()
+          .where((String key) => !keep.contains(key))
+          .toList();
+      for (final String key in keys) {
+        await prefs.remove(key);
+      }
+      removedKeys = keys.length;
+
+      try {
+        await AppLogger.instance.clearAll();
+      } catch (e) {
+        AppLogger.instance.warn('CLEAR', '清空日志失败：$e');
+      }
+      await _purgeCacheDirectories();
+      await saveApiToken('');
+      kLocalDataRevision.value++;
     } catch (e) {
       if (!mounted) return;
       setState(() => _deleting = false);
-      await _info(title: '云端删除失败', message: '删除过程出错：$e\n\n本机数据未清。');
+      await _info(title: '删除失败', message: '删除本机数据失败：$e');
       return;
     }
 
-    // 云端已删 -> 再清本机（顺序不能反，见上面的注释）。
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
-    // m53225 C3：清空所有数据 = 连设备身份与许可缓存一起抹掉（prefs.clear 已删，
-    // 这里同步清进程内状态：离线提示条置空 + 重新验证窗口重置）。
-    await clearLicenseCache();
-    try {
-      await AppLogger.instance.clearAll();
-    } catch (e) {
-      AppLogger.instance.warn('CLEAR', '清空日志失败：$e');
-    }
-    await _purgeCacheDirectories();
-    await saveApiToken('');
     if (!mounted) return;
     setState(() {
       _token = null;
       _deleting = false;
     });
-
-    final String detail = deleted == null
-        ? '共删除 $total 行云端数据。'
-        : '线索 ${deleted['defect_tickets'] ?? 0} 张 / 动作 ${deleted['actions'] ?? 0} 条 / '
-            '验证 ${deleted['verifications'] ?? 0} 条 / 自导入题 ${deleted['questions'] ?? 0} 道 / '
-            '模考 ${deleted['mock_exams'] ?? 0} 次 / 复盘 ${deleted['review_cycles'] ?? 0} 份。';
-    await _info(
-      title: '已删除',
-      message: '云端与本地数据已删除，共 $total 行。\n$detail\n\n公共题库不受影响，已退出登录。',
-    );
-    if (!mounted) return;
+    showAppToast(context, '本机数据已删除（$removedRows 行 / $removedKeys 项设置）');
 
     if (widget.onSessionCleared != null) {
       widget.onSessionCleared!();
@@ -1186,8 +1176,8 @@ class _DeleteAllDialogState extends State<_DeleteAllDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             const Text(
-              '将永久删除云端与本机的全部数据：缺陷单、验证记录、处理动作、模考、'
-              '复盘，以及你自己导入的题目。公共题库与其他用户的数据不受影响。'
+              '将永久删除本机的全部数据：缺陷单、验证记录、处理动作、模考、'
+              '复盘，以及你自己导入的题目。公共题库不受影响。'
               '此操作不可撤销。',
               style: TextStyle(
                 fontFamily: kFontFamily,

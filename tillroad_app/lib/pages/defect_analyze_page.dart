@@ -14,7 +14,6 @@ import '../../logging/app_logger.dart';
 import '../../local/local.dart'
     show
         LocalValidationException,
-        PushScheduler,
         WriteQueue,
         WriteQueueResult,
         kLocalDataRevision,
@@ -23,7 +22,6 @@ import '../../local/local.dart'
         loadDefectTicketById;
 import '../../api/defect_api.dart'
     show
-        DefectApi,
         kErrorLayerOptions,
         kCustomErrorLayerValue,
         kPracticeDefaultErrorLayer;
@@ -42,7 +40,6 @@ class DefectAnalyzePage extends StatefulWidget {
 }
 
 class _DefectAnalyzePageState extends State<DefectAnalyzePage> {
-  final DefectApi _api = DefectApi();
 
   late final TextEditingController _errorCause =
       TextEditingController(text: _initialCause);
@@ -95,7 +92,6 @@ class _DefectAnalyzePageState extends State<DefectAnalyzePage> {
   void dispose() {
     _errorCause.dispose();
     _customReason.dispose();
-    _api.close();
     super.dispose();
   }
   // ── 自定义错因（任务 C3）─────────────────────────────────────────────
@@ -210,8 +206,7 @@ class _DefectAnalyzePageState extends State<DefectAnalyzePage> {
 
     setState(() => _busy = true);
     try {
-      // R4b：写路径判据改为 `kLocalDbReady`（本地库能不能用），
-      // 不再用 `kLocalFirstEnabled`——后者失败时会连写操作一起关掉。
+      // R4b：写路径判据为 kLocalDbReady（本地库能不能用）。
       if (kLocalDbReady) {
         // 本地优先（R4a）：写本地库 + 入队。REOPENED 时会自动 round+1。
         final WriteQueueResult queued = await WriteQueue.enqueueAnalyze(
@@ -229,7 +224,6 @@ class _DefectAnalyzePageState extends State<DefectAnalyzePage> {
         );
         if (!mounted) return;
         kLocalDataRevision.value++;
-        PushScheduler.schedule();
         // true 让详情页知道「归因成功，需要重新读取」。
         Navigator.of(context).pop(true);
         return;

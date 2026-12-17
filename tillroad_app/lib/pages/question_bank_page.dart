@@ -2,34 +2,28 @@
 //
 // ── 这一页解决什么问题 ──────────────────────────────────────────────────
 // 分发前的阻塞项：测试人员装上 APK 后只能看到预置的 9 条缺陷单，
-// 没法把自己的题导进来。后端 BE-02 的导入管线早就有了
-// （POST /questions/import，支持 md/txt/csv/pdf/xlsx），
-// 但前端从来没有入口。本页是那个入口的落地点：列出「我能看到的题」，
+// 没法把自己的题导进来。本页是导入入口的落地点：列出「我能看到的题」，
 // 右上角一个「导入」按钮跳到导入页。
 //
-// ── 可见范围与后端一致 ──────────────────────────────────────────────────
-// `GET /questions` 只返回**公共题 + 当前 token 用户自己的题**，
-// 别人的私有题根本不会出现在响应里。所以本页不需要（也不应该）
-// 在前端再做一次 owner 过滤 —— 重复实现一遍只会引入不一致。
+// ── 可见范围 ────────────────────────────────────────────────────────────
+// 本页读本地题库：公共题 + 当前用户自己的题，别人的私有题不在本地表里。
 //
 // ── 为什么按科目分组 ────────────────────────────────────────────────────
-// 题是按科目组织的（后端 questions.subject_id → exam_profiles）。
+// 题是按科目组织的（本地 questions.subject_id → subjects）。
 // 用 CupertinoListSection 分组，跟 iOS 设置页的观感一致，
 // 也让「我导的题属于哪一科」一眼可见。
 //
-// ── 本页不走本地优先 ────────────────────────────────────────────────────
-// 题库是低频操作（一次导入看一次），而本地缓存 questions_cache 是
-// R5 才定的设计。题量也不大（一次拉 50 条），每次从云端拉更简单，
-// 不会出现「本地缓存了旧题库、与云端不一致」的困惑。
+// ── 本页全本地 ──────────────────────────────────────────────────────────
+// 题库列表、详情、删除一律读本地 QuestionDao，不回落云端。
 
 import 'package:flutter/cupertino.dart';
 
-import '../api/api_client.dart' show ApiException;
-import '../api/question_api.dart';
+import '../api/question_api.dart' show BankQuestion, QuestionDetail, QuestionOption;
 import '../pages/practice_config_page.dart';
 import '../config/api_config.dart';
 import '../config/local_config.dart' show kLocalDbReady;
 import '../local/local_db.dart' show LocalDb;
+import '../local/local.dart' show kLocalDataRevision;
 import '../local/dao/question_dao.dart'
     show LocalQuestion, LocalQuestionOption, QuestionDao;
 import '../logging/app_logger.dart';
@@ -45,8 +39,6 @@ class QuestionBankPage extends StatefulWidget {
 }
 
 class _QuestionBankPageState extends State<QuestionBankPage> {
-  final QuestionApi _api = QuestionApi();
-
   List<BankQuestion> _questions = const <BankQuestion>[];
   bool _loading = true;
   String? _error;
@@ -102,12 +94,6 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
         _subjectNames = names;
         _loading = false;
       });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.message;
-        _loading = false;
-      });
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -138,6 +124,31 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
       createdAt: DateTime.tryParse(q.createdAt),
       options: options,
       tags: q.tags,
+    );
+  }
+
+  /// 本地题 → 编辑页详情模型。
+  QuestionDetail _toDetail(LocalQuestion q) {
+    return QuestionDetail(
+      id: q.serverId ?? q.localId,
+      stem: q.stem,
+      type: q.type,
+      source: q.importFilename != null && q.importFilename!.isNotEmpty
+          ? 'import'
+          : 'manual',
+      subjectId: q.subjectId ?? '',
+      knowledgeNodeId: q.knowledgeNodeId ?? '',
+      options: <QuestionOption>[
+        for (final LocalQuestionOption o in q.options)
+          QuestionOption(key: o.key, text: o.text),
+      ],
+      answer: q.answer ?? '',
+      analysis: q.analysis ?? '',
+      formulaText: q.formulaText ?? '',
+      difficulty: q.difficulty ?? '',
+      tags: q.tags,
+      isSubjective: q.isSubjective,
+      version: q.version,
     );
   }
 
@@ -281,19 +292,27 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
   /// 打开一道已有题的编辑页。
   ///
   /// 列表口径的 [BankQuestion] 不带 answer / analysis / version，
-  /// 所以先拉详情（`GET /questions/:id`）再进编辑页；
-  /// 顺带这一步也是「这题还在不在」的一次确认 —— 后端对别人的私有题返回 404。
+  /// 所以先从本地库按展示 id 取详情，再进编辑页；
+  /// 本地没找到就如实提示，不回落云端。
   Future<void> _openEdit(BankQuestion question) async {
     try {
-      final QuestionDetail detail = await _api.fetchQuestion(question.id);
+      if (!kLocalDbReady) {
+        await _showMessage('打不开这道题', '本地题库不可用，无法加载详情');
+        return;
+      }
+      final db = await LocalDb.instance.database;
+      final LocalQuestion? local =
+          await const QuestionDao().getByIdentity(db, question.id);
+      if (local == null) {
+        await _showMessage('打不开这道题', '本地没有找到这道题，请刷新题库后重试');
+        return;
+      }
+      final QuestionDetail detail = _toDetail(local);
       if (!mounted) return;
       final bool? changed = await Navigator.of(context).push<bool>(
         appRoute<bool>(context, QuestionEditPage(existing: detail)),
       );
       if (changed == true) await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      await _showMessage('打不开这道题', e.message);
     } catch (e) {
       if (!mounted) return;
       await _showMessage('打不开这道题', '加载详情失败：$e');
@@ -375,30 +394,22 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
     final bool confirmed = await _confirmDelete(question);
     if (!confirmed || !mounted) return;
     try {
-      final QuestionDetail detail = await _api.fetchQuestion(question.id);
-      await _api.deleteQuestion(id: detail.id, version: detail.version);
+      if (!kLocalDbReady) {
+        await _showMessage('删除失败', '本地题库不可用');
+        return;
+      }
+      final db = await LocalDb.instance.database;
+      final LocalQuestion? local =
+          await const QuestionDao().getByIdentity(db, question.id);
+      if (local == null) {
+        await _showMessage('删不掉', '本地没有找到这道题，请刷新题库后重试');
+        return;
+      }
+      await const QuestionDao().archive(db, local.localId);
+      kLocalDataRevision.value++;
       if (!mounted) return;
       await _showMessage('已删除', '这道题已从题库移除。');
       await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      final Object? body = e.body;
-      final String code = body is Map && body['error'] != null
-          ? '${body['error']}'
-          : '';
-      if (code == 'not_found') {
-        await _showMessage(
-          '删不掉',
-          '只能删除自己建的题。公共题和别人的题不能删。',
-        );
-      } else if (code == 'conflict') {
-        await _showMessage(
-          '删除失败',
-          '这道题在你打开期间被改过，请刷新列表后再试。',
-        );
-      } else {
-        await _showMessage('删除失败', e.message);
-      }
     } catch (e) {
       if (!mounted) return;
       await _showMessage('删除失败', '请求失败：$e');

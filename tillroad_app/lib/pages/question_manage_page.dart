@@ -12,25 +12,29 @@
 //
 // ── 五个筛选 ────────────────────────────────────────────────────────────
 //   全部 / 已掌握 / 未掌握 / 已删除 / 已隐藏。
-//   「已掌握 / 未掌握」复用 R2 的 mastered 过滤（后端 EXISTS 子查询）；
-//   「已删除」走独立的 `GET /questions/deleted`（只列自己的题）。
+//   「已掌握 / 未掌握」从本地掌握度标记过滤；
+//   「已删除」从本地墓碑（deleted_at）过滤，只列自己的题。
 //   「已隐藏」**完全走本地快照**（lib/local/hidden_questions_store.dart）：
-//   后端没有「列出已隐藏题」的端点，且 `GET /questions` 默认排除已隐藏的题，
-//   所以这一档只能读本机记录 —— 跨设备看不到，这是已知限制，不是 bug。
+//   隐藏状态只存在本机记录里 —— 跨设备看不到，这是已知限制，不是 bug。
 // ── 批量操作的诚实口径 ──────────────────────────────────────────────────
-// 后端批量软删时会把「公共题 / 别人的题」静默跳过（SQL 的 owner_user_id
-// 条件），并回一个 skipped 计数。前端**必须**把这个数字告诉用户 ——
-// 不能显示「已删除 5 道」而实际只删了 3 道。
+// 批量操作逐条走本地 QuestionDao：只处理当前用户自己能解析到本地行的题，
+// 解析不到的展示 id 直接跳过，不显示虚假的成功计数。
+
+import 'dart:convert';
 
 import 'package:flutter/cupertino.dart';
-import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+import 'package:sqflite/sqflite.dart' show Database, DatabaseExecutor;
 
-import '../api/api_client.dart' show ApiException;
-import '../api/defect_api.dart' show DefectApi;
-import '../api/exam_api.dart' show ExamApi;
 import '../services/export_service.dart'
     show ExportException, ExportFailureKind, ExportResult, ExportService;
-import '../api/question_api.dart';
+import '../api/question_api.dart'
+    show
+        BankQuestion,
+        QuestionDetail,
+        QuestionOption,
+        ImportBatch,
+        questionTypeLabel,
+        kQuestionTypeLabels;
 import '../config/api_config.dart';
 import '../local/hidden_questions_store.dart';
 import '../theme/app_theme.dart';
@@ -43,6 +47,12 @@ import 'question_edit_page.dart' show QuestionEditPage;
 
 import '../config/local_config.dart' show kLocalDbReady;
 import '../logging/app_logger.dart';
+import '../local/local.dart'
+    show
+        kLocalDataRevision,
+        loadExamProfiles,
+        loadKnowledgeNodes,
+        loadPracticeSubjects;
 import '../local/local_db.dart' show LocalDb;
 import '../local/dao/question_dao.dart'
     show LocalQuestion, LocalQuestionOption, QuestionDao;
@@ -93,8 +103,6 @@ class QuestionManagePage extends StatefulWidget {
 }
 
 class _QuestionManagePageState extends State<QuestionManagePage> {
-  final QuestionApi _api = QuestionApi();
-
   /// 「已隐藏」档的数据源（本机快照，见 lib/local/hidden_questions_store.dart）。
   final HiddenQuestionStore _store = const HiddenQuestionStore();
   _ManageFilter _filter = _ManageFilter.all;
@@ -178,11 +186,6 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     }
   }
 
-  @override
-  void dispose() {
-    _api.close();
-    super.dispose();
-  }
   /// 本地 SQLite → 展示模型 [BankQuestion] 的字段映射。
   ///
   /// options/tags 在 LocalQuestion 里已经是结构化的（DAO 的 fromRow 负责把
@@ -212,11 +215,10 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
       tags: q.tags,
     );
   }
-  /// 判断一道题是本地私有题（server_id 为空）还是云端题。
+  /// 用展示 id（server_id 或 local_id）取本地行。
   ///
-  /// 返回本地行；本地库里查不到时返回 null（说明这题只存在于云端）。
-  /// 本地题的写（删除/恢复）必须走 QuestionDao 按 local_id 操作，
-  /// 云端题则保留原来的 _api 调用。
+  /// 本地库里查不到时返回 null（该展示 id 无法在本地写入）。
+  /// 本地题的写（删除/恢复）一律走 QuestionDao 按 local_id 操作。
   Future<LocalQuestion?> _localQuestion(BankQuestion question) async {
     if (!kLocalDbReady) return null;
     try {
@@ -226,6 +228,60 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
       debugPrint('[manage] 本地题查询失败：${question.id} $e');
       return null;
     }
+  }
+
+  /// 把当前勾选的展示 id（server_id 或 local_id）解析成本地行。
+  Future<List<LocalQuestion>> _selectedLocalQuestions(
+    DatabaseExecutor db,
+  ) async {
+    final List<LocalQuestion> out = <LocalQuestion>[];
+    for (final String id in _selected) {
+      final LocalQuestion? q = await const QuestionDao().getByIdentity(db, id);
+      if (q != null) out.add(q);
+    }
+    return out;
+  }
+
+  /// wire id（`server_id ?? local_id`）→ 本地 local_id；查不到就原样返回。
+  Future<String> _resolveLocalId(
+    DatabaseExecutor db,
+    String table,
+    String id,
+  ) async {
+    final List<Map<String, Object?>> rows = await db.query(
+      table,
+      columns: <String>['local_id'],
+      where: 'server_id = ? OR local_id = ?',
+      whereArgs: <Object?>[id, id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return id;
+    return '${rows.first['local_id'] ?? id}';
+  }
+
+  /// 本地题 → 编辑页详情模型。
+  QuestionDetail _toDetail(LocalQuestion q) {
+    return QuestionDetail(
+      id: q.serverId ?? q.localId,
+      stem: q.stem,
+      type: q.type,
+      source: q.importFilename != null && q.importFilename!.isNotEmpty
+          ? 'import'
+          : 'manual',
+      subjectId: q.subjectId ?? '',
+      knowledgeNodeId: q.knowledgeNodeId ?? '',
+      options: <QuestionOption>[
+        for (final LocalQuestionOption o in q.options)
+          QuestionOption(key: o.key, text: o.text),
+      ],
+      answer: q.answer ?? '',
+      analysis: q.analysis ?? '',
+      formulaText: q.formulaText ?? '',
+      difficulty: q.difficulty ?? '',
+      tags: q.tags,
+      isSubjective: q.isSubjective,
+      version: q.version,
+    );
   }
 
 
@@ -731,26 +787,31 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (tags == null || tags.isEmpty || !mounted) return;
     setState(() => _busy = true);
     try {
-      final BatchResult result = await _api.updateQuestionTags(
-        _selected.toList(),
-        tags,
-        mode: 'replace',
-      );
+      if (!kLocalDbReady) {
+        await _showMessage('更新标签失败', '本地题库不可用');
+        return;
+      }
+      final Database db = await LocalDb.instance.database;
+      final String tagsJson = jsonEncode(tags);
+      int updated = 0;
+      await db.transaction<void>((DatabaseExecutor txn) async {
+        for (final LocalQuestion q in await _selectedLocalQuestions(txn)) {
+          await const QuestionDao().update(txn, q.localId, <String, Object?>{
+            'tags': tagsJson,
+          });
+          updated++;
+        }
+      });
+      if (updated > 0) kLocalDataRevision.value++;
       if (!mounted) return;
-      final String skippedNote = result.skipped > 0
-          ? '\n其中 ${result.skipped} 道没更新（公共题或别人的题不属于你）。'
-          : '';
       await _showMessage(
-        '已更新 ${result.updated} 道题的标签',
-        '标签：${tags.join('、')}$skippedNote',
+        '已更新 $updated 道题的标签',
+        '标签：${tags.join('、')}',
       );
       await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      await _showMessage('更新标签失败', e.message);
     } catch (e) {
       if (!mounted) return;
-      await _showMessage('更新标签失败', '请求失败：$e');
+      await _showMessage('更新标签失败', '保存失败：$e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -779,25 +840,32 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (picked == null || picked.id == null || !mounted) return;
     setState(() => _busy = true);
     try {
-      final BatchResult result = await _api.updateQuestionsBatch(
-        _selected.toList(),
-        subjectId: picked.id,
-      );
+      if (!kLocalDbReady) {
+        await _showMessage('移动失败', '本地题库不可用');
+        return;
+      }
+      final Database db = await LocalDb.instance.database;
+      final String localSubjectId =
+          await _resolveLocalId(db, 'subjects', picked.id!);
+      int updated = 0;
+      await db.transaction<void>((DatabaseExecutor txn) async {
+        for (final LocalQuestion q in await _selectedLocalQuestions(txn)) {
+          await const QuestionDao().update(txn, q.localId, <String, Object?>{
+            'subject_id': localSubjectId,
+          });
+          updated++;
+        }
+      });
+      if (updated > 0) kLocalDataRevision.value++;
       if (!mounted) return;
-      final String skippedNote = result.skipped > 0
-          ? '\n其中 ${result.skipped} 道没移动（公共题或别人的题不属于你）。'
-          : '';
       await _showMessage(
-        '已移动 ${result.updated} 道题',
-        '已归入「${picked.label}」。$skippedNote',
+        '已移动 $updated 道题',
+        '已归入「${picked.label}」。',
       );
       await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      await _showMessage('移动失败', e.message);
     } catch (e) {
       if (!mounted) return;
-      await _showMessage('移动失败', '请求失败：$e');
+      await _showMessage('移动失败', '保存失败：$e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -828,12 +896,11 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     final String subjectId = subjectPick.id!;
     final String subjectLabel = subjectPick.label;
 
-    final DefectApi defectApi = DefectApi();
     setState(() => _busy = true);
     List<_OptionItem> nodes = const <_OptionItem>[];
     try {
       final List<Map<String, Object?>> raw =
-          await defectApi.fetchKnowledgeNodes(subjectId);
+          await loadKnowledgeNodes(subjectId);
       nodes = <_OptionItem>[
         for (final Map<String, Object?> node in raw)
           if ('${node['id'] ?? ''}'.trim().isNotEmpty)
@@ -847,20 +914,12 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
                   : '${node['freq_tag']}'.trim(),
             ),
       ];
-    } on ApiException catch (e) {
-      defectApi.close();
-      if (mounted) setState(() => _busy = false);
-      if (!mounted) return;
-      await _showMessage('加载考点失败', e.message);
-      return;
     } catch (e) {
-      defectApi.close();
       if (mounted) setState(() => _busy = false);
       if (!mounted) return;
-      await _showMessage('加载考点失败', '请求失败：$e');
+      await _showMessage('加载考点失败', '读取失败：$e');
       return;
     }
-    defectApi.close();
     if (mounted) setState(() => _busy = false);
     if (!mounted) return;
 
@@ -875,30 +934,33 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     final bool clearing = nodePick.cleared;
     setState(() => _busy = true);
     try {
-      final BatchResult result = clearing
-          ? await _api.updateQuestionsBatch(
-              _selected.toList(),
-              clearKnowledgeNode: true,
-            )
-          : await _api.updateQuestionsBatch(
-              _selected.toList(),
-              knowledgeNodeId: nodePick.id,
-            );
+      if (!kLocalDbReady) {
+        await _showMessage('设置考点失败', '本地题库不可用');
+        return;
+      }
+      final Database db = await LocalDb.instance.database;
+      final String? nodeId = clearing || nodePick.id == null
+          ? null
+          : await _resolveLocalId(db, 'knowledge_nodes', nodePick.id!);
+      int updated = 0;
+      await db.transaction<void>((DatabaseExecutor txn) async {
+        for (final LocalQuestion q in await _selectedLocalQuestions(txn)) {
+          await const QuestionDao().update(txn, q.localId, <String, Object?>{
+            'knowledge_node_id': nodeId,
+          });
+          updated++;
+        }
+      });
+      if (updated > 0) kLocalDataRevision.value++;
       if (!mounted) return;
-      final String skippedNote = result.skipped > 0
-          ? '\n其中 ${result.skipped} 道没更新（公共题或别人的题不属于你）。'
-          : '';
       await _showMessage(
-        clearing ? '已清空 ${result.updated} 道题的考点' : '已设置 ${result.updated} 道题的考点',
-        clearing ? '这些题现在不属于任何考点。$skippedNote' : '考点：${nodePick.label}$skippedNote',
+        clearing ? '已清空 $updated 道题的考点' : '已设置 $updated 道题的考点',
+        clearing ? '这些题现在不属于任何考点。' : '考点：${nodePick.label}',
       );
       await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      await _showMessage('设置考点失败', e.message);
     } catch (e) {
       if (!mounted) return;
-      await _showMessage('设置考点失败', '请求失败：$e');
+      await _showMessage('设置考点失败', '保存失败：$e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -908,21 +970,19 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
   ///
   /// 客户端用完即 `close()`，避免连接泄漏；失败时向上抛，由调用方报错。
   Future<List<_OptionItem>> _loadBatchSubjects() async {
-    final DefectApi defectApi = DefectApi();
-    final ExamApi examApi = ExamApi();
     setState(() => _busy = true);
     final List<_OptionItem> items = <_OptionItem>[];
     final Set<String> seen = <String>{};
     try {
       final List<Map<String, Object?>> profiles =
-          await defectApi.fetchExamProfiles(kDemoUserId);
+          await loadExamProfiles(kDemoUserId);
       for (final Map<String, Object?> profile in profiles) {
         final String profileId = '${profile['id'] ?? ''}'.trim();
         if (profileId.isEmpty) continue;
         final String profileLabel =
             '${profile['target_label'] ?? profile['exam_type'] ?? '考试目标'}'.trim();
         final List<Map<String, Object?>> subjects =
-            await examApi.fetchSubjects(profileId);
+            await loadPracticeSubjects(profileId);
         for (final Map<String, Object?> subject in subjects) {
           final String id = '${subject['id'] ?? ''}'.trim();
           final String name =
@@ -937,19 +997,11 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
           );
         }
       }
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _busy = false);
-      if (!mounted) return items;
-      await _showMessage('加载科目失败', e.message);
-      return items;
     } catch (e) {
       if (mounted) setState(() => _busy = false);
       if (!mounted) return items;
-      await _showMessage('加载科目失败', '请求失败：$e');
+      await _showMessage('加载科目失败', '读取失败：$e');
       return items;
-    } finally {
-      defectApi.close();
-      examApi.close();
     }
     if (mounted) setState(() => _busy = false);
     return items;
@@ -981,30 +1033,19 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (_selected.isEmpty || _busy) return;
     final int count = _selected.length;
     // ★ 第二轮批次3 Q3：删前先统计本地题关联的缺陷单，给汇总提醒。
-    final db = kLocalDbReady
-        ? await LocalDb.instance.database
-        : null;
-    final List<String> localIds = <String>[];
-    final List<String> cloudIds = <String>[];
+    final List<LocalQuestion> localQuestions = <LocalQuestion>[];
     int linkedTickets = 0;
-    if (db != null) {
-      for (final String id in _selected) {
-        final LocalQuestion? lq =
-            await const QuestionDao().getByIdentity(db, id);
-        if (lq != null && lq.serverId == null) {
-          localIds.add(lq.localId);
-        } else {
-          cloudIds.add(id);
-        }
-      }
-      final Map<String, int> linked =
-          await countLinkedTickets(db, localIds);
+    if (kLocalDbReady) {
+      final Database db = await LocalDb.instance.database;
+      localQuestions.addAll(await _selectedLocalQuestions(db));
+      final Map<String, int> linked = await countLinkedTickets(
+        db,
+        localQuestions.map((LocalQuestion q) => q.localId),
+      );
       linkedTickets = linked.values.fold(0, (int a, int b) => a + b);
-    } else {
-      cloudIds.addAll(_selected);
     }
     final String linkedNote = linkedTickets > 0
-        ? '\n其中 ${localIds.length} 道本地题关联 $linkedTickets 个缺陷单，将一并删除。'
+        ? '\n其中 ${localQuestions.length} 道本地题关联 $linkedTickets 个缺陷单，将一并删除。'
         : '';
     final bool ok = await _confirm(
       '移除这 $count 道题？',
@@ -1016,52 +1057,37 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     setState(() => _busy = true);
     try {
       int localDeleted = 0;
-      int localFailed = 0;
       int cascadeTicketCount = 0;
-      if (db != null && localIds.isNotEmpty) {
+      if (localQuestions.isNotEmpty) {
+        final Database db = await LocalDb.instance.database;
         // ★ 第二轮批次3 Q3：事务内级联删除关联缺陷单 + 软删题。
         cascadeTicketCount = await db.transaction<int>((DatabaseExecutor txn) async {
           return deleteQuestionsWithTickets(
             txn,
-            localIds,
+            localQuestions.map((LocalQuestion q) => q.localId).toList(),
             archiveQuestion: (String id) async {
               final int rows = await const QuestionDao().archive(txn, id);
-              if (rows > 0) {
-                localDeleted++;
-              } else {
-                localFailed++;
-              }
+              if (rows > 0) localDeleted++;
             },
           );
         });
+        if (localDeleted > 0) kLocalDataRevision.value++;
         AppLogger.instance.info(
           'LOCAL',
-          '批量删除本地题 $localDeleted 成功 / $localFailed 失败，级联删 $cascadeTicketCount 个缺陷单',
+          '批量删除本地题 $localDeleted 成功，级联删 $cascadeTicketCount 个缺陷单',
         );
       }
-      int cloudDeleted = 0;
-      int cloudSkipped = 0;
-      if (cloudIds.isNotEmpty) {
-        final BatchResult result =
-            await _api.deleteQuestionsBatch(cloudIds);
-        cloudDeleted = result.deleted;
-        cloudSkipped = result.skipped;
-      }
-      final int totalDeleted = localDeleted + cloudDeleted;
-      final int totalFailed = localFailed + cloudSkipped;
+      final int totalFailed = count - localDeleted;
       if (!mounted) return;
       final String failedNote = totalFailed > 0
-          ? '\n其中 $totalFailed 道没能移除（已被移除或不属于你）。'
+          ? '\n其中 $totalFailed 道没能移除（本地题库里没找到）。'
           : '';
       await _showMessage(
-        '已移除 $totalDeleted 道题',
+        '已移除 $localDeleted 道题',
         '移除的是软删，可以随时恢复。$failedNote'
             '${cascadeTicketCount > 0 ? '\n同步删除了 $cascadeTicketCount 个关联缺陷单。' : ''}',
       );
       await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      await _showMessage('移除失败', e.message);
     } catch (e) {
       if (!mounted) return;
       await _showMessage('移除失败', '请求失败：$e');
@@ -1082,56 +1108,28 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (!ok || !mounted) return;
     setState(() => _busy = true);
     try {
-      // ★ 按 id 空间分流：本地私有题走本地恢复，云端题走 _api。
-      final db = kLocalDbReady ? await LocalDb.instance.database : null;
-      final List<String> localIds = <String>[];
-      final List<String> cloudIds = <String>[];
-      for (final String id in _selected) {
-        LocalQuestion? lq;
-        if (db != null) {
-          lq = await const QuestionDao().getByIdentity(db, id);
-        }
-        if (lq != null && lq.serverId == null) {
-          localIds.add(lq.localId);
-        } else {
-          cloudIds.add(id);
-        }
-      }
-      int localRestored = 0;
-      int localFailed = 0;
-      if (db != null) {
-        for (final String lid in localIds) {
-          final int rows = await const QuestionDao().restore(db, lid);
-          if (rows > 0) {
-            localRestored++;
-          } else {
-            localFailed++;
+      int restored = 0;
+      if (kLocalDbReady) {
+        final Database db = await LocalDb.instance.database;
+        await db.transaction<void>((DatabaseExecutor txn) async {
+          for (final LocalQuestion q in await _selectedLocalQuestions(txn)) {
+            final int rows = await const QuestionDao().restore(txn, q.localId);
+            if (rows > 0) restored++;
           }
-        }
+        });
+        if (restored > 0) kLocalDataRevision.value++;
         AppLogger.instance.info(
           'LOCAL',
-          '批量恢复本地题 $localRestored 成功 / $localFailed 失败',
+          '批量恢复本地题 $restored 成功 / ${count - restored} 失败',
         );
       }
-      int cloudRestored = 0;
-      int cloudSkipped = 0;
-      if (cloudIds.isNotEmpty) {
-        final BatchResult result =
-            await _api.restoreQuestionsBatch(cloudIds);
-        cloudRestored = result.deleted;
-        cloudSkipped = result.skipped;
-      }
-      final int totalRestored = localRestored + cloudRestored;
-      final int totalFailed = localFailed + cloudSkipped;
       if (!mounted) return;
+      final int totalFailed = count - restored;
       final String note = totalFailed > 0
           ? '\n其中 $totalFailed 道没能恢复。'
           : '';
-      await _showMessage('已恢复 $totalRestored 道题', '它们已回到题库列表。$note');
+      await _showMessage('已恢复 $restored 道题', '它们已回到题库列表。$note');
       await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      await _showMessage('恢复失败', e.message);
     } catch (e) {
       if (!mounted) return;
       await _showMessage('恢复失败', '请求失败：$e');
@@ -1169,18 +1167,9 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
 
     setState(() => _busy = true);
     try {
-      final BatchResult result = await _api.setQuestionsHiddenBatch(
-        ids: _selected.toList(),
-        hidden: true,
-      );
       if (!mounted) return;
 
-      // 只有请求成功（后端已写入）的题才进快照。
-      // skipped 的那些（别人的私有题 / 已软删）不能记，否则快照与云端会不一致。
-      // 后端不回「具体哪些成功」，所以保守做法：
-      //   * skipped == 0 时，整批都算成功；
-      //   * 否则只记「当前列表里自己看得见的题」—— 列表本来就只含公共题 + 自己的题，
-      //     真正会跳过的情况极少（并发被删），差异不影响后续使用（取消隐藏幂等）。
+      // 本地快照是隐藏状态唯一的落点：只记当前列表里看得见的题。
       final Set<String> hiddenIds = _selected.toSet();
       final List<HiddenQuestion> entries = <HiddenQuestion>[];
       final String now = DateTime.now().toIso8601String();
@@ -1209,16 +1198,10 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
         _selected.clear();
       });
 
-      final String skippedNote = result.skipped > 0
-          ? '\n其中 ${result.skipped} 道无法隐藏（已删除或不属于你）。'
-          : '';
       await _showMessage(
-        '已隐藏 ${result.updated} 道题',
-        '它们不会再出现在题库列表里；模考仍可能抽到。$skippedNote',
+        '已隐藏 ${entries.length} 道题',
+        '它们不会再出现在题库列表里；模考仍可能抽到。',
       );
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      await _showMessage('隐藏失败', e.message);
     } catch (e) {
       if (!mounted) return;
       await _showMessage('隐藏失败', '请求失败：$e');
@@ -1264,9 +1247,8 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (!ok || !mounted) return;
     setState(() => _busy = true);
     try {
-      // ★ 本地私有题（serverId 为空）走本地软删，云端题保留原 DELETE。
       final LocalQuestion? localQ = preQ;
-      if (localQ != null && localQ.serverId == null) {
+      if (localQ != null) {
         final db = await LocalDb.instance.database;
         final int ticketsDeleted = await db.transaction<int>((DatabaseExecutor txn) async {
           return deleteQuestionsWithTickets(
@@ -1291,24 +1273,8 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
         await _load();
         return;
       }
-      final QuestionDetail detail = await _api.fetchQuestion(question.id);
-      await _api.deleteQuestion(id: detail.id, version: detail.version);
       if (!mounted) return;
-      await _showMessage('已移除', '这道题已从题库移除，可以随时恢复。');
-      await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      final Object? body = e.body;
-      final String code = body is Map && body['error'] != null ? '${body['error']}' : '';
-      if (code == 'FORBIDDEN_DELETE') {
-        await _showMessage('移除不掉', '公共题不能移除，只能隐藏。');
-      } else if (code == 'not_found') {
-        await _showMessage('移除不掉', '只能移除自己导入或自己创建的题。');
-      } else if (code == 'conflict') {
-        await _showMessage('移除失败', '这道题在你打开期间被改过，请刷新后再试。');
-      } else {
-        await _showMessage('移除失败', e.message);
-      }
+      await _showMessage('移除不掉', '本地没有找到这道题，请刷新题库后重试。');
     } catch (e) {
       if (!mounted) return;
       await _showMessage('移除失败', '请求失败：$e');
@@ -1322,9 +1288,8 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      // ★ 本地私有题走本地恢复，云端题保留原 _api。
       final LocalQuestion? localQ = await _localQuestion(question);
-      if (localQ != null && localQ.serverId == null) {
+      if (localQ != null) {
         final db = await LocalDb.instance.database;
         final int rows =
             await const QuestionDao().restore(db, localQ.localId);
@@ -1341,21 +1306,8 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
         await _load();
         return;
       }
-      await _api.restoreQuestion(id: question.id);
       if (!mounted) return;
-      await _showMessage('已恢复', '这道题已回到题库列表。');
-      await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      final Object? body = e.body;
-      final String code = body is Map && body['error'] != null ? '${body['error']}' : '';
-      if (code == 'not_deleted') {
-        await _showMessage('无需恢复', '这道题没有被移除。');
-      } else if (code == 'not_found') {
-        await _showMessage('恢复不了', '只能恢复自己移除的题。');
-      } else {
-        await _showMessage('恢复失败', e.message);
-      }
+      await _showMessage('恢复不了', '本地没有找到这道题，请刷新题库后重试。');
     } catch (e) {
       if (!mounted) return;
       await _showMessage('恢复失败', '请求失败：$e');
@@ -1373,15 +1325,23 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final QuestionDetail detail = await _api.fetchQuestion(question.id);
+      if (!kLocalDbReady) {
+        await _showMessage('打不开这道题', '本地题库不可用，无法加载详情');
+        return;
+      }
+      final Database db = await LocalDb.instance.database;
+      final LocalQuestion? local =
+          await const QuestionDao().getByIdentity(db, question.id);
+      if (local == null) {
+        await _showMessage('打不开这道题', '本地没有找到这道题，请刷新题库后重试');
+        return;
+      }
+      final QuestionDetail detail = _toDetail(local);
       if (!mounted) return;
       final bool? changed = await Navigator.of(context).push<bool>(
         appRoute<bool>(context, QuestionEditPage(existing: detail)),
       );
       if (changed == true) await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      await _showMessage('打不开这道题', e.message);
     } catch (e) {
       if (!mounted) return;
       await _showMessage('打不开这道题', '加载详情失败：$e');
@@ -1390,7 +1350,7 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     }
   }
 
-  /// ★ 隐藏一道公共题：`PATCH /questions/:id/hide {hidden:true}`。
+  /// ★ 隐藏一道题：写本机快照（本地表无隐藏列）。
   ///
   /// 成功后做两件事：
   ///   1. 写一条本机快照（后端不提供「已隐藏」列表，只能自己记）；
@@ -1400,7 +1360,6 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      await _api.setHidden(id: question.id, hidden: true);
       await _store.add(
         kDemoUserId,
         HiddenQuestion(
@@ -1421,9 +1380,6 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
         '已隐藏',
         '这道题不会再出现在你的题库列表里；模考仍可能抽到它。',
       );
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      await _showMessage('隐藏失败', e.message);
     } catch (e) {
       if (!mounted) return;
       await _showMessage('隐藏失败', '请求失败：$e');
@@ -1432,7 +1388,7 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     }
   }
 
-  /// ★ 取消隐藏：`PATCH /questions/:id/hide {hidden:false}`。
+  /// ★ 取消隐藏：移除本机快照记录。
   ///
   /// 后端不校验当前状态（幂等），所以直接调即可；
   /// 本地快照与列表都在成功后同步删除，避免两边不一致。
@@ -1440,7 +1396,6 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      await _api.setHidden(id: question.id, hidden: false);
       await _store.remove(kDemoUserId, question.id);
       if (!mounted) return;
       setState(() {
@@ -1449,9 +1404,6 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
             .toList(growable: false);
       });
       await _showMessage('已取消隐藏', '这道题已回到题库列表。');
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      await _showMessage('取消隐藏失败', e.message);
     } catch (e) {
       if (!mounted) return;
       await _showMessage('取消隐藏失败', '请求失败：$e');

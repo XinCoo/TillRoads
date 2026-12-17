@@ -9,11 +9,12 @@
 //     由页面负责调用 `PUT /defect-tickets/:id/questions/sort`；
 //   · 移除：回调 `onRemove(String questionId)`；
 //   · 关联：弹层里多选题干，回调 `onLink(List<String> questionIds)`。
-// 这样页面层能统一处理「后端 409 重复关联」等错误提示，组件不用关心 ApiException。
+// 这样页面层能统一处理「后端 409 重复关联」等错误提示，组件不用关心异常类型。
 
 import 'package:flutter/cupertino.dart';
 
-import '../api/defect_api.dart';
+import '../api/defect_api.dart'
+    show DefectLinkedQuestion, SelectableQuestion;
 import '../theme/app_theme.dart';
 import 'toast_overlay.dart';
 
@@ -44,8 +45,7 @@ class DefectQuestionList extends StatelessWidget {
   /// （已在列表里的由弹层先行剔除，见 [_QuestionPickerSheet]）。
   final void Function(List<String> questionIds) onLink;
 
-  /// 候选题目加载器（弹层打开时调用，一般是
-  /// `DefectApi.fetchSelectableQuestions`）。为空时弹层提示「加载器未初始化」。
+  /// 候选题目加载器（弹层打开时调用，由页面提供本地候选题）。
   final Future<List<SelectableQuestion>> Function()? questionLoader;
 
   /// 加载中（此时显示 loading 文案，禁用操作）。

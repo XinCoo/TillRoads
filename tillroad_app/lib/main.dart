@@ -1,20 +1,13 @@
-import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart'
     show FlutterError, FlutterErrorDetails, FlutterExceptionHandler;
 
-import 'api/api_client.dart' show ApiClient;
 import 'config/api_config.dart';
 import 'config/app_info.dart';
 import 'config/local_config.dart';
-import 'local/first_fill.dart' show ensureInitialData;
 import 'local/local_db.dart' show LocalDb;
-import 'local/local.dart'
-    show
-        checkLocalStatusConsistency,
-        PushScheduler;
 import 'logging/app_logger.dart';
 
 import 'widgets/app_gate.dart' show AppGate;
@@ -49,32 +42,8 @@ Future<void> main() async {
   _installErrorHandlers();
   // 本地库初始化（R1）。失败不拖垮启动：降级为「不启用本地优先」并记日志。
   await _initLocalDb();
-  // 最小首次填充（R2）：后台跑，不阻塞 runApp（拍板第 3 条）。
-  // 本地空时页面显示骨架，填充完成后 `kLocalDataRevision` 通知重读。
-  if (kLocalFirstEnabled && !kUseMock) {
-    // R4a：启动时补推上次没推完的写操作（网络断过、进程被杀都可能留下队列）。
-    // 顺序要紧：先等首次填充跑完，再补推——推送成功后回写的 server_id 不能被
-    // 随后全量覆写的父表 deleteSynced 抹掉。两者都不 await，不阻塞首屏。
-    // R4b：填充 + 补推完成后再跑一次「本地 vs 云端状态分布」一致性校验，
-    // 不一致就自动拉一次全量对账（任务 D3）。
-    unawaited(
-      ensureInitialData()
-          .then((_) async {
-        // 任务 F：升级用户把旧版本留在云端的私有题拉进本地（只拉一次；本地
-        // 已停用（阶段2b-1）：题库纯本地化，不再从云端拉任何题目。
-        // migratePrivateQuestions 会 GET /questions 拉云端私有题，正是
-        // 「其他账户题目」混入的根因之一，永久移除启动调用。
-        PushScheduler.pushOnStartup();
-        await checkLocalStatusConsistency();
-      })
-          .catchError((Object e) {
-        AppLogger.instance.warn('SYNC', '首次填充失败，跳过启动补推：$e');
-      }),
-    );
-  }
-  if (!kUseMock) {
-    unawaited(_prewarm());
-  }
+  // 阶段3：云端首次填充、启动补推、状态对账、连接预热全部移除。
+  // App 100% 离线运行；页面直接从本地 SQLite 读取，写入即时落本地。
   final String appVersion = await getAppVersion();
   runApp(const TillRoadApp());
   // 任务 P0.1：日志追加构建指纹（BUILD_SHA 短 SHA + BUILD_CHANNEL 渠道，由
@@ -161,26 +130,6 @@ void _installErrorHandlers() {
     // 返回 true 表示「已处理」：不会再被引擎当成未捕获异常上抛（release 下会静默）。
     return true;
   };
-}
-
-/// 预热后端连接：只发一次轻量请求，结果完全忽略。
-///
-/// 单独建一个 `ApiClient` 并在用完后立刻 `close()`，
-/// 避免这个一次性请求占着页面（如首页）持有的连接池。
-Future<void> _prewarm() async {
-  final ApiClient client = ApiClient();
-  final Stopwatch watch = Stopwatch()..start();
-  try {
-    await client.get('/health');
-    watch.stop();
-    debugPrint('[prewarm] GET /health 成功，耗时 ${watch.elapsedMilliseconds}ms');
-  } catch (e) {
-    watch.stop();
-    // 预热失败是正常情况（后端没起 / 离线演示），不打扰用户
-    debugPrint('[prewarm] GET /health 失败（${watch.elapsedMilliseconds}ms）：$e');
-  } finally {
-    client.close();
-  }
 }
 
 /// 应用根组件

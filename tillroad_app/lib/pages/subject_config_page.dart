@@ -21,8 +21,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:sqflite/sqflite.dart' show Database;
 
-import '../api/api_client.dart';
-import '../api/defect_api.dart';
 import '../local/local.dart';
 import '../logging/app_logger.dart';
 import '../theme/app_theme.dart';
@@ -60,10 +58,6 @@ class SubjectConfigPage extends StatefulWidget {
 }
 
 class _SubjectConfigPageState extends State<SubjectConfigPage> {
-  final DefectApi _api = DefectApi();
-  // 写操作用裸 ApiClient：DefectApi 只封装了三个 GET，没有 createSubject。
-  final ApiClient _client = ApiClient();
-
   List<Map<String, Object?>> _subjects = const <Map<String, Object?>>[];
   bool _loading = true;
   String? _error;
@@ -76,8 +70,6 @@ class _SubjectConfigPageState extends State<SubjectConfigPage> {
 
   @override
   void dispose() {
-    _api.close();
-    _client.close();
     super.dispose();
   }
 
@@ -87,18 +79,12 @@ class _SubjectConfigPageState extends State<SubjectConfigPage> {
       _error = null;
     });
     try {
-      final List<Map<String, Object?>> list = await _api.fetchSubjects(
+      final List<Map<String, Object?>> list = await loadPracticeSubjects(
         widget.profileId,
       );
       if (!mounted) return;
       setState(() {
         _subjects = list;
-        _loading = false;
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.message;
         _loading = false;
       });
     } catch (e) {
@@ -131,50 +117,28 @@ class _SubjectConfigPageState extends State<SubjectConfigPage> {
     if (draft == null || !mounted) return;
 
     try {
-      // `exam_profile_id` 必填（缺了后端回 400 missing_exam_profile_id），
-      // 本页构造参数里就有，直接带上。
-      final Object? raw = await _client.post(
-        '/subjects',
-        body: <String, Object?>{
-          'exam_profile_id': widget.profileId,
-          'name': draft.name,
-          'kind': draft.kind,
-        },
-      );
-      // m61546：手动创建的科目同步写进本地 subjects，否则 from_file 导入
-      // 仍匹配不到（本地没有这一行），只能等下一次 refreshLocalFromCloud。
-      await _syncCreatedSubjectToLocal(
-        draft: draft,
-        raw: raw,
-      );
+      // 纯本地事务：科目行直接写 subjects（本地表即唯一数据源）。
+      await _syncCreatedSubjectToLocal(draft: draft);
       if (!mounted) return;
       await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      await _alert('添加失败', e.message);
     } catch (e) {
       if (!mounted) return;
       await _alert('添加失败', '$e');
     }
   }
 
-  /// m61546：把云端刚建好的科目同步写进本地 subjects 表。
+  /// 本地新建科目：直接写 subjects 表。
   ///
-  /// - `local_id` 用云端返回的 `id`（与 first_fill/local_refresh 的
-  ///   `local_id == server_id == 云端 id` 口径一致）；云端没回 id 时才新建
-  ///   local_id 并标 `pendingCreate`。
+  /// - `local_id` 用 [newLocalId]，`server_id` 为 null、`sync_state=pendingCreate`
+  ///   （等同步层推送成功后回填 server_id）。
   /// - `exam_profile_id` 必须是本地 `exam_profiles.local_id`（wire id 可能
   ///   是 server_id，先按 `server_id = ? OR local_id = ?` 解析）。
-  /// - 写失败只记日志、不打断「创建成功」主流程（云端已经建好了）。
   Future<void> _syncCreatedSubjectToLocal({
     required _SubjectDraft draft,
-    required Object? raw,
   }) async {
     if (!kLocalDbReady) return;
     try {
       final Database db = await LocalDb.instance.database;
-      final String? cloudId =
-          raw is Map ? (raw['id'] as String?)?.trim() : null;
       final List<Map<String, Object?>> profiles = await db.query(
         'exam_profiles',
         columns: <String>['local_id'],
@@ -185,16 +149,12 @@ class _SubjectConfigPageState extends State<SubjectConfigPage> {
       final String localProfileId = profiles.isNotEmpty
           ? '${profiles.first['local_id']}'
           : widget.profileId;
-      final String localId =
-          (cloudId != null && cloudId.isNotEmpty) ? cloudId : newLocalId();
-      final String? serverId =
-          (cloudId != null && cloudId.isNotEmpty) ? cloudId : null;
+      final String localId = newLocalId();
       final String now = nowIso();
       await LocalDaos.subjects.insert(db, <String, Object?>{
         Col.localId: localId,
-        Col.serverId: serverId,
-        Col.syncState:
-            serverId == null ? SyncState.pendingCreate : SyncState.synced,
+        Col.serverId: null,
+        Col.syncState: SyncState.pendingCreate,
         'exam_profile_id': localProfileId,
         'name': draft.name,
         'kind': draft.kind,
@@ -205,12 +165,12 @@ class _SubjectConfigPageState extends State<SubjectConfigPage> {
       kLocalDataRevision.value++;
       AppLogger.instance.info(
         'LOCAL',
-        '创建科目「${draft.name}」→ 同步写本地 $localId',
+        '创建科目「${draft.name}」→ 写本地 $localId',
       );
     } catch (e) {
       AppLogger.instance.warn(
         'LOCAL',
-        '创建科目「${draft.name}」同步写本地失败：$e',
+        '创建科目「${draft.name}」写本地失败：$e',
       );
     }
   }

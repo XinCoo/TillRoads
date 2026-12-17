@@ -7,29 +7,22 @@
 //   · 题量：10 / 20 / 30 / 50。
 //
 // ── 一条关键设计：题量不足不报错 ──────────────────────────────────────────
-// 后端 `GET /questions/practice` 在该范围题量不足时返回 **200**，
-// items 短于请求数，并额外给 `available` 字段（这是 R1 任务书的明确要求，
-// 与模考的 `INSUFFICIENT_QUESTIONS` 400 行为不同）。
+// 本地抽题在该范围题量不足时返回比请求数更短的列表。
 // 所以这一页不能把「不足」当错误处理，要先问用户「按 N 道开始？」。
 //
-// ── 数据源：本地优先（任务 D1）────────────────────────────────────────────
-// 科目、考点、题目都先读本机 SQLite，读不到再回落云端：
-//   · 冷启动不用等网络（首包 10–30s），离线也能抽题；
-//   · 但「本地为空」不等于「没有数据」——首次填充可能还没跑完，所以本地
-//     读空或读挂都回落云端；
-//   · 页面**不把云端结果写回本地**：落库是 first_fill / refreshLocalFromCloud
-//     的职责，页面顺手写会让 R3 对账时分不清一条数据是哪来的。
-//   · 抽题走 `pickPracticeQuestions` —— 它额外给出每道题的云端身份
+// ── 数据源：全本地 ──────────────────────────────────────────────────────
+// 科目、考点、题目一律读本机 SQLite，不回落云端：
+//   · 冷启动不用等网络，离线也能抽题；
+//   · 本地为空就如实显示空状态，不再回云端取数；
+//   · 抽题走 `pickPracticeQuestions`，它额外给出每道题的云端身份
 //     （serverId），「这一轮能不能上传云端会话」只靠这个判据，见 `_pickQuestions`。
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:sqflite/sqflite.dart';
 
-import '../api/api_client.dart';
-import '../api/defect_api.dart';
-import '../api/practice_api.dart';
 import '../config/api_config.dart';
+import '../api/practice_api.dart' show PracticeSource;
 import '../logging/app_logger.dart';
 import '../local/local.dart'
     show
@@ -75,9 +68,6 @@ class PracticeConfigPage extends StatefulWidget {
 }
 
 class _PracticeConfigPageState extends State<PracticeConfigPage> {
-  final DefectApi _defectApi = DefectApi();
-  final PracticeApi _practiceApi = PracticeApi();
-
   List<Map<String, Object?>> _subjects = const <Map<String, Object?>>[];
   List<Map<String, Object?>> _nodes = const <Map<String, Object?>>[];
 
@@ -106,13 +96,6 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
     _profileId = widget.initialExamProfileId;
     _loadProfiles();
     unawaited(_collectDebugInfo());
-  }
-
-  @override
-  void dispose() {
-    _defectApi.close();
-    _practiceApi.close();
-    super.dispose();
   }
 
   /// 打开页面就跑一次：把本地 subjects / questions 的 id 分布和一次真实抽题
@@ -209,50 +192,9 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
     return s.length <= 8 ? s : s.substring(0, 8);
   }
 
-  /// 本地优先取一份「页面直接能渲染」的列表，读不到再回落云端。
+  /// 抽题：全本地，不回落云端。
   ///
-  /// 为什么不干脆只读本地：本地空有两种完全不同的含义 ——「确实没建过」和
-  /// 「首次填充还没跑完」。后者若当成空，新装用户会看到「暂无科目／暂无考点」，
-  /// 而数据其实正在下载。
-  ///
-  /// 为什么本地抛异常也回落：磁盘满、库文件损坏这类问题不该把用户挡在
-  /// 练习入口之外，云端那条路仍然可用（此时只是慢，不是不能练）。
-  Future<List<Map<String, Object?>>> _localOrCloud({
-    required String what,
-    required Future<List<Map<String, Object?>>> Function() local,
-    required Future<List<Map<String, Object?>>> Function() cloud,
-  }) async {
-    if (kLocalFirstEnabled && kLocalDbReady) {
-      try {
-        final List<Map<String, Object?>> rows = await local();
-        if (rows.isNotEmpty) return rows;
-        debugPrint('[practice-config] 本地$what为空，回落到云端');
-      } catch (e) {
-        debugPrint('[practice-config] 本地$what读取失败：$e');
-      }
-    }
-    // m59429 批次2：云端回落必须有上限（5s），否则断网/云端慢时页面永远转圈。
-    // 超时或失败时展示 banner，并返回空列表让调用方收掉 loading 状态。
-    try {
-      return await cloud().timeout(const Duration(seconds: 5));
-    } catch (e) {
-      final String msg = e is TimeoutException
-          ? '云端$what加载超时'
-          : '$what加载失败：${e is ApiException ? e.message : e}';
-      debugPrint('[practice-config] 云端$what停顿：$msg');
-      if (mounted) {
-        setState(() => _bannerError = '云端数据加载失败，使用本地数据（$msg）');
-      }
-      return const <Map<String, Object?>>[];
-    }
-  }
-
-  /// 抽题：本地优先，云端兜底。
-  ///
-  /// 返回统一成 [LocalPracticePick] 而不是两种类型：整轮要判断「有没有云端
-  /// 没有的题」，而这个信息只在本地身份里存在。云端抽出来的题天然都带 uuid，
-  /// 所以这里把 `localId` 与 `serverId` 都填成题目 id —— 下游不用分叉判断，
-  /// 「可上传」自然是 true。
+  /// 返回 [LocalPracticePick]；本地未就绪或读取失败时如实返回空列表。
   Future<LocalPracticePick> _pickQuestions() async {
     if (kLocalFirstEnabled && kLocalDbReady) {
       try {
@@ -304,11 +246,8 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
 
   Future<void> _loadProfiles() async {
     try {
-      final List<Map<String, Object?>> profiles = await _localOrCloud(
-        what: '考试目标',
-        local: () => loadExamProfiles(kDemoUserId),
-        cloud: () => _defectApi.fetchExamProfiles(kDemoUserId),
-      );
+      final List<Map<String, Object?>> profiles =
+          await loadExamProfiles(kDemoUserId);
       if (!mounted) return;
       setState(() {
         _profileId = _profileId ??
@@ -316,11 +255,11 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
         _loadingProfiles = false;
       });
       if (_profileId != null) await _loadSubjects(_profileId!);
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loadingProfiles = false;
-        _bannerError = '考试目标加载失败：${e.message}';
+        _bannerError = '考试目标加载失败：$e';
       });
     }
   }
@@ -328,11 +267,8 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
   Future<void> _loadSubjects(String profileId) async {
     setState(() => _loadingSubjects = true);
     try {
-      final List<Map<String, Object?>> subjects = await _localOrCloud(
-        what: '科目',
-        local: () => loadPracticeSubjects(profileId),
-        cloud: () => _defectApi.fetchSubjects(profileId),
-      );
+      final List<Map<String, Object?>> subjects =
+          await loadPracticeSubjects(profileId);
       if (!mounted) return;
       setState(() {
         _subjects = subjects;
@@ -349,11 +285,11 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
       });
       if (_subjectId != null) await _loadNodes(_subjectId!);
       unawaited(_collectDebugInfo());
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loadingSubjects = false;
-        _bannerError = '科目加载失败：${e.message}';
+        _bannerError = '科目加载失败：$e';
       });
     }
   }
@@ -361,21 +297,18 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
   Future<void> _loadNodes(String subjectId) async {
     setState(() => _loadingNodes = true);
     try {
-      final List<Map<String, Object?>> nodes = await _localOrCloud(
-        what: '考点',
-        local: () => loadKnowledgeNodes(subjectId),
-        cloud: () => _defectApi.fetchKnowledgeNodes(subjectId),
-      );
+      final List<Map<String, Object?>> nodes =
+          await loadKnowledgeNodes(subjectId);
       if (!mounted) return;
       setState(() {
         _nodes = nodes;
         _loadingNodes = false;
       });
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loadingNodes = false;
-        _bannerError = '考点加载失败：${e.message}';
+        _bannerError = '考点加载失败：$e';
       });
     }
   }
@@ -449,13 +382,11 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
           ),
         ),
       );
-    } on ApiException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _bannerError = e.isNetworkError
-            ? '${e.message}\n请确认后端在运行，然后重试。'
-            : e.message;
+        _bannerError = '开始练习失败：$e';
       });
     }
   }

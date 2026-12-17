@@ -1,5 +1,3 @@
-import 'api_client.dart';
-
 /// 某个考试目标下的学习进度（首页卡片背面用）。
 ///
 /// 口径由后端 `GET /exam-profiles/:id/progress` 定义，这里只做形状映射：
@@ -58,24 +56,3 @@ double? _doubleOf(Object? value) {
   return null;
 }
 
-/// 拉取考试进度的小 API 层。
-class ExamProgressApi {
-  ExamProgressApi({ApiClient? client}) : _client = client ?? ApiClient();
-
-  final ApiClient _client;
-
-  Future<ExamProgress> fetchProgress(String examProfileId) async {
-    final Object? raw = await _client.get(
-      '/exam-profiles/${Uri.encodeComponent(examProfileId)}/progress',
-    );
-    // 声明成 Map<String, dynamic>（而不是 Object?）：这样 cast 才存在，
-    // 且 downcast 到 Map<String, Object?> 时运行期才可能失败（json 里 key 都是 string）。
-    final Map<String, dynamic>? map = raw is Map<String, dynamic> ? raw : null;
-    if (map == null) {
-      throw ApiException('进度响应格式异常');
-    }
-    return ExamProgress.fromJson(map.cast<String, Object?>());
-  }
-
-  void close() => _client.close();
-}

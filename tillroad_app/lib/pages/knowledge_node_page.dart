@@ -6,33 +6,30 @@
 // 支持「层级」的配置页——父子考点、缩进、展开折叠都在这一页。
 //
 // ── 为什么前端自己建树 ──────────────────────────────────────────────────
-// `GET /subjects/:id/knowledge-nodes` 回的是**扁平**列表
-// （`{items:[...], limit, offset}`，按 created_at ASC）。后端另有
-// `GET /subjects/:id/knowledge-tree` 直接给嵌套树，但任务书要求用
-// `DefectApi.fetchKnowledgeNodes`（它固定走扁平端点、limit=200），
-// 且扁平列表让「按 parent_id 重挂父节点」这类操作在内存里更好推理。
-// 故本页在 `_buildTree()` 里把扁平行拼成 `_Node` 树。
+// `loadKnowledgeNodes` 读本地 knowledge_nodes，回的是**扁平**列表
+// （`{id, title, freq_tag, parent_id, version, weight_to_target}`，按
+// created_at ASC）。扁平列表让「按 parent_id 重挂父节点」这类操作在内存里
+// 更好推理，故本页在 `_buildTree()` 里把扁平行拼成 `_Node` 树。
+// 本地表没有 200 条上限，也不做分页。
 //
-// ── 200 条上限 ─────────────────────────────────────────────────────────
-// `fetchKnowledgeNodes` 内部写死 `limit=200`，后端 `pageParams` 也把
-// limit 钳到 200，所以超过 200 个考点会被静默截断。这是既有 API 的
-// 限制（不在本次可改范围内），页面上不做分页——单科目的考点树超过
-// 200 个节点本身说明该拆科目了，故不为此增加复杂度。
-//
-// ── 乐观锁（version）──────────────────────────────────────────────────
-// PATCH / DELETE 都必须带 `version`，后端据此判断「你看到的是不是最新」。
-// 不匹配回 `409 {error:'conflict', resolution:'client_merge'}`；此时**不能**
-// 盲目重试（会用旧 version 再撞一次），正确做法是提示用户并重拉最新数据，
-// 让用户在新的数据上重新操作。
+// ── 版本号（version）──────────────────────────────────────────────────
+// 本地行必须带 version（缺失说明数据不完整，不编辑/删除）。
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart' show TextInputType;
 import 'package:sqflite/sqflite.dart' show Database;
 
-import '../api/api_client.dart';
-import '../api/defect_api.dart';
 import '../local/local.dart'
-    show LocalDb, kLocalDbReady, syncCreatedKnowledgeNodeLocally;
+    show
+        Col,
+        KnowledgeNodesDao,
+        LocalDb,
+        SyncState,
+        kLocalDataRevision,
+        kLocalDbReady,
+        loadKnowledgeNodes,
+        nowIso,
+        syncCreatedKnowledgeNodeLocally;
 import '../theme/app_theme.dart';
 import '../widgets/common.dart' show EmptyState, PressableCard;
 
@@ -124,9 +121,6 @@ class KnowledgeNodePage extends StatefulWidget {
 }
 
 class _KnowledgeNodePageState extends State<KnowledgeNodePage> {
-  final DefectApi _api = DefectApi();
-  final ApiClient _client = ApiClient();
-
   List<Map<String, Object?>> _rows = const <Map<String, Object?>>[];
   bool _loading = true;
   String? _error;
@@ -146,8 +140,6 @@ class _KnowledgeNodePageState extends State<KnowledgeNodePage> {
 
   @override
   void dispose() {
-    _api.close();
-    _client.close();
     super.dispose();
   }
 
@@ -157,18 +149,12 @@ class _KnowledgeNodePageState extends State<KnowledgeNodePage> {
       _error = null;
     });
     try {
-      final List<Map<String, Object?>> list = await _api.fetchKnowledgeNodes(
+      final List<Map<String, Object?>> list = await loadKnowledgeNodes(
         widget.subjectId,
       );
       if (!mounted) return;
       setState(() {
         _rows = list;
-        _loading = false;
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.message;
         _loading = false;
       });
     } catch (e) {
@@ -241,68 +227,25 @@ class _KnowledgeNodePageState extends State<KnowledgeNodePage> {
   }) async {
     setState(() => _busy = true);
     try {
-      final Object? raw = await _client.post(
-        '/knowledge-nodes',
-        body: <String, Object?>{
-          'subject_id': widget.subjectId,
-          'title': title,
-          'freq_tag': freqTag,
-          // 加根考点时不传 parent_id（不是传 null）。
-          if (parentId != null) 'parent_id': parentId,
-          if (weight != null) 'weight_to_target': weight,
-        },
-      );
-      // 永久架构：新建考点成功后立即同步写本地 knowledge_nodes，
-      // 让配置页/导入页下次读取考点树时能立刻看到（无需等待云端同步）。
-      await _syncCreatedNodeToLocal(
-        title: title,
-        freqTag: freqTag,
-        weight: weight,
-        parentId: parentId,
-        raw: raw,
-      );
+      if (kLocalDbReady) {
+        final Database db = await LocalDb.instance.database;
+        await syncCreatedKnowledgeNodeLocally(
+          db,
+          subjectId: widget.subjectId,
+          title: title,
+          freqTag: freqTag,
+          weight: weight,
+          parentId: parentId,
+          raw: null,
+        );
+      }
       if (!mounted) return;
       setState(() => _busy = false);
       await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      await _handleWriteError('添加失败', e);
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
       await _alert('添加失败', '$e');
-    }
-  }
-
-  /// 云端建考点成功后，把云端返回的节点行同步落本地。
-  ///
-  /// 与 subject_config_page._syncCreatedSubjectToLocal 同款口径：
-  /// widget.subjectId 是云端 id，本地 subject_id / parent_id 必须解析成
-  /// 本地行口径（local_id），否则 local_queries.loadKnowledgeNodes 按
-  /// 「先定位本地科目 local_id，再 WHERE subject_id = ?」会查不到新建的考点。
-  Future<void> _syncCreatedNodeToLocal({
-    required String title,
-    required String freqTag,
-    required double? weight,
-    required String? parentId,
-    required Object? raw,
-  }) async {
-    if (!kLocalDbReady) return;
-    try {
-      final Database db = await LocalDb.instance.database;
-      await syncCreatedKnowledgeNodeLocally(
-        db,
-        subjectId: widget.subjectId,
-        title: title,
-        freqTag: freqTag,
-        weight: weight,
-        parentId: parentId,
-        raw: raw,
-      );
-    } catch (e) {
-      // 同步写本地失败不打断云端创建（helper 内部也已 catch，这里兜底）。
-      debugPrint('创建考点同步写本地失败：$e');
     }
   }
 
@@ -320,23 +263,32 @@ class _KnowledgeNodePageState extends State<KnowledgeNodePage> {
 
     setState(() => _busy = true);
     try {
-      await _client.patch(
-        '/knowledge-nodes/${node.id}',
-        body: <String, Object?>{
-          // 乐观锁：后端拿它比对，不匹配回 409。
-          'version': version,
-          'title': title,
-          'freq_tag': freqTag,
-          if (weight != null) 'weight_to_target': weight,
-        },
+      final Database db = await LocalDb.instance.database;
+      final List<Map<String, Object?>> rows = await db.query(
+        'knowledge_nodes',
+        columns: <String>['local_id'],
+        where: 'server_id = ? OR local_id = ?',
+        whereArgs: <Object?>[node.id, node.id],
+        limit: 1,
       );
+      if (rows.isEmpty) {
+        if (!mounted) return;
+        setState(() => _busy = false);
+        await _alert('编辑失败', '本地没有找到该考点，请刷新后重试。');
+        return;
+      }
+      final String pk = '${rows.first['local_id']}';
+      await const KnowledgeNodesDao().update(db, pk, <String, Object?>{
+        'title': title,
+        'freq_tag': freqTag,
+        'weight_to_target': weight ?? 0,
+        Col.syncState: SyncState.dirty,
+        Col.updatedAt: nowIso(),
+      });
+      kLocalDataRevision.value++;
       if (!mounted) return;
       setState(() => _busy = false);
       await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      await _handleWriteError('编辑失败', e);
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
@@ -353,34 +305,36 @@ class _KnowledgeNodePageState extends State<KnowledgeNodePage> {
 
     setState(() => _busy = true);
     try {
-      await _client.delete(
-        '/knowledge-nodes/${node.id}',
-        body: <String, Object?>{'version': version},
+      final Database db = await LocalDb.instance.database;
+      final List<Map<String, Object?>> rows = await db.query(
+        'knowledge_nodes',
+        columns: <String>['local_id'],
+        where: 'server_id = ? OR local_id = ?',
+        whereArgs: <Object?>[node.id, node.id],
+        limit: 1,
       );
+      if (rows.isEmpty) {
+        if (!mounted) return;
+        setState(() => _busy = false);
+        await _alert('删除失败', '本地没有找到该考点，请刷新后重试。');
+        return;
+      }
+      await const KnowledgeNodesDao().delete(db, '${rows.first['local_id']}');
+      kLocalDataRevision.value++;
       if (!mounted) return;
       setState(() => _busy = false);
       await _load();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      await _handleWriteError('删除失败', e);
+      if (node.hasChildren) {
+        await _alert(
+          '已删除',
+          '「${node.title}」下还有 ${node.children.length} 个子考点，它们已失去父节点。',
+        );
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
       await _alert('删除失败', '$e');
     }
-  }
-
-  /// 409 是版本冲突：**不要**拿旧 version 重试（会再撞一次），
-  /// 而是提示「已被修改」并重拉，让用户在新数据上重做。
-  Future<void> _handleWriteError(String title, ApiException e) async {
-    if (e.statusCode == 409) {
-      await _alert(title, '该内容已被修改，请刷新后重试');
-      if (!mounted) return;
-      await _load();
-      return;
-    }
-    await _alert(title, e.message);
   }
 
   // ── 弹窗 ──────────────────────────────────────────────────────────────

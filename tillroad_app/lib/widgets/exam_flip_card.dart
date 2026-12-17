@@ -1,7 +1,8 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
-import '../api/exam_progress_api.dart';
+import '../config/api_config.dart' show kDemoUserId;
+import '../local/local.dart' show LocalDb, QuestionDao;
 import '../theme/app_theme.dart';
 
 /// 单卡固定高度（逻辑像素）。
@@ -14,11 +15,11 @@ import '../theme/app_theme.dart';
 /// 从骨架切到真卡不会引起布局位移。
 const double kExamFlipCardHeight = 108;
 
-/// 考试目标卡片：正面是「名称 + 距考试天数」，背面是「学习进度」。
+/// 考试目标卡片：正面是「名称 + 距考试天数」，背面是「本地题库统计」。
 ///
 /// 为什么要翻转：
 ///   首页顶部这块是用户每天第一眼看到的地方。正面放倒计时（最关心的「还有多久考试」），
-///   背面放「今天学了多少 / 做了几道 / 正确率」——这两组信息都想占第一屏，
+///   背面放本地题库规模（阶段3 已移除云端学习进度，本地没有分钟/正确率数据）。
 ///   但塞在一张卡里会挤成一团。翻转让用户在需要时把进度翻出来，不看时又只有倒计时。
 ///
 /// 翻转动效用 3D（rotateY）而不是 crossfade：
@@ -47,7 +48,7 @@ class ExamFlipCard extends StatefulWidget {
     this.flipResetToken = 0,
   });
 
-  /// 考试目标 id（用来拉学习进度）。
+  /// 考试目标 id（保留字段以兼容调用方；阶段3 后仅用于标识卡片）。
   final String examProfileId;
 
   /// 正面标题（考试名称）。
@@ -108,16 +109,12 @@ class _ExamFlipCardState extends State<ExamFlipCard>
     upperBound: 1.02,
     value: 1.0,
   );
-  /// 进度 API。**持有实例**而不是每次现建：ApiClient 内部持 http.Client，
-  /// 每次 new 都会多一个连接池，且不 close 会漏连接。dispose 时统一关。
-  final ExamProgressApi _progressApi = ExamProgressApi();
-  /// null = 还没翻到背面 / 还没拉过数据。
-  ExamProgress? _progress;
-  /// 进度拉取中。
+  /// 本地题库总题数（翻到背面时读一次）。null = 还没统计过。
+  /// 阶段3：云端 GET /exam-profiles/:id/progress 已移除，本地没有「今日学习
+  /// 分钟数 / 正确率」的等价数据，这里只展示题库规模（0 / 总数），不伪造进度。
+  int? _localQuestionTotal;
+  /// 统计中。
   bool _loadingProgress = false;
-
-  /// 进度拉取失败。
-  bool _progressFailed = false;
 
   bool get _isBack => _controller.value > 0.5;
 
@@ -125,7 +122,6 @@ class _ExamFlipCardState extends State<ExamFlipCard>
   void dispose() {
     _controller.dispose();
     _pressCtrl.dispose();
-    _progressApi.close();
     super.dispose();
   }
 
@@ -133,13 +129,12 @@ class _ExamFlipCardState extends State<ExamFlipCard>
   void didUpdateWidget(covariant ExamFlipCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     // B4：翻转状态不跨卡片保留。父层切页时把 flipResetToken +1，
-    // 这里把角度与已拉到的进度都归零，保证滑到下一张一定是正面。
+    // 这里把角度与已统计的本地题库数据都归零，保证滑到下一张一定是正面。
     // 直接改字段而不是 setState：didUpdateWidget 之后必然紧跟一次 build。
     if (oldWidget.flipResetToken != widget.flipResetToken) {
       _controller.stop();
       _controller.value = 0;
-      _progress = null;
-      _progressFailed = false;
+      _localQuestionTotal = null;
       _loadingProgress = false;
     }
   }
@@ -161,30 +156,29 @@ class _ExamFlipCardState extends State<ExamFlipCard>
         SpringSimulation(_kFlipSpring, from, to, 0),
       );
     }
-    if (_isBack) await _ensureProgress();
+    if (_isBack) await _loadLocalStats();
   }
 
-  /// 翻到背面时才拉进度：正面的倒计时不需要网络，
-  /// 不该让首页一进来就打三个接口（实测冷启动期 Neon/Railway 冷启动会拖 10s+）。
-  Future<void> _ensureProgress() async {
-    if (_progress != null || _loadingProgress) return;
-    setState(() {
-      _loadingProgress = true;
-      _progressFailed = false;
-    });
+  /// 翻到背面时才统计：正面的倒计时不需要读库。
+  /// 本地没有与云端「今日学习分钟 / 正确率」等价的统计，只给出题库总题数与
+  /// 0 完成数，避免把本地题库规模伪装成云端学习进度。
+  Future<void> _loadLocalStats() async {
+    if (_localQuestionTotal != null || _loadingProgress) return;
+    setState(() => _loadingProgress = true);
     try {
-      final ExamProgress progress =
-          await _progressApi.fetchProgress(widget.examProfileId);
+      final db = await LocalDb.instance.database;
+      final int total =
+          (await const QuestionDao().listForManage(db, kDemoUserId)).length;
       if (!mounted) return;
       setState(() {
-        _progress = progress;
+        _localQuestionTotal = total;
         _loadingProgress = false;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
+        _localQuestionTotal = 0;
         _loadingProgress = false;
-        _progressFailed = true;
       });
     }
   }
@@ -343,7 +337,7 @@ class _ExamFlipCardState extends State<ExamFlipCard>
   }
 
   Widget _buildBack() {
-    final ExamProgress? progress = _progress;
+    final int? total = _localQuestionTotal;
     return _shell(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -391,90 +385,22 @@ class _ExamFlipCardState extends State<ExamFlipCard>
                 ),
               ],
             )
-          else if (_progressFailed)
-            const Text(
-              '进度暂时取不到，检查网络后再试',
-              style: TextStyle(
+          else
+            Text(
+              total == null
+                  ? '本地题库统计不可用'
+                  : '本地题库共 $total 题 · 今日完成 0 题',
+              style: const TextStyle(
                 fontFamily: kFontFamily,
                 fontSize: 13,
-                color: AppColors.secondaryLabel,
+                color: AppColors.label,
               ),
-            )
-          else if (progress == null)
-            const SizedBox.shrink()
-          else
-            _buildProgressBody(progress),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildProgressBody(ExamProgress progress) {
-    final double? ratio = progress.minutesProgress;
-    final int daily = progress.dailyMinutes ?? 0;
-    final int used = progress.minutesUsed;
-    final String minutesText = daily > 0
-        ? '今天已学 $used / $daily 分钟'
-        : '今天已学 $used 分钟';
-    final String accuracyText = progress.accuracy == null
-        ? '暂无正确率'
-        : '正确率 ${(progress.accuracy! * 100).round()}%';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Text(
-          minutesText,
-          style: const TextStyle(
-            fontFamily: kFontFamily,
-            fontSize: 13,
-            color: AppColors.label,
-          ),
-        ),
-        const SizedBox(height: 8),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: SizedBox(
-            height: 6,
-            child: Stack(
-              children: <Widget>[
-                const ColoredBox(color: Color(0x14000000)),
-                FractionallySizedBox(
-                  widthFactor: ratio == null
-                      ? 0.0
-                      : ratio.clamp(0.0, 1.0).toDouble(),
-                  child: const ColoredBox(color: AppColors.accent),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: Text(
-                '完成 ${progress.questionsDone} 题',
-                style: const TextStyle(
-                  fontFamily: kFontFamily,
-                  fontSize: 13,
-                  color: AppColors.secondaryLabel,
-                ),
-              ),
-            ),
-            Text(
-              accuracyText,
-              style: const TextStyle(
-                fontFamily: kFontFamily,
-                fontSize: 13,
-                color: AppColors.secondaryLabel,
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
 
   Widget _shell({required Widget child}) {
     return Container(
