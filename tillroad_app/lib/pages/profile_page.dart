@@ -61,7 +61,12 @@ class ProfilePage extends StatefulWidget {
 }
 
 class _ProfilePageState extends State<ProfilePage> {
-  static const String _kLocalNicknameKey = 'local_nickname';
+  /// P0 F4：本机改名键按账号库 key 隔离（`local_nickname_<userKey>`）。
+  ///
+  /// userKey 为空（默认演示 id）时退化为 `local_nickname_`，session.dart 的
+  /// `_removeOtherPreferences` 白名单用 `startsWith('local_nickname_')` 命中
+  /// 这类键——重输 token / 换账号都不抹掉各账号自己的改名。
+  String get _localNicknameKey => 'local_nickname_${LocalDb.userKey(kDemoUserId)}';
 
   /// 当前用户资料（`GET /me`）。
   final UserApi _userApi = UserApi();
@@ -130,7 +135,7 @@ class _ProfilePageState extends State<ProfilePage> {
         kDemoUserId,
       );
       final SharedPreferences prefs = await SharedPreferences.getInstance();
-      final String? savedNickname = prefs.getString(_kLocalNicknameKey);
+      final String? savedNickname = prefs.getString(_localNicknameKey);
       if (!mounted) return;
       setState(() {
         _stats = stats;
@@ -171,7 +176,8 @@ class _ProfilePageState extends State<ProfilePage> {
       if (profile.id.isNotEmpty) {
         await persistCurrentUserId(profile.id);
         // 阶段4：/me 兜底拿到真实 id 时同步切到对应账号库。
-        await LocalDb.instance.switchToUser(profile.id);
+        // P0 F3：userKey 为空（默认演示 id）时跳过切库。
+        await LocalDb.instance.switchToUserIfIdentified(profile.id);
       }
     } on ApiException catch (e) {
       debugPrint('[profile] 用户信息加载失败：${e.message}（uri=${e.uri}）');
@@ -333,7 +339,7 @@ class _ProfilePageState extends State<ProfilePage> {
     if (!mounted) return;
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_kLocalNicknameKey, name);
+      await prefs.setString(_localNicknameKey, name);
       kLocalDataRevision.value++;
       setState(() {
         _localNickname = name;
@@ -454,8 +460,10 @@ class _ProfilePageState extends State<ProfilePage> {
     // m53225 C3：退出登录时许可缓存属于上一个账号，一并清掉（device_id 保留）。
     await clearLicenseCache();
     await saveApiToken('');
-    // 阶段4：退出登录回到 default 库（旧账号库文件保留，重新登录可切回）。
-    await LocalDb.instance.switchToUser('');
+    // P0 F3/T5：退出登录不再以空 key 切库——保留当前真实库，避免回落到
+    // default 空库造成"数据消失"；真正切库发生在下次登录（同账号不切、换账号
+    // 由 switchApiToken 按新 id 切到新库）。
+    await LocalDb.instance.switchToUserIfIdentified('');
     if (!mounted) return;
 
     setState(() {

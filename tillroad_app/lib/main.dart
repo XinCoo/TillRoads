@@ -19,7 +19,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeApiToken();
   // 阶段4：冷启动时按恢复的 user id 打开对应账号库（已登录→真实库，未登录→default 库）。
-  await LocalDb.instance.switchToUser(kDemoUserId);
+  // P0 F3：恢复出的 id 为空 / 默认演示 id 时跳过切换，保留当前库，不回落空库。
+  await LocalDb.instance.switchToUserIfIdentified(kDemoUserId);
   // 日志初始化要尽可能早：越早接上，越不容易丢掉启动阶段的异常。
   await AppLogger.instance.init();
   // m32036：先建好 App 私有目录，再迁移旧日志目录。

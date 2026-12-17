@@ -10,8 +10,8 @@
 //  1. 用**新 token** 直连 `GET /me` 校验它是否真的可用；
 //     · 失败 → 直接抛错，**一个字节都没写盘**，旧 token 继续有效；
 //  2. 校验通过 → 才 `saveApiToken(token)` 落盘；
-//  3. 再把上一个用户的本机残留（SQLite / 日志 / 导出文件 / 其它 prefs 键）
-//     清干净，避免「新 token + 旧账号数据」串号；
+//  3. 只有真的换了账号，才清上一个账号的会话态残留（prefs / pending / meta /
+//     日志 / 缓存）；分库后业务表按账号物理隔离，绝不再清业务表；
 //  4. 最后把新用户的 id 记到 `current_user_id`，供「我的」页展示真实 id。
 //
 // 任务 P0.4：第 3 步是否连带清许可缓存，改由「是否真的换了账号」决定——
@@ -95,14 +95,18 @@ Future<SwitchTokenResult> switchApiToken(
   final bool accountChanged =
       profile.id.trim().isNotEmpty && profile.id.trim() != previousUserId;
 
-  // ③ 清上一个账号的本机残留（串号防护）。
-  final int removedFiles = await clearSessionLocalState();
-  final int removedPrefs = await _removeOtherPreferences(
-    keepLicenseCache: !accountChanged,
-  );
-  // m53225 C3：上一个账号的许可有效期 / 验证时间不能带给新账号——仅换账号
-  // 时清（P0.4 之前无条件清，同一 token 重存也会把 5 天窗口打回零）。
+  // ③ 只有真的换了账号，才清上一个账号的会话态残留（prefs / pending / meta /
+  //    日志 / 缓存）。同一 token 重存（profile.id 与上一个 current_user_id 相同）
+  //    一个键都不动——这是"反复输 token 导致真实库被清"的根因修复：此前无条件
+  //    调用 clearSessionLocalState()，其中 LocalDaos.all 的 deleteAll 会清空
+  //    8 张业务表。分库后业务表按账号物理隔离，clearSessionLocalState 已不再
+  //    遍历 LocalDaos.all；业务数据的清除只保留设置页显式「清除数据」入口。
+  int removedFiles = 0;
+  int removedPrefs = 0;
   if (accountChanged) {
+    removedFiles = await clearSessionLocalState();
+    removedPrefs = await _removeOtherPreferences();
+    // m53225 C3：上一个账号的许可有效期 / 验证时间不能带给新账号。
     await clearLicenseCache();
   }
   // ④ 记下新用户 id：「我的」页要显示真实 id（而不是硬编码的演示 id）。
@@ -113,7 +117,8 @@ Future<SwitchTokenResult> switchApiToken(
     await persistCurrentUserId(newUserId);
     // 阶段4：换账号后切到新账号的独立库（clearSessionLocalState 已清旧库业务表，
     // 这里把连接指向新库；旧账号的库文件保留）。
-    await LocalDb.instance.switchToUser(newUserId);
+    // P0 F3：再经 userKey 判空，默认演示 id 不切库。
+    await LocalDb.instance.switchToUserIfIdentified(newUserId);
   }
   return SwitchTokenResult(
     profile: profile,
@@ -122,30 +127,27 @@ Future<SwitchTokenResult> switchApiToken(
   );
 }
 
-/// 清掉「属于上一个账号」的本机数据。
+/// 清掉「属于上一个账号」的会话态残留（P0 修复后**不再清业务表**）。
 ///
-/// 具体动作：
-///   · SQLite：清空 8 张同步表的全部行 + `pending_operations`（待推送队列）
-///     + `local_meta`（其中 `token_fingerprint` 是按 token 算的，换账号必须
-///     一起清掉，否则 `first_fill` 会误判「本地已就绪」而跳过重新填充）；
-///   · 落盘日志：`AppLogger.instance.clearAll()`；
-///   · 导出文件：删掉 `systemTemp/tillroad/` 下的文件（设置页的
-///     「清除本地缓存」原本只清 `tillroad/export`，这里把整个 `tillroad/`
-///     目录都收一遍，顺带覆盖将来新增的子目录）。
+/// 分库后每个账号一个独立 SQLite 文件，切账号只切 key、旧库文件保留，
+/// 因此这里**绝不**遍历 [LocalDaos.all] 做 deleteAll——那正是"反复输 token
+/// 导致真实库被清"的根因。业务数据的清除只保留设置页显式「清除数据」入口。
 ///
-/// 返回删除的文件数。
+/// 仅清确属会话态的部分：
+///   · `pending_operations`（待推送队列）+ `local_meta`（同步水位）；
+///   · 落盘日志：[AppLogger.instance.clearAll()]；
+///   · 导出 / 缓存文件：[purgeCacheDirectories()]。
+///
+/// 只在真的换了账号时由 [switchApiToken] 调用。返回删除的文件数。
 Future<int> clearSessionLocalState() async {
   int removedFiles = 0;
   try {
     final DatabaseExecutor db = await LocalDb.instance.database;
-    for (final SyncTableDao dao in LocalDaos.all) {
-      await dao.deleteAll(db);
-    }
     await LocalDaos.pending.deleteAll(db);
     await LocalDaos.meta.deleteAll(db);
     kLocalDataRevision.value++;
   } catch (e) {
-    AppLogger.instance.warn('SESSION', '清空本地库失败：$e');
+    AppLogger.instance.warn('SESSION', '清空会话态数据失败：$e');
   }
 
   try {
@@ -219,6 +221,9 @@ Future<int> _purgeDirectory(Directory dir) async {
 /// last_verified_at）一起保留——同一账号重存 token，5 天验证窗口不作废；
 /// 默认 false（换账号），许可缓存被清，新账号下次启动强制走一次自己的
 /// POST /auth/verify。返回删除的键数。
+///
+/// P0 F4：本机改名键按账号隔离（`local_nickname_<userKey>`），无论是否换账号
+/// 都必须保留——切回旧账号时还能看到当时改的名字。
 Future<int> _removeOtherPreferences({bool keepLicenseCache = false}) async {
   final SharedPreferences prefs = await SharedPreferences.getInstance();
   final List<String> keys = prefs
@@ -232,6 +237,8 @@ Future<int> _removeOtherPreferences({bool keepLicenseCache = false}) async {
             // 仅在「没换账号」时保留（keepLicenseCache），换账号时由
             // switchApiToken 末尾的 clearLicenseCache() 显式清掉。
             key != kDeviceIdPrefsKey &&
+            // P0 F4：本机改名按账号隔离，任何账号的改名结果都不清。
+            !key.startsWith('local_nickname_') &&
             !(keepLicenseCache &&
                 (key == kLicenseExpiresAtPrefsKey ||
                     key == kLastVerifiedAtPrefsKey)),

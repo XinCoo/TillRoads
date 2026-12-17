@@ -47,6 +47,14 @@ class LocalDb {
   /// 正在打开中的 Future：并发调用 [database] 只真正 open 一次。
   Future<Database>? _opening;
 
+  /// 单调递增的库代次：每次 [switchToUser] 自增，用来作废在途 open。
+  ///
+  /// `openDatabase` 是异步的。A 库 open 还在飞时若切到 B，A 的连接打开完成后
+  /// 若仍被写进 `_db` 并盖上「当前 _activeUserKey(B)」的戳，getter 会把 A 的
+  /// 连接当成 B 库返回（"过期连接 + 新 key 戳"）。open 前后比对 generation 与
+  /// key 快照，不一致就丢弃那条连接并按新状态重开。
+  int _generation = 0;
+
   /// 最近一次初始化失败的原因（供设置页/日志展示；成功时为 null）。
   String? lastError;
 
@@ -77,10 +85,14 @@ class LocalDb {
   }
 
   Future<Database> _open() async {
+    // P0 F2：同一份 key 快照同时用于算路径与盖 _openedKey 戳，绝不在 await
+    // 之后重读全局 _activeUserKey（那会把旧连接的戳盖成新 key）。
+    final String key = _activeUserKey;
+    final int generation = _generation;
     final DatabaseFactory factory = debugFactoryOverride ?? databaseFactory;
     final String dir = debugDirOverride ?? await factory.getDatabasesPath();
     final String path =
-        debugPathOverride ?? p.join(dir, _fileNameForKey(_activeUserKey));
+        debugPathOverride ?? p.join(dir, _fileNameForKey(key));
 
     final Database db = await factory.openDatabase(
       path,
@@ -207,8 +219,21 @@ class LocalDb {
       ),
     );
 
+    // P0 F2：在途切换检测。open 期间若 key 或代次变了，这条连接是按旧 key
+    // 打开的，必须丢弃（关掉且**不写入 _db**），再按当前状态重开。
+    if (generation != _generation || key != _activeUserKey) {
+      if (db.isOpen) {
+        try {
+          await db.close();
+        } catch (e) {
+          AppLogger.instance.warn('DB', '丢弃过期账号库连接失败：$e');
+        }
+      }
+      return _open();
+    }
+
     _db = db;
-    _openedKey = _activeUserKey;
+    _openedKey = key;
     lastError = null;
     return db;
   }
@@ -242,6 +267,8 @@ class LocalDb {
         _openedKey == key) {
       return;
     }
+    // P0 F2：推进代次，作废任何在途 open——它完成后会因 generation 不符丢弃连接。
+    _generation++;
     _activeUserKey = key;
     final Database? old = _db;
     _db = null;
@@ -255,6 +282,17 @@ class LocalDb {
       }
     }
     AppLogger.instance.info('DB', '账号库切换 → ${_fileNameForKey(key)}');
+  }
+
+  /// P0 F3：切库前拒绝空 key 的包装——`userKey(userId)` 为空（空 id 或默认演示
+  /// id）时**跳过切换、保留当前真实库**，绝不因空 key 回落到 default 空库。
+  ///
+  /// 身份结算（/me 缺 id / 返回默认演示 id）、冷启动恢复、退出登录等路径都走
+  /// 这里，避免一次空 id 结算把用户正在看的真实库切成空库（"数据消失"）。
+  /// [switchToUser] 本身仍接受 ''——测试重置到 default 库要用到。
+  Future<void> switchToUserIfIdentified(String userId) async {
+    if (userKey(userId).isEmpty) return;
+    await switchToUser(userId);
   }
 
   /// 关闭连接（测试与「重建本地库」用）。

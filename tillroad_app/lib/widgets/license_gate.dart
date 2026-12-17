@@ -69,7 +69,8 @@ Future<void> settleIdentityFromProfile(UserProfile profile) async {
   if (id.isEmpty) return;
   await persistCurrentUserId(id);
   // 阶段4：身份结算成功后切到该账号的独立库。旧库文件保留，切回可恢复。
-  await LocalDb.instance.switchToUser(id);
+  // P0 F3：默认演示 id 的 userKey 也为空，同样跳过，不回落到 default 空库。
+  await LocalDb.instance.switchToUserIfIdentified(id);
 }
 
 /// 用 [token] 验证许可并登记设备；遇到 409 设备上限时弹列表让用户删一台，
