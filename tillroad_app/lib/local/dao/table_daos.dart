@@ -221,6 +221,32 @@ class DefectTicketsDao extends SyncTableDao {
     );
   }
 
+  /// 阶段6-B B3：题目「已归因」徽标 —— 按 wire id 找最近一条缺陷单。
+  ///
+  /// 练习/历史里的 question_id 可能是 server_id 或 local_id，而老单只写了
+  /// question_id（云端 id）；两列都认，取 created_at 最近的一条（同秒按
+  /// local_id 倒序）。返回 `server_id ?? local_id`，与 local_queries.dart 的
+  /// _ticketFromRow 同口径，供页面 loadDefectTicketById 二次加载详情。
+  Future<String?> latestTicketIdByQuestion(
+    DatabaseExecutor db,
+    String userId,
+    String questionWireId,
+  ) async {
+    final List<Map<String, Object?>> rows = await db.rawQuery(
+      '''SELECT local_id, server_id
+           FROM $table
+          WHERE ${Col.userId} = ?
+            AND (question_local_id = ? OR question_id = ?)
+          ORDER BY created_at DESC, local_id DESC
+          LIMIT 1''',
+      <Object?>[userId, questionWireId, questionWireId],
+    );
+    if (rows.isEmpty) return null;
+    final Object? id = rows.first[Col.serverId] ?? rows.first[Col.localId];
+    return id == null ? null : '$id';
+  }
+
+
   /// v5 第二轮：一次性写入本地题 id + 四列题面快照。
   ///
   /// 用 `update(where: local_id)` 而不是 [SyncTableDao.update]：后者按主键更新，

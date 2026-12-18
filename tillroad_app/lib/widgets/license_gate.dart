@@ -20,10 +20,8 @@ import 'package:http/http.dart' as http;
 import '../api/api_client.dart' show ApiException;
 import '../api/auth_api.dart' show AuthApi, AuthDevice, LicenseVerifyResult;
 import '../api/user_api.dart' show UserApi, UserProfile;
-import '../config/api_config.dart'
-    show kApiToken, kApiTimeout, persistCurrentUserId;
+import '../config/api_config.dart' show applyCurrentUser, kApiToken, kApiTimeout;
 import '../config/device_info.dart' show getDeviceName, getOrCreateDeviceId;
-import '../local/local.dart' show LocalDb;
 import '../logging/app_logger.dart';
 import '../theme/app_theme.dart';
 import '../utils/license_cache.dart';
@@ -67,10 +65,9 @@ class LicenseVerifyOutcome {
 Future<void> settleIdentityFromProfile(UserProfile profile) async {
   final String id = profile.id.trim();
   if (id.isEmpty) return;
-  await persistCurrentUserId(id);
-  // 阶段4：身份结算成功后切到该账号的独立库。旧库文件保留，切回可恢复。
-  // P0 F3：默认演示 id 的 userKey 也为空，同样跳过，不回落到 default 空库。
-  await LocalDb.instance.switchToUserIfIdentified(id);
+  // A1（阶段6）：统一收尾——persist + 切库 + revision++/账号代次++，
+  // 通知发生在身份落定之后，避免监听方读到切换前的旧库。
+  await applyCurrentUser(id);
 }
 
 /// 用 [token] 验证许可并登记设备；遇到 409 设备上限时弹列表让用户删一台，

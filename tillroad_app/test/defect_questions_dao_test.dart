@@ -38,9 +38,9 @@ void main() {
   const DefectQuestionsDao dao = DefectQuestionsDao();
 
   group('v6 schema', () {
-    test('kLocalSchemaVersion=8 且新表/索引齐全', () async {
+    test('kLocalSchemaVersion=9 且新表/索引齐全', () async {
       final Database db = await openDb();
-      expect(kLocalSchemaVersion, 8);
+      expect(kLocalSchemaVersion, 9);
 
       final List<Map<String, Object?>> cols =
           await db.rawQuery('PRAGMA table_info(defect_questions)');

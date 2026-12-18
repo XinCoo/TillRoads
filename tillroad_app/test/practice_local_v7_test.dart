@@ -1,5 +1,5 @@
 // 阶段2a（全新库口径）验收：v7 practice_sessions / attempts 两张本地表 +
-// questions.mastery 三态读写 + v4→v7 一次性全表重建（数据清零 + 日志）。
+// questions.mastery 三态读写 + v4→v9 一次性全表重建（数据清零 + 日志）。
 //
 // 与 local_db_test.dart / defect_local_v5_test.dart 同口径：sqflite_common_ffi
 // 在宿主起一个临时库文件，每个用例独立目录，避免单例残留连接串扰。
@@ -95,10 +95,10 @@ void main() {
       };
 
   group('v7 schema 清单', () {
-    test('kLocalSchemaVersion=8，新表/索引在清单里，questions.mastery 列存在',
+    test('kLocalSchemaVersion=9，新表/索引在清单里，questions.mastery 列存在',
         () async {
       final Database db = await openDb();
-      expect(kLocalSchemaVersion, 8);
+      expect(kLocalSchemaVersion, 9);
       expect(kLocalTableNames, containsAll(<String>['practice_sessions', 'attempts']));
       expect(
         kLocalIndexNames,
@@ -239,8 +239,8 @@ void main() {
     });
   });
 
-  group('v4 → v8 一次性全表重建', () {
-    test('旧表全清、新表齐全、日志记录「本地库重建 v4→v8（全新口径）」',
+  group('v4 → v9 一次性全表重建', () {
+    test('旧表全清、新表齐全、日志记录「本地库重建 v4→v9（全新口径）」',
         () async {
       // 1) 先建一个 v4 形态库，写入旧数据 + 旧表。
       final Database old = await databaseFactoryFfi.openDatabase(
@@ -268,10 +268,10 @@ void main() {
         reason: '重建尚未发生，日志不应提前出现',
       );
 
-      // 2) LocalDb 以 v8 打开 → onUpgrade from=4 <8 走全表重建。
+      // 2) LocalDb 以 v9 打开 → onUpgrade from=4 <9 走全表重建。
       final Database upgraded = await openDb();
       final LocalDbInventory inv = await LocalDb.instance.inspect();
-      expect(inv.missingTables, isEmpty, reason: 'v8 全表必须齐全');
+      expect(inv.missingTables, isEmpty, reason: 'v9 全表必须齐全');
       expect(inv.missingIndexes, isEmpty);
       expect(inv.tables, containsAll(<String>['practice_sessions', 'attempts']));
 
@@ -290,9 +290,9 @@ void main() {
       expect(rebuildLogs.length, 1);
       expect(rebuildLogs.first.level, LogLevel.info);
       expect(rebuildLogs.first.tag, 'LOCAL');
-      expect(rebuildLogs.first.message, '本地库重建 v4→v8（全新口径）');
+      expect(rebuildLogs.first.message, '本地库重建 v4→v9（全新口径）');
 
-      // 3) 关掉重开（已 v8）→ 不重跑重建、日志不再新增。
+      // 3) 关掉重开（已 v9）→ 不重跑重建、日志不再新增。
       await LocalDb.instance.close();
       await openDb();
       expect(
@@ -321,7 +321,7 @@ void main() {
       expect(await dao.getMastery(db, 'q-new'), true);
       expect(
         AppLogger.instance.entries
-            .where((LogEntry e) => e.message == '本地库重建 v5→v8（全新口径）')
+            .where((LogEntry e) => e.message == '本地库重建 v5→v9（全新口径）')
             .length,
         1,
       );

@@ -23,9 +23,22 @@ import 'package:flutter/cupertino.dart';
 import '../api/defect_api.dart' show kPracticeDefaultErrorLayer;
 import '../api/practice_api.dart';
 import '../config/api_config.dart';
+import '../local/grading_engine.dart'
+    show
+        AnswerSpec,
+        BlankGrade,
+        GradeMeta,
+        GradeResult,
+        PointGrade,
+        applyManualHits,
+        parseAnswerSpec,
+        parseGradeMeta;
 import '../local/local.dart'
     show
+        AttemptsDao,
+        DefectTicketsDao,
         kLocalDataRevision,
+        loadDefectTicketById,
         LocalDb,
         LocalPracticeSubmit,
         QuestionDao,
@@ -33,6 +46,7 @@ import '../local/local.dart'
 import '../logging/app_logger.dart' show AppLogger;
 import '../theme/app_theme.dart';
 import 'defect_create_page.dart';
+import 'defect_detail_page.dart';
 
 class PracticeResultPage extends StatefulWidget {
   const PracticeResultPage({
@@ -84,18 +98,120 @@ class PracticeResultPage extends StatefulWidget {
 class _PracticeResultPageState extends State<PracticeResultPage> {
   bool _showRight = false;
 
+  /// 提交时的作答快照。需要可替换：人工改判后要把对应条目的 isCorrect
+  /// 与 grade_meta 换成新副本，_wrong / _right / _unjudged 会自动换组。
+  late List<PracticeLocalAnswer> _answers;
+
+  @override
+  void initState() {
+    super.initState();
+    _answers = List<PracticeLocalAnswer>.from(widget.states);
+    _prefetchAttributedTickets();
+    kLocalDataRevision.addListener(_onRevision);
+  }
+
+  @override
+  void dispose() {
+    kLocalDataRevision.removeListener(_onRevision);
+    super.dispose();
+  }
+
+  /// 阶段6-B B3：预取每题最近缺陷单 id。徽标只是附加信息，查询失败静默吞掉。
+  Future<void> _prefetchAttributedTickets() async {
+    try {
+      final db = await LocalDb.instance.database;
+      for (final PracticeLocalAnswer a in _answers) {
+        final String? id = await _defectTicketsDao.latestTicketIdByQuestion(
+          db,
+          kDemoUserId,
+          a.questionId,
+        );
+        _attributedTicket[a.questionId] = id;
+      }
+      if (mounted) setState(() {});
+    } catch (_) {
+      // 徽标查询失败不影响结果页主体。
+    }
+  }
+
+  void _onRevision() {
+    _prefetchAttributedTickets();
+  }
+
+  /// 阶段6-B B3：点「已归因」徽标跳缺陷单详情。
+  Future<void> _openAttributedTicket(String ticketId) async {
+    try {
+      final ticket = await loadDefectTicketById(kDemoUserId, ticketId);
+      if (ticket == null || !mounted) return;
+      await Navigator.of(context).push<void>(
+        appRoute<void>(context, DefectDetailPage(ticket: ticket)),
+      );
+    } catch (_) {
+      // 跳转失败不挡页。
+    }
+  }
+
+  /// 阶段6-B B3：每题 title 行右侧的「已归因」徽标；无单时返回空占位。
+  Widget _attributedBadge(PracticeLocalAnswer a) {
+    if (!_attributedTicket.containsKey(a.questionId)) {
+      return const SizedBox.shrink();
+    }
+    final String? ticketId = _attributedTicket[a.questionId];
+    if (ticketId == null) return const SizedBox.shrink();
+    return GestureDetector(
+      onTap: () => _openAttributedTicket(ticketId),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: AppColors.accent.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(AppRadii.chip),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const Icon(
+              CupertinoIcons.checkmark_seal_fill,
+              size: 12,
+              color: AppColors.accent,
+            ),
+            const SizedBox(width: 4),
+            const Text(
+              '已归因',
+              style: TextStyle(
+                fontFamily: kFontFamily,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: AppColors.accent,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 正在改判中的题（防重复点）。
+  final Set<String> _regrading = <String>{};
+
+  static const AttemptsDao _attemptsDao = AttemptsDao();
+
   /// 掌握度标记（练习 R2）：question_id → true(已掌握) / false(未掌握)。
   ///
   /// 初始为空 —— 页面刚进来时并不预取掌握度（那要多发一次列表请求），
   /// 用户点按钮时才知道真值。标记成功的题会写进这里，按钮状态立刻变。
   final Map<String, bool> _mastery = <String, bool>{};
 
+  /// 阶段6-B B3：已归因徽标缓存 question wire id → 最近缺陷单 id（server_id ?? local_id）。
+  /// 键存在但值为 null 表示查过且没有单；键不存在表示还没查。
+  final Map<String, String?> _attributedTicket = <String, String?>{};
+
+  static const DefectTicketsDao _defectTicketsDao = DefectTicketsDao();
+
   /// 正在标记中的题（防止重复点）。
   final Set<String> _marking = <String>{};
 
   /// questions 表 DAO（setMastery 是实例方法）。
   static const QuestionDao _questionDao = QuestionDao();
-
 
   bool get _isLocalRound => widget.localOnlyQuestionIds.isNotEmpty;
 
@@ -128,7 +244,7 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
     if (fromLocal != null) {
       return fromLocal.toSubmitResult(sessionId: widget.sessionId);
     }
-    final int total = widget.states.length;
+    final int total = _answers.length;
     final int correct = _right.length;
     return PracticeSubmitResult(
       sessionId: widget.sessionId,
@@ -149,21 +265,157 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
   }
 
   List<PracticeLocalAnswer> get _wrong {
-    return widget.states
+    return _answers
         .where((PracticeLocalAnswer a) => a.isCorrect == false)
         .toList(growable: false);
   }
 
   List<PracticeLocalAnswer> get _right {
-    return widget.states
+    return _answers
         .where((PracticeLocalAnswer a) => a.isCorrect == true)
         .toList(growable: false);
   }
 
   List<PracticeLocalAnswer> get _unjudged {
-    return widget.states
+    return _answers
         .where((PracticeLocalAnswer a) => a.isCorrect == null)
         .toList(growable: false);
+  }
+
+  /// 人工改判：把整题对错与 grade_meta 快照写回 attempts。
+  ///
+  /// 结果页只有提交时的内存快照，attempts.local_id 需按
+  /// session_id + question_id + answer_text 反查；写回后替换内存副本。
+  Future<void> _regrade(PracticeLocalAnswer a, bool newCorrect) async {
+    final String key = "${a.questionId}|${a.userAnswer ?? ''}";
+    if (_regrading.contains(key)) return;
+    setState(() => _regrading.add(key));
+    try {
+      final db = await LocalDb.instance.database;
+      final String? localId = await _attemptsDao.findAttemptLocalId(
+        db,
+        widget.sessionId,
+        a.questionId,
+        answerText: a.userAnswer,
+      );
+      if (localId == null) {
+        _showMessage('改判失败', '本机找不到这道作答记录，无法写回判定。');
+        return;
+      }
+
+      final PracticeQuestion q = _questionOf(a.questionId);
+      final AnswerSpec? spec = parseAnswerSpec(q.answerSpec);
+      // 没有 grade_meta 的老记录 / 公共题：造一条最小快照作为 base，
+      // 让 applyManualHits 有可改的逐空（或逐要点）粒度。
+      final GradeMeta baseMeta =
+          parseGradeMeta(a.gradeMeta) ??
+          GradeMeta(
+            gradedBy: 'auto',
+            specFingerprint: spec?.fingerprint ?? '',
+            blanks: q.type == 'short_answer'
+                ? const <BlankGrade>[]
+                : <BlankGrade>[
+                    BlankGrade(
+                      hit: a.isCorrect == true,
+                      expected: '',
+                      actual: a.userAnswer ?? '',
+                    ),
+                  ],
+            points: q.type == 'short_answer'
+                ? <PointGrade>[PointGrade(key: '', hit: a.isCorrect == true)]
+                : const <PointGrade>[],
+          );
+      final GradeResult base = GradeResult(
+        isCorrect: a.isCorrect,
+        meta: baseMeta,
+      );
+      final GradeResult graded = applyManualHits(
+        base: base,
+        type: q.type,
+        spec: spec,
+        blankHits: List<bool>.filled(baseMeta.blanks.length, newCorrect),
+        pointHits: List<bool>.filled(baseMeta.points.length, newCorrect),
+      );
+      // 主观题 / 无 rubric 等退化规格下引擎算不出用户指定判定，
+      // 以显式点击为准；快照仍保留 graded_by=manual 与逐空命中标志。
+      final GradeResult finalResult = graded.isCorrect == newCorrect
+          ? graded
+          : GradeResult(
+              isCorrect: newCorrect,
+              meta: graded.meta,
+              hit: graded.hit,
+              total: graded.total,
+              hint: graded.hint,
+            );
+
+      await _attemptsDao.updateVerdict(
+        db,
+        localId,
+        isCorrect: finalResult.isCorrect,
+        gradeMeta: finalResult.meta.toJson(),
+      );
+      kLocalDataRevision.value++;
+      if (!mounted) return;
+      setState(() {
+        final int i = _answers.indexWhere(
+          (PracticeLocalAnswer x) =>
+              x.questionId == a.questionId && x.userAnswer == a.userAnswer,
+        );
+        if (i >= 0) {
+          _answers[i] = PracticeLocalAnswer(
+            questionId: a.questionId,
+            userAnswer: a.userAnswer,
+            correctAnswer: a.correctAnswer,
+            isCorrect: finalResult.isCorrect,
+            hasAnswer: a.hasAnswer,
+            gradeMeta: finalResult.meta.toJson(),
+          );
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      _showMessage('改判失败', '$e');
+    } finally {
+      if (mounted) setState(() => _regrading.remove(key));
+    }
+  }
+
+  /// 单题「判对 / 判错」行（错题、未判定、对题共用）。
+  Widget _buildRegradeRow(PracticeLocalAnswer a) {
+    final bool busy = _regrading.contains(
+      "${a.questionId}|${a.userAnswer ?? ''}",
+    );
+    if (busy) {
+      return const Row(
+        children: <Widget>[
+          CupertinoActivityIndicator(radius: 7),
+          SizedBox(width: 8),
+          Text(
+            '改判中…',
+            style: TextStyle(
+              fontFamily: kFontFamily,
+              fontSize: 12,
+              color: AppColors.secondaryLabel,
+            ),
+          ),
+        ],
+      );
+    }
+    return Row(
+      children: <Widget>[
+        _masteryButton(
+          label: '判对',
+          color: AppColors.normal,
+          onPressed: () => _regrade(a, true),
+        ),
+        const SizedBox(width: 8),
+        _masteryButton(
+          label: '判错',
+          color: AppColors.overdue,
+          onPressed: () => _regrade(a, false),
+        ),
+      ],
+    );
   }
 
   /// 「去归因」：跳建单页，把题目和错因预填好。
@@ -177,7 +429,7 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
       _showMessage(
         '还不能建单',
         '这次练习没有关联科目。先在「考试配置」里给科目建好考点，'
-        '再来这里把错题归因。',
+            '再来这里把错题归因。',
       );
       return;
     }
@@ -226,7 +478,7 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
     final bool ok = await _confirm(
       '将创建一条缺陷单，并标记该题未掌握',
       '这道题会进入你的「未掌握」列表，并自动建一条缺陷单。\n'
-      '之后可以在缺陷单里补充具体错因。',
+          '之后可以在缺陷单里补充具体错因。',
     );
     if (!ok || !mounted) return;
 
@@ -276,7 +528,7 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
     AppLogger.instance.info(
       'LOCAL',
       '练习未掌握入队 createDefect op_id=${queued.opId}'
-      '（本地 status=${queued.status}）',
+          '（本地 status=${queued.status}）',
     );
     kLocalDataRevision.value++;
   }
@@ -284,8 +536,11 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
   /// 「全部标记已掌握」：把展开后的对题批量写本地 mastery=true。
   Future<void> _markAllMastered() async {
     final List<PracticeLocalAnswer> pending = _right
-        .where((PracticeLocalAnswer a) =>
-            _mastery[a.questionId] == null && _questionOf(a.questionId).isMine)
+        .where(
+          (PracticeLocalAnswer a) =>
+              _mastery[a.questionId] == null &&
+              _questionOf(a.questionId).isMine,
+        )
         .toList(growable: false);
     if (pending.isEmpty) {
       _showMessage('无需标记', '本次答对的题都已经标为「已掌握」了。');
@@ -317,7 +572,6 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
       _showMessage('部分成功', '$ok 道已标记，$failed 道没成功。');
     }
   }
-
 
   /// 确认弹窗（返回 true 表示用户点了确认）。
   Future<bool> _confirm(String title, String message) async {
@@ -546,14 +800,23 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text(
-              q.stem,
-              style: const TextStyle(
-                fontFamily: kFontFamily,
-                fontSize: 15,
-                height: 1.5,
-                color: AppColors.label,
-              ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    q.stem,
+                    style: const TextStyle(
+                      fontFamily: kFontFamily,
+                      fontSize: 15,
+                      height: 1.5,
+                      color: AppColors.label,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _attributedBadge(a),
+              ],
             ),
             const SizedBox(height: 10),
             _answerRow('你的答案', a.userAnswer, AppColors.overdue),
@@ -572,10 +835,15 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
                 ),
               ),
             const SizedBox(height: 12),
+            _buildRegradeRow(a),
+            const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerRight,
               child: CupertinoButton(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
                 color: AppColors.accent,
                 borderRadius: BorderRadius.circular(AppRadii.chip + 4),
                 onPressed: () => _goAttribute(a),
@@ -633,14 +901,52 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
         color: AppColors.card,
         borderRadius: BorderRadius.circular(AppRadii.card),
       ),
-      child: const Text(
-        '这些题没有作答，或公共题还没自评对错，因此不计入正确率。',
-        style: TextStyle(
-          fontFamily: kFontFamily,
-          fontSize: 13,
-          height: 1.5,
-          color: AppColors.secondaryLabel,
-        ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Text(
+            '这些题没有作答，或公共题还没自评对错，因此不计入正确率。现在也可以直接改判。',
+            style: TextStyle(
+              fontFamily: kFontFamily,
+              fontSize: 13,
+              height: 1.5,
+              color: AppColors.secondaryLabel,
+            ),
+          ),
+          ..._unjudged.map((PracticeLocalAnswer a) {
+            final PracticeQuestion q = _questionOf(a.questionId);
+            return Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          q.stem,
+                          style: const TextStyle(
+                            fontFamily: kFontFamily,
+                            fontSize: 13,
+                            height: 1.5,
+                            color: AppColors.label,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      _attributedBadge(a),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  _answerRow('你的答案', a.userAnswer, AppColors.secondaryLabel),
+                  const SizedBox(height: 8),
+                  _buildRegradeRow(a),
+                ],
+              ),
+            );
+          }),
+        ],
       ),
     );
   }
@@ -712,19 +1018,30 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(
-                      q.stem,
-                      style: const TextStyle(
-                        fontFamily: kFontFamily,
-                        fontSize: 13,
-                        height: 1.5,
-                        color: AppColors.label,
-                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            q.stem,
+                            style: const TextStyle(
+                              fontFamily: kFontFamily,
+                              fontSize: 13,
+                              height: 1.5,
+                              color: AppColors.label,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _attributedBadge(a),
+                      ],
                     ),
+                    const SizedBox(height: 8),
+                    _buildRegradeRow(a),
                     // 掌握度标记只对自己的题开放（公共题是别人上传的，
                     // 后端会 403，所以干脆不显示按钮）。
                     if (q.isMine) ...<Widget>[
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       _buildMasteryRow(a),
                     ],
                   ],
@@ -735,6 +1052,7 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
       ),
     );
   }
+
   /// 单题掌握度标记行：「已掌握 / 未掌握」两个按钮。
   Widget _buildMasteryRow(PracticeLocalAnswer a) {
     final bool? marked = _mastery[a.questionId];
@@ -779,11 +1097,7 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
     if (marked == false) {
       return Row(
         children: <Widget>[
-          const Icon(
-            CupertinoIcons.clock,
-            size: 16,
-            color: AppColors.dueSoon,
-          ),
+          const Icon(CupertinoIcons.clock, size: 16, color: AppColors.dueSoon),
           const SizedBox(width: 6),
           const Text(
             '待复习',
@@ -885,7 +1199,8 @@ class _PracticeResultPageState extends State<PracticeResultPage> {
             color: AppColors.card,
             borderRadius: BorderRadius.circular(AppRadii.chip + 4),
             onPressed: () =>
-                Navigator.of(context).popUntil((Route<void> route) => route.isFirst),
+                Navigator.of(context)
+                    .popUntil((Route<void> route) => route.isFirst),
             child: const Text(
               '返回首页',
               style: TextStyle(

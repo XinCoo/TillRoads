@@ -20,6 +20,7 @@
 // 批量操作逐条走本地 QuestionDao：只处理当前用户自己能解析到本地行的题，
 // 解析不到的展示 id 直接跳过，不显示虚假的成功计数。
 
+import 'dart:async' show unawaited;
 import 'dart:convert';
 
 import 'package:flutter/cupertino.dart';
@@ -150,9 +151,23 @@ class _QuestionManagePageState extends State<QuestionManagePage> {
   @override
   void initState() {
     super.initState();
+    // A4：切号 / 登出 / 本地写后统一 revision++ → 重读当前账号的题库列表。
+    kLocalDataRevision.addListener(_onLocalDataChanged);
     _load();
     // ★ m31124：批次下拉的数据与题目列表独立 —— 拉失败不该拖垮列表。
     _loadBatches();
+  }
+
+  /// 仿 defects_page.dart：本地数据版本变化后重读，避免切回旧账号列表空。
+  void _onLocalDataChanged() {
+    if (!mounted) return;
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    kLocalDataRevision.removeListener(_onLocalDataChanged);
+    super.dispose();
   }
 
   /// 批次下拉改读本地聚合（不再请求云端 `GET /import-batches`）。

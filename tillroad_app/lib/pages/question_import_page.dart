@@ -993,6 +993,30 @@ class _QuestionImportPageState extends State<QuestionImportPage> {
             ),
           ),
         ],
+        // A7：附加表部分恢复失败只告警，不否定题目导入主结果。
+        if (result.warnings.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 16),
+          const SectionHeader(text: '部分历史数据未恢复'),
+          _CardBox(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                for (final String w in result.warnings)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      w,
+                      style: const TextStyle(
+                        fontFamily: kFontFamily,
+                        fontSize: 13,
+                        color: AppColors.dueSoon,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 24),
         CupertinoButton.filled(
           // 把「有没有题真的落库」回传给上一页，题库页据此决定要不要刷新

@@ -8,6 +8,8 @@
 //
 // 公共 CRUD 全部继承 SyncTableDao，子类只补「按用户 / 按会话」过滤。
 
+import 'dart:convert' show jsonEncode;
+
 import 'package:sqflite/sqflite.dart';
 
 import 'dao_base.dart';
@@ -92,4 +94,49 @@ class AttemptsDao extends SyncTableDao {
   /// 删除某会话的全部作答（本地重做该会话时用）。
   Future<int> deleteBySession(DatabaseExecutor db, String sessionId) => db
       .delete(table, where: 'session_id = ?', whereArgs: <Object?>[sessionId]);
+
+  /// 按 session_id + question_id（+ 答案文本）反查 attempt.local_id。
+  ///
+  /// 改判入口手里只有 question_id / user_answer，写 grade_meta 前必须先拿到
+  /// attempts.local_id；答案文本可空，空答案用 IS NULL 精确匹配。
+  Future<String?> findAttemptLocalId(
+    DatabaseExecutor db,
+    String sessionId,
+    String questionId, {
+    String? answerText,
+  }) async {
+    final List<Map<String, Object?>> rows = await db.query(
+      table,
+      columns: const <String>[Col.localId],
+      where: answerText == null
+          ? 'session_id = ? AND question_id = ? AND answer_text IS NULL'
+          : 'session_id = ? AND question_id = ? AND answer_text = ?',
+      whereArgs: answerText == null
+          ? <Object?>[sessionId, questionId]
+          : <Object?>[sessionId, questionId, answerText],
+      orderBy: 'created_at ASC, local_id ASC',
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first[Col.localId] as String?;
+  }
+
+  /// 人工改判：写回整题 is_correct 与 grade_meta 快照。
+  ///
+  /// 只更新这两个字段和 updated_at，不动 sync_state / version —— 历史判定
+  /// 直接以快照为准，后续同步按既有队列口径处理。
+  Future<int> updateVerdict(
+    DatabaseExecutor db,
+    String attemptLocalId, {
+    required bool? isCorrect,
+    required Map<String, Object?> gradeMeta,
+  }) => db.update(
+    table,
+    <String, Object?>{
+      'is_correct': isCorrect == null ? null : (isCorrect ? 1 : 0),
+      'grade_meta': jsonEncode(gradeMeta),
+      Col.updatedAt: nowIso(),
+    },
+    where: '${Col.localId} = ?',
+    whereArgs: <Object?>[attemptLocalId],
+  );
 }

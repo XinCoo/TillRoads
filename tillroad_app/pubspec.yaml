@@ -2,7 +2,7 @@ name: tillroad_app
 description: "题路 TillRoad · 备考闭环管理（首页看板 FE-01）"
 publish_to: 'none'
 
-version: 2.1.0+78
+version: 2.26.1218+81
 
 environment:
   sdk: ^3.14.0

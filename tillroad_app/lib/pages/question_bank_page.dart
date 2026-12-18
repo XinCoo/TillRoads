@@ -16,6 +16,8 @@
 // ── 本页全本地 ──────────────────────────────────────────────────────────
 // 题库列表、详情、删除一律读本地 QuestionDao，不回落云端。
 
+import 'dart:async' show unawaited;
+
 import 'package:flutter/cupertino.dart';
 
 import '../api/question_api.dart' show BankQuestion, QuestionDetail, QuestionOption;
@@ -58,7 +60,21 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
   @override
   void initState() {
     super.initState();
+    // A4：切号 / 登出 / 本地写后统一 revision++ → 重读当前账号的题库列表。
+    kLocalDataRevision.addListener(_onLocalDataChanged);
     _load();
+  }
+
+  /// 仿 defects_page.dart：本地数据版本变化后重读，避免切回旧账号列表空。
+  void _onLocalDataChanged() {
+    if (!mounted) return;
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    kLocalDataRevision.removeListener(_onLocalDataChanged);
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -81,11 +97,21 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
       final db = await LocalDb.instance.database;
       final List<LocalQuestion> local =
           await const QuestionDao().listForManage(db, kDemoUserId);
+      // F 答案待补：缺答案的题置顶。groups 是按首次出现顺序构建的 LinkedHashMap，
+      // 因此含待补题的科目组也会排到前面；补上答案后重新读列表即自动归位。
+      final List<LocalQuestion> ordered = <LocalQuestion>[
+        ...local.where(
+          (LocalQuestion q) => q.answer == null || q.answer!.trim().isEmpty,
+        ),
+        ...local.where(
+          (LocalQuestion q) => q.answer != null && q.answer!.trim().isNotEmpty,
+        ),
+      ];
       AppLogger.instance.info('LOCAL', '浏览页读取题库 ${local.length} 条');
       // 掌握度本地无表：mastered=true/false 两档如实显示空，不假装过滤成功。
       final List<BankQuestion> list =
           _masteryFilter == _MasteryFilter.all
-              ? local.map(_fromLocal).toList(growable: false)
+              ? ordered.map(_fromLocal).toList(growable: false)
               : const <BankQuestion>[];
       final Map<String, String> names = await _loadSubjectNames();
       if (!mounted) return;
@@ -124,6 +150,7 @@ class _QuestionBankPageState extends State<QuestionBankPage> {
       createdAt: DateTime.tryParse(q.createdAt),
       options: options,
       tags: q.tags,
+      hasAnswer: q.answer != null && q.answer!.trim().isNotEmpty,
     );
   }
 
@@ -735,6 +762,13 @@ class _QuestionCard extends StatelessWidget {
         const SizedBox(height: 10),
         Row(
           children: <Widget>[
+            if (!question.hasAnswer) ...<Widget>[
+              const _Tag(
+                text: '答案待补',
+                color: AppColors.dueSoon,
+              ),
+              const SizedBox(width: 6),
+            ],
             _Tag(text: question.typeLabel, color: AppColors.accent),
             const SizedBox(width: 6),
             _Tag(text: question.sourceLabel, color: AppColors.secondaryLabel),

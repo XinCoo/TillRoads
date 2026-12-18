@@ -1,21 +1,5 @@
-// 练习配置页（练习 R1 · 任务 C1）。
-//
-// 职责：选范围 → 抽题 → 把题交给答题页。
-//   · 科目：来自 exam_profiles → subjects（与建单页同一套数据源）。
-//   · 考点：可选，来自 subjects/:id/knowledge-nodes。
-//   · 来源：我导入的 / 公共题 / 全部。
-//   · 题量：10 / 20 / 30 / 50。
-//
-// ── 一条关键设计：题量不足不报错 ──────────────────────────────────────────
-// 本地抽题在该范围题量不足时返回比请求数更短的列表。
-// 所以这一页不能把「不足」当错误处理，要先问用户「按 N 道开始？」。
-//
-// ── 数据源：全本地 ──────────────────────────────────────────────────────
-// 科目、考点、题目一律读本机 SQLite，不回落云端：
-//   · 冷启动不用等网络，离线也能抽题；
-//   · 本地为空就如实显示空状态，不再回云端取数；
-//   · 抽题走 `pickPracticeQuestions`，它额外给出每道题的云端身份
-//     （serverId），「这一轮能不能上传云端会话」只靠这个判据，见 `_pickQuestions`。
+// 练习配置页：选目标 → 选范围 → 抽题 → 把题交给答题页。
+// 科目/考点/题目全部读本机 SQLite；题量不足时按实际题数确认开始，不报错。
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
@@ -44,6 +28,29 @@ import 'practice_answering_page.dart';
 /// 可选题量（任务书 C1：10/20/30/50）。
 const List<int> kPracticeCounts = <int>[10, 20, 30, 50];
 
+/// B1 默认值优先级：页面显式带入 > 全局当前目标 > 第一张卡；并校验在列表内。
+/// 不在列表内（目标被删）一律回落第一张；列表空返回 null。
+String? resolvePracticeProfileId({
+  required String? initial,
+  required String globalCurrent,
+  required List<Map<String, Object?>> profiles,
+}) {
+  bool inList(String id) =>
+      profiles.any((Map<String, Object?> p) => '${p['id']}' == id);
+  // 依次尝试：显式带入 → 全局当前 → 第一张；每个候选都校验在列表内。
+  final String? wanted = (initial != null && initial.trim().isNotEmpty)
+      ? initial.trim()
+      : null;
+  if (wanted != null && inList(wanted)) return wanted;
+  final String global = globalCurrent.trim();
+  if (global.isNotEmpty && inList(global)) return global;
+  return profiles.isEmpty ? null : '${profiles.first['id']}';
+}
+
+/// B1 切换目标时是否清空已选科目/考点（恒真，抽成函数便于隔离测试）。
+bool shouldResetSelectionOnProfileChange(String newId, String? currentId) =>
+    newId != currentId;
+
 class PracticeConfigPage extends StatefulWidget {
   const PracticeConfigPage({
     super.key,
@@ -68,6 +75,7 @@ class PracticeConfigPage extends StatefulWidget {
 }
 
 class _PracticeConfigPageState extends State<PracticeConfigPage> {
+  List<Map<String, Object?>> _profiles = const <Map<String, Object?>>[];
   List<Map<String, Object?>> _subjects = const <Map<String, Object?>>[];
   List<Map<String, Object?>> _nodes = const <Map<String, Object?>>[];
 
@@ -249,6 +257,22 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
     };
   }
 
+  /// 切换考试目标：清空已选科目/考点并按新目标重载；写回全局目标。
+  void _pickProfile(String id) {
+    if (!shouldResetSelectionOnProfileChange(id, _profileId)) return;
+    setState(() {
+      _profileId = id;
+      _subjectId = null;
+      _nodeId = null;
+      _subjects = const <Map<String, Object?>>[];
+      _nodes = const <Map<String, Object?>>[];
+      _loadingSubjects = true;
+    });
+    setCurrentExamProfileId(id);
+    unawaited(_loadSubjects(id));
+    unawaited(_collectDebugInfo());
+  }
+
   Future<void> _loadProfiles() async {
     try {
       final List<Map<String, Object?>> profiles = await loadExamProfiles(
@@ -256,19 +280,13 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
       );
       if (!mounted) return;
       setState(() {
-        // 阶段3.5：目标优先级 = 页面显式带入 > 全局当前目标 > 第一张。
-        // 显式带入/全局值若不在列表里（目标被删）则回落第一张，绝不串用。
-        final String? wanted =
-            _profileId ??
-            (kCurrentExamProfileId.trim().isEmpty
-                ? null
-                : kCurrentExamProfileId.trim());
-        final bool wantedExists =
-            wanted != null &&
-            profiles.any((Map<String, Object?> p) => '${p['id']}' == wanted);
-        _profileId = wantedExists
-            ? wanted
-            : (profiles.isEmpty ? null : '${profiles.first['id']}');
+        _profiles = profiles;
+        // B1：目标优先级 = 页面显式带入 > 全局当前目标 > 第一张，且校验在列表内。
+        _profileId = resolvePracticeProfileId(
+          initial: _profileId,
+          globalCurrent: kCurrentExamProfileId,
+          profiles: profiles,
+        );
         // 同步回全局，保证其他入口拿到与主页一致的当前目标。
         if (_profileId != null) setCurrentExamProfileId(_profileId!);
         _loadingProfiles = false;
@@ -449,9 +467,42 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
       children: <Widget>[
         if (_bannerError != null) FormErrorBanner(message: _bannerError!),
         FormFieldGroup(
+          label: '考试目标',
+          required: true,
+          child: _loadingProfiles
+              ? const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CupertinoActivityIndicator(radius: 9),
+                  ),
+                )
+              : (_profiles.isEmpty
+                  ? const FormEmptyHint(text: '还没有考试目标，请先在首页创建')
+                  : FormChipGroup(
+                      options: _profiles
+                          .map((Map<String, Object?> p) => '${p['id']}')
+                          .toList(growable: false),
+                      selected: _profileId,
+                      labelOf: (String id) {
+                        for (final Map<String, Object?> p in _profiles) {
+                          if ('${p['id']}' == id) {
+                            final String label = '${p['target_label'] ?? ''}'.trim();
+                            if (label.isNotEmpty) return label;
+                            final String type = '${p['exam_type'] ?? ''}'.trim();
+                            return type.isEmpty ? '考试目标' : type;
+                          }
+                        }
+                        return id;
+                      },
+                      onChanged: _pickProfile,
+                    )),
+        ),
+        FormFieldGroup(
           label: '来源',
           required: true,
-          hint: '「我导入的」的题有标准答案，可自动判分；「公共题」没有答案，需要你自己评对错',
+          hint: '我导入的可自动判分；公共题需自评',
           child: FormChipGroup(
             options: PracticeSource.values
                 .map((PracticeSource s) => s.wire)
@@ -465,7 +516,7 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
         FormFieldGroup(
           label: '题量',
           required: true,
-          hint: '实际能抽到多少题由题库决定；不够时会先问你',
+          hint: '不足时按实际题数开始',
           child: FormChipGroup(
             options: kPracticeCounts
                 .map((int c) => '$c')
@@ -509,7 +560,7 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
           label: '考点',
           hint: _loadingNodes
               ? '正在加载考点…'
-              : (_nodes.isEmpty ? '该科目下暂无考点，可不选' : '可不选；选了只抽该考点的题'),
+              : (_nodes.isEmpty ? '该科目下暂无考点' : '可不选'),
           child: _loadingNodes
               ? const Padding(
                   padding: EdgeInsets.symmetric(vertical: 8),
@@ -552,17 +603,6 @@ class _PracticeConfigPageState extends State<PracticeConfigPage> {
         const SizedBox(height: 8),
         FormSubmitButton(label: '抽题并开始', busy: _busy, onPressed: _start),
         const SizedBox(height: 12),
-        Text(
-          '练习不限时。抽到的题都同步过云端时，提交会存一次云端练习记录，'
-          '可以在「我的 → 练习记录」里回看；含「只在本机」的题时整轮不上传，'
-          '成绩只按本地判分显示。',
-          style: const TextStyle(
-            fontFamily: kFontFamily,
-            fontSize: 12,
-            height: 1.4,
-            color: AppColors.tertiaryLabel,
-          ),
-        ),
         if (_debugInfo != null && _debugCardVisible) ...<Widget>[
           const SizedBox(height: 12),
           PracticeDebugCard(

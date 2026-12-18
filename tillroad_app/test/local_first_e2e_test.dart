@@ -222,6 +222,7 @@ void main() {
         userId: kDemoUserId,
         count: 5,
         source: LocalQuestionSource.all,
+        requireAnswer: false, // 验收②验证「导入→抽题→判分」链路；真实题库全为空答案，此处不启用答案过滤
       );
 
       expect(pick.available, greaterThanOrEqualTo(5));
@@ -294,6 +295,7 @@ void main() {
         userId: kDemoUserId,
         count: available + 50,
         source: LocalQuestionSource.all,
+        requireAnswer: false, // 验收②验证题量不足口径，与 localQuestionCount（不过滤答案）保持一致
       );
 
       expect(pick.requested, available + 50);

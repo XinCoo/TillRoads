@@ -406,6 +406,7 @@ void main() {
         userId: kMe,
         count: 10,
         source: LocalQuestionSource.mine,
+        requireAnswer: false, // 本例验证字段映射，essay-1 无标准答案也要能抽到
       );
       final Map<String, LocalPracticeQuestion> byId = <String, LocalPracticeQuestion>{
         for (final LocalPracticeQuestion q in pick.items) q.localId: q,

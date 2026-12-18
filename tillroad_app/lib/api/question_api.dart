@@ -54,6 +54,7 @@ class BankQuestion {
     this.createdAt,
     this.options = const <String>[],
     this.tags = const <String>[],
+    this.hasAnswer = true,
   });
 
   final String id;
@@ -85,6 +86,10 @@ class BankQuestion {
 
   /// 考点标签（后端 tags jsonb 数组）。列表口径也带上，管理页要显示/编辑它。
   final List<String> tags;
+
+  /// 是否有答案阶段5「答案待补」：false 的题在题库列表显示徽标、置顶，
+  /// 且练习抽题阶段排除。默认 true 兼容老构造点。
+  final bool hasAnswer;
 
   /// 题型展示名。
   String get typeLabel => questionTypeLabel(type);

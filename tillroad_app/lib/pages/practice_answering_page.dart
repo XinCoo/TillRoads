@@ -32,6 +32,8 @@ import '../api/practice_api.dart'
         PracticeSubmitResult;
 import '../local/local_practice.dart'
     show newLocalSessionId, persistPracticeSessionLocally;
+import '../local/grading_engine.dart'
+    show GradeResult, gradeQuestion, parseAnswerSpec;
 import '../theme/app_theme.dart';
 import '../widgets/form_field.dart';
 import 'practice_result_page.dart';
@@ -91,55 +93,29 @@ class _AnswerState {
   bool get answered =>
       selected.isNotEmpty || selfJudged != null || textAnswer.isNotEmpty;
 
-  /// 客户端判分：自己的题用 answer 比对；公共题用自评。
-  bool? get isCorrect {
-    if (question.hasAnswer && question.answer != null) {
-      if (question.wantsFreeText) {
-        // ★ m42080：文本题（含填空）拿用户输出与标准答案归一后比。
-        //   口径与 server/mock_report.mjs 的 normalizeAnswerText 一致：
-        //   去空白 + 去标点 + NFKC 折半角 + 大写，然后逐字比。
-        //   不做“按空拆开逐空比”——标准答案里的“、”已被归一掉，拆不出来。
-        final String expected = _normalizeFreeText(question.answer!);
-        final String actual = _normalizeFreeText(textAnswer);
-        if (actual.isEmpty || expected.isEmpty) return null;
-        return expected == actual;
-      }
-      final String expected = _normalizeAnswer(question.answer!);
-      final String actual = _normalizeAnswer(selected.join(''));
-      if (actual.isEmpty) return null; // 没作答 → 未判定
-      return expected == actual;
-    }
-    // 没有标准答案：只认自评。
-    return selfJudged;
+  /// 判分结果（阶段5 引擎）。缓存一次，供 isCorrect 与 gradeMeta 共用，
+  /// 保证「提交写库的判定」与「grade_meta 快照」严格一致。
+  late final GradeResult gradeResult = _computeGrade();
+
+  GradeResult _computeGrade() {
+    final String userAnswer = userAnswerText;
+    return gradeQuestion(
+      type: question.type,
+      stem: question.stem,
+      answer: question.answer,
+      userAnswer: userAnswer,
+      spec: parseAnswerSpec(question.answerSpec),
+      selfJudged: selfJudged,
+    );
   }
 
-  /// 文本题归一：与 server/mock_report.mjs 的 normalizeAnswerText 同口径 ——
-  /// NFKC 折半角 → 去空白与标点 → 大写。保留中文与数字。
-  ///
-  /// ★ 老实现 `_normalizeAnswer` 用 `[^A-Za-z]` 切分，中文全被吃掉，
-  ///   填空答案“张江模力社区”归一成空串，于是永远判「未判定」。
-  static String _normalizeFreeText(String raw) {
-    // Dart 没有内置 NFKC；填空场景下的全角字母/数字由下面两步覆盖：
-    //   ① 全角 ASCII（FF01-FF5E）映射回半角；全角空格（3000）当普通空白。
-    final String folded = raw.replaceAllMapped(
-      RegExp(r'[\uFF01-\uFF5E]'),
-      (Match m) => String.fromCharCode(m.group(0)!.codeUnitAt(0) - 0xFEE0),
-    );
-    return folded
-        .replaceAll(RegExp(r'[\s\u3000]'), '')
-        .replaceAll(RegExp(r'''[，。！？；：（）【】《》、,.!?;:\(\)\[\]<>"'`]'''), '')
-        .toUpperCase();
-  }
-  /// 把答案归一成可比的形式：去空白、转大写、多选按字母排序。
-  static String _normalizeAnswer(String raw) {
-    final List<String> parts = raw
-        .toUpperCase()
-        .split(RegExp(r'[^A-Za-z]'))
-        .where((String s) => s.isNotEmpty)
-        .toList();
-    parts.sort();
-    return parts.join('');
-  }
+  /// 客户端判分（阶段5 引擎口径）：自己的题用本地确定性判分；公共题 / 主观题
+  /// / 规格未审核 → 回退自评。没作答时统一记「未判定」。
+  bool? get isCorrect => answered ? gradeResult.isCorrect : null;
+
+  /// 落库用的判分快照（graded_by / blanks / points / fingerprint / at）。
+  Map<String, Object?>? get gradeMeta => gradeResult.meta.toJson();
+
 
   /// 用户答案的展示文本（多选时按选项 key 顺序拼）。
   String get userAnswerText {
@@ -254,6 +230,7 @@ class _PracticeAnsweringPageState extends State<PracticeAnsweringPage> {
             correctAnswer: s.question.answer,
             isCorrect: s.isCorrect,
             hasAnswer: s.question.hasAnswer,
+            gradeMeta: s.gradeMeta,
           ),
         )
         .toList(growable: false);

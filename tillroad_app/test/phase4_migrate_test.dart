@@ -481,6 +481,39 @@ void main() {
         .toSet();
     expect(questionLocalIds.length, 2);
 
+    // A6：目录表随 .tillroad 一起恢复，题目按 wire id 命中真实目录行，
+    // 不再落「未分类」兜底（subject_id / knowledge_node_id 均为 wire 恒等映射）。
+    for (final Map<String, Object?> q in importedQuestions) {
+      expect(
+        q['subject_id'],
+        kSubjectWire,
+        reason: 'A6：题目应命中恢复的科目目录行：${q['subject_id']}',
+      );
+      expect(
+        q['knowledge_node_id'],
+        kNodeWire,
+        reason: 'A6：题目应命中恢复的考点目录行：${q['knowledge_node_id']}',
+      );
+    }
+    expect(
+      (await queryB(
+        'subjects',
+        where: 'local_id = ?',
+        whereArgs: <Object?>[kSubjectWire],
+      )).length,
+      1,
+      reason: 'A6：科目目录行应恢复',
+    );
+    expect(
+      (await queryB(
+        'knowledge_nodes',
+        where: 'local_id = ?',
+        whereArgs: <Object?>[kNodeWire],
+      )).length,
+      1,
+      reason: 'A6：考点目录行应恢复',
+    );
+
     // exam_profiles：兜底档案 + 从文件恢复的那一行；wire 行唯一。
     final List<Map<String, Object?>> profiles = await queryB(
       'exam_profiles',
@@ -642,5 +675,43 @@ void main() {
       profiles.every((Map<String, Object?> row) => row['user_id'] == kB),
       isTrue,
     );
+  });
+
+  // ── ⑦ A7：单表恢复失败只记 warning，不影响题目与其他表 ──────────────────────
+  test('⑦ A7：附加表恢复失败收集到 warnings，题目主结果不变', () async {
+    final Map<String, Object?> payload = await seededPayload();
+    setCurrentUserId(kB);
+    await LocalDb.instance.switchToUser(kB);
+    final Database db = await LocalDb.instance.database;
+    // 用触发器强制 actions 表插入失败，验证逐表隔离：失败表记告警、其余表照常恢复。
+    await db.execute('''
+      CREATE TRIGGER fail_actions BEFORE INSERT ON actions
+      BEGIN
+        SELECT RAISE(ABORT, 'forced actions failure');
+      END;
+    ''');
+
+    final ImportLocalResult result = await importQuestionsLocally(
+      filename: 'snapshot.tillroad',
+      bytes: gzipPayload(payload),
+    );
+    expect(result.error, isNull, reason: '${result.error}');
+    expect(result.added, 2, reason: '题目主结果不应受附加表失败影响');
+    expect(result.warnings, isNotEmpty, reason: '应收集到恢复失败告警');
+    expect(
+      result.warnings.any((String w) => w.contains('actions')),
+      isTrue,
+      reason: '告警应指明失败的表：${result.warnings}',
+    );
+    // 其他表不受影响：exam_profiles / defect_tickets 仍恢复。
+    expect(
+      (await queryB(
+        'exam_profiles',
+        where: 'server_id = ?',
+        whereArgs: <Object?>[kProfileWire],
+      )).length,
+      1,
+    );
+    expect((await queryB('defect_tickets')).length, 1);
   });
 }

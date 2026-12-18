@@ -29,7 +29,7 @@
 //   · 枚举一律 TEXT，取值与 schema.sql 的 enum 逐字一致。
 
 /// 本地库 schema 版本。改表结构必须 +1 并在 [LocalSchema.onUpgrade] 里加迁移。
-const int kLocalSchemaVersion = 8;
+const int kLocalSchemaVersion = 9;
 
 /// 建表语句：顺序即执行顺序（无外键约束，故顺序只影响可读性）。
 ///
@@ -327,6 +327,7 @@ CREATE TABLE IF NOT EXISTS questions (
   is_official       INTEGER NOT NULL DEFAULT 0,
   content_hash      TEXT NOT NULL,
   generation_meta   TEXT,
+  answer_spec       TEXT,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL,
   deleted_at        TEXT,
@@ -480,6 +481,7 @@ CREATE TABLE IF NOT EXISTS attempts (
   duration_ms   INTEGER,
   answer_text   TEXT,
   mock_exam_id  TEXT,
+  grade_meta    TEXT,
   created_at    TEXT,
   updated_at    TEXT,
   version       INTEGER NOT NULL DEFAULT 1

@@ -27,7 +27,7 @@
 // 所以结论是「id 取云端身份优先、本地身份兜底」，而 `serverId` 单独留着，
 // 是因为「这道题能不能上传」这个判定不能靠 id 的字符串去猜 —— 见
 // [LocalPracticeQuestion.serverId] 的注释。
-import 'dart:convert' show jsonDecode;
+import 'dart:convert' show jsonDecode, jsonEncode;
 import 'dart:math';
 
 import 'package:sqflite/sqflite.dart';
@@ -93,6 +93,7 @@ class LocalPracticeQuestion {
         isSubjective: q.isSubjective,
         isMine: !q.isOfficial,
         hasAnswer: q.hasAnswer,
+        answerSpec: q.answerSpec.isEmpty ? null : q.answerSpec,
       ),
     );
   }
@@ -215,6 +216,9 @@ Future<LocalPracticePick> pickPracticeQuestions({
   String? knowledgeNodeId,
   required int count,
   required LocalQuestionSource source,
+  // 默认 true：按「答案待补」语义，空/纯空白答案的题不参与抽取（作答页不传此参）。
+  // 仅需验证导入/字段映射等链路、不关心答案过滤的测试可显式传 false。
+  bool requireAnswer = true,
 }) async {
   final Database db = await LocalDb.instance.database;
   const QuestionDao dao = QuestionDao();
@@ -254,6 +258,7 @@ Future<LocalPracticePick> pickPracticeQuestions({
     knowledgeNodeId: knowledgeNodeId,
     knowledgeNodeAltId: localNodeId,
     source: source,
+    requireAnswer: requireAnswer,
   );
 
   if (available == 0) {
@@ -288,6 +293,7 @@ Future<LocalPracticePick> pickPracticeQuestions({
     knowledgeNodeAltId: localNodeId,
     count: take,
     source: source,
+    requireAnswer: requireAnswer,
   );
 
   return LocalPracticePick(
@@ -471,6 +477,9 @@ Future<PracticeSubmitResult> persistPracticeSessionLocally({
         'is_correct': isCorrect == null ? null : (isCorrect ? 1 : 0),
         'duration_ms': durationMs,
         'answer_text': a.userAnswer,
+        'grade_meta': a.gradeMeta == null || a.gradeMeta!.isEmpty
+            ? null
+            : jsonEncode(a.gradeMeta),
         Col.createdAt: now,
         Col.updatedAt: now,
         Col.version: 1,
@@ -580,6 +589,7 @@ Future<PracticeSessionDetail?> loadLocalPracticeSessionDetail(
       durationMs: a['duration_ms'] as int?,
       options: _practiceOptionsFromJson(q?['options']),
       isMine: isMine,
+      gradeMeta: a['grade_meta'],
     ));
   }
   return PracticeSessionDetail(

@@ -113,13 +113,10 @@ Future<SwitchTokenResult> switchApiToken(
   // P0.5 空 id 防护：/me 缺 id 时 UserProfile.fromJson 兜底空串，这里写盘前
   // 显式判空——绝不把 kDemoUserId 写成空串（会让按 user_id 的查询全空）。
   final String newUserId = profile.id.trim();
-  if (newUserId.isNotEmpty) {
-    await persistCurrentUserId(newUserId);
-    // 阶段4：换账号后切到新账号的独立库（clearSessionLocalState 已清旧库业务表，
-    // 这里把连接指向新库；旧账号的库文件保留）。
-    // P0 F3：再经 userKey 判空，默认演示 id 不切库。
-    await LocalDb.instance.switchToUserIfIdentified(newUserId);
-  }
+  // A1（阶段6）：身份落定后的统一收尾——persist + 切库 + revision++/账号代次++。
+  // 原先 clearSessionLocalState 里的早期 revision++ 已移除：它发生在写 id / 切库
+  // 之前，监听方会先读到旧库数据（切回 002 列表空的竞态根因）。
+  await applyCurrentUser(newUserId);
   return SwitchTokenResult(
     profile: profile,
     removedFiles: removedFiles,
@@ -145,7 +142,8 @@ Future<int> clearSessionLocalState() async {
     final DatabaseExecutor db = await LocalDb.instance.database;
     await LocalDaos.pending.deleteAll(db);
     await LocalDaos.meta.deleteAll(db);
-    kLocalDataRevision.value++;
+    // A1（阶段6）：revision++ 上移到 applyCurrentUser，等写 id / 切库全部完成后
+    // 再统一通知；这里不再 ++（设置页「清除数据」不走本函数，不受影响）。
   } catch (e) {
     AppLogger.instance.warn('SESSION', '清空会话态数据失败：$e');
   }

@@ -33,7 +33,7 @@ import '../api/api_client.dart' show ApiException;
 import '../api/auth_api.dart' show AuthApi, LicenseVerifyResult;
 import '../api/user_api.dart' show UserApi, UserProfile;
 import '../config/api_config.dart'
-    show hasApiToken, kApiToken, kUseMock;
+    show hasApiToken, kAccountGeneration, kApiToken, kUseMock;
 import '../config/device_info.dart' show getDeviceName, getOrCreateDeviceId;
 import '../logging/app_logger.dart';
 import '../pages/api_token_page.dart';
@@ -77,7 +77,9 @@ class _AppGateState extends State<AppGate> {
 
   @override
   Widget build(BuildContext context) {
-    if (kUseMock) return const RootTabs();
+    if (kUseMock) {
+      return RootTabs(key: ValueKey<int>(kAccountGeneration.value));
+    }
     final bool? done = _onboardingDone;
     if (done == null) {
       return const CupertinoPageScaffold(
@@ -111,6 +113,8 @@ class _ApiTokenGateState extends State<ApiTokenGate> {
   @override
   void initState() {
     super.initState();
+    // A3：账号身份真正变化时由门禁统一重建 RootTabs（清保活路由）。
+    kAccountGeneration.addListener(_onAccountChanged);
     if (kUseMock) {
       _action = LicenseGateAction.enterApp;
       return;
@@ -121,7 +125,24 @@ class _ApiTokenGateState extends State<ApiTokenGate> {
   @override
   void dispose() {
     _silentVerifyTimer?.cancel();
+    kAccountGeneration.removeListener(_onAccountChanged);
     super.dispose();
+  }
+
+  /// 账号代次变化（真实切号 / 登出）后的根级复位。
+  ///
+  /// · 登出：token 已清空 → 回 enterToken，显示登录页；
+  /// · 切号：token 仍在 → action 不变，但必须 setState，让带代次 key 的
+  ///   RootTabs 重建 —— 三个 CupertinoTabView 的 Navigator 连同保活详情页
+  ///   一起销毁，这正是项目里没有具名路由时「清栈回首页」的真实做法。
+  void _onAccountChanged() {
+    if (!mounted || kUseMock) return;
+    if (!hasApiToken) {
+      _silentVerifyTimer?.cancel();
+      setState(() => _action = LicenseGateAction.enterToken);
+      return;
+    }
+    setState(() {});
   }
 
   /// 读 Token + 许可缓存 → 纯函数决策。任何异常都按「未验证/未通过」处理。
@@ -176,7 +197,9 @@ class _ApiTokenGateState extends State<ApiTokenGate> {
 
   @override
   Widget build(BuildContext context) {
-    if (kUseMock) return const RootTabs();
+    if (kUseMock) {
+      return RootTabs(key: ValueKey<int>(kAccountGeneration.value));
+    }
     final LicenseGateAction? action = _action;
     if (action == null) {
       return const CupertinoPageScaffold(
@@ -204,7 +227,8 @@ class _ApiTokenGateState extends State<ApiTokenGate> {
               setState(() => _action = LicenseGateAction.enterToken),
         );
       case LicenseGateAction.enterApp:
-        return const RootTabs();
+        // A3：代次做 key → 账号切换时整棵 Tab 树重建，清掉旧账号的保活路由。
+        return RootTabs(key: ValueKey<int>(kAccountGeneration.value));
     }
   }
 }

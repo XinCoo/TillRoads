@@ -57,6 +57,7 @@ class LocalQuestion {
     this.isSubjective = false,
     this.isOfficial = false,
     this.generationMeta = const <String, Object?>{},
+    this.answerSpec = const <String, Object?>{},
     this.deletedAt,
     this.version = 1,
   });
@@ -85,6 +86,10 @@ class LocalQuestion {
   final bool isOfficial;
   final String contentHash;
   final Map<String, Object?> generationMeta;
+
+  /// 判分规格 JSON（阶段5）：{answer_mode, blanks, blanks_unordered, rubric, review_status}。
+  /// 走 [toRow] 持久化到 questions.answer_spec；解析失败降级为空 Map。
+  final Map<String, Object?> answerSpec;
   final String createdAt;
   final String updatedAt;
   final String? deletedAt;
@@ -125,6 +130,7 @@ class LocalQuestion {
       isOfficial: (row['is_official'] as int? ?? 0) != 0,
       contentHash: (row['content_hash'] as String?) ?? '',
       generationMeta: _parseMap(row['generation_meta']),
+      answerSpec: _parseMap(row['answer_spec']),
       createdAt: (row['created_at'] as String?) ?? '',
       updatedAt: (row['updated_at'] as String?) ?? '',
       deletedAt: row['deleted_at'] as String?,
@@ -161,6 +167,7 @@ class LocalQuestion {
       'generation_meta': generationMeta.isEmpty
           ? null
           : jsonEncode(generationMeta),
+      'answer_spec': answerSpec.isEmpty ? null : jsonEncode(answerSpec),
       Col.createdAt: createdAt,
       Col.updatedAt: updatedAt,
       'deleted_at': deletedAt,
@@ -188,6 +195,7 @@ class LocalQuestion {
     bool? isOfficial,
     String? contentHash,
     Map<String, Object?>? generationMeta,
+    Map<String, Object?>? answerSpec,
     String? createdAt,
     String? updatedAt,
     String? deletedAt,
@@ -213,6 +221,7 @@ class LocalQuestion {
       isOfficial: isOfficial ?? this.isOfficial,
       contentHash: contentHash ?? this.contentHash,
       generationMeta: generationMeta ?? this.generationMeta,
+      answerSpec: answerSpec ?? this.answerSpec,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       deletedAt: deletedAt ?? this.deletedAt,
@@ -642,6 +651,7 @@ class QuestionDao extends SyncTableDao {
     String? subjectId,
     List<String>? types,
     String? importFilename,
+    bool? hasAnswer,
     int? limit,
     int? offset,
   }) async {
@@ -663,6 +673,13 @@ class QuestionDao extends SyncTableDao {
     if (types != null && types.isNotEmpty) {
       clauses.add('type IN (${List<String>.filled(types.length, '?').join(',')})');
       args.addAll(types);
+    }
+    if (hasAnswer != null) {
+      clauses.add(
+        hasAnswer
+            ? "(answer IS NOT NULL AND TRIM(answer) <> '')"
+            : "(answer IS NULL OR TRIM(answer) = '')",
+      );
     }
     final StringBuffer sql = StringBuffer(
       'SELECT * FROM $table WHERE ${clauses.join(' AND ')} '
@@ -864,8 +881,12 @@ class QuestionDao extends SyncTableDao {
     int? count,
     LocalQuestionSource source = LocalQuestionSource.all,
     bool includeOfficialWhenMine = false,
+    bool requireAnswer = false,
   }) async {
     final List<String> clauses = <String>['deleted_at IS NULL'];
+    if (requireAnswer) {
+      clauses.add("answer IS NOT NULL AND TRIM(answer) <> ''");
+    }
     final List<Object?> args = <Object?>[];
 
     // 范围。subject_id / knowledge_node_id 可能来自两套 id 空间：云端
@@ -927,8 +948,12 @@ class QuestionDao extends SyncTableDao {
     String? knowledgeNodeAltId,
     LocalQuestionSource source = LocalQuestionSource.all,
     bool includeOfficialWhenMine = false,
+    bool requireAnswer = false,
   }) async {
     final List<String> clauses = <String>['deleted_at IS NULL'];
+    if (requireAnswer) {
+      clauses.add("answer IS NOT NULL AND TRIM(answer) <> ''");
+    }
     final List<Object?> args = <Object?>[];
 
     // 双 id 匹配：与 listForPractice 同口径（wire id 与本地 local_id 都认）。

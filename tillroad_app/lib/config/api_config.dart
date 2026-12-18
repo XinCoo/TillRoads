@@ -3,7 +3,11 @@
 // 两件事在这里集中：走不走真 API、后端地址是什么。
 // 都放在常量里，页面与 api 层都不自己拼 URL。
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../local/first_fill.dart' show kLocalDataRevision;
+import '../local/local_db.dart' show LocalDb;
 
 /// 是否使用本地 mock 数据。
 ///
@@ -70,6 +74,48 @@ Future<void> persistCurrentUserId(String id) async {
   setCurrentUserId(normalized);
   final preferences = await SharedPreferences.getInstance();
   await preferences.setString(kCurrentUserIdPrefsKey, normalized);
+}
+
+/// 账号身份代次：账号**真正切换**（含登出）时才 +1。
+///
+/// 与 [kLocalDataRevision] 分工：后者每次本地写都 +1（页面重读数据），
+/// 代次只在身份变化时 +1（重建导航栈）。根门禁用它给 RootTabs 做 key，
+/// 代次一变三个 CupertinoTabView 连同各自的 Navigator 一起重建，
+/// 彻底清掉切号前的保活路由（切回旧账号显示空列表的根因之一）。
+/// 普通写入不会掀翻导航栈。
+final ValueNotifier<int> kAccountGeneration = ValueNotifier<int>(0);
+
+/// 身份结算的统一收尾：持久化 id → 切账号库 → revision++ / 账号代次++。
+///
+/// 登录（license_gate.settleIdentityFromProfile）与切 Token
+/// （session.switchApiToken）两条路径都走这里，保证 kLocalDataRevision 只在
+/// 身份**落定之后** +1。原先 session.clearSessionLocalState 里的早期 ++ 发生在
+/// 写 id / 切库之前，监听方会先读到旧库数据（切回 002 列表空的竞态根因）。
+Future<void> applyCurrentUser(String userId) async {
+  final String id = userId.trim();
+  final String previous = _currentUserId.trim();
+  final bool changed = id.isNotEmpty && id != previous;
+  if (id.isNotEmpty) await persistCurrentUserId(id);
+  await LocalDb.instance.switchToUserIfIdentified(id);
+  kLocalDataRevision.value++;
+  if (changed) kAccountGeneration.value++;
+}
+
+/// 退出登录：把当前 id 清回默认演示 id（内存 + 落盘），切回 default 库并通知。
+///
+/// [setCurrentUserId] / [persistCurrentUserId] 都拒绝空 id，登出必须显式清空，
+/// 否则 kDemoUserId 会一直停在旧账号上。对应 A2：activeUserKey == ''。
+Future<void> resetCurrentUser() async {
+  _currentUserId = kDefaultUserId;
+  try {
+    final SharedPreferences preferences = await SharedPreferences.getInstance();
+    await preferences.remove(kCurrentUserIdPrefsKey);
+  } catch (e) {
+    // 落盘清失败不影响内存回退与切库。
+  }
+  await LocalDb.instance.switchToUser('');
+  kLocalDataRevision.value++;
+  kAccountGeneration.value++;
 }
 
 /// 启动时恢复上次登录用户的 id。

@@ -44,7 +44,6 @@ import '../utils/license_cache.dart' show clearLicenseCache;
 import '../utils/session.dart';
 import '../widgets/common.dart';
 import '../widgets/toast_overlay.dart';
-import 'api_token_page.dart';
 import 'exam_config_page.dart';
 import 'mock_page.dart';
 import 'practice_history_page.dart';
@@ -460,31 +459,11 @@ class _ProfilePageState extends State<ProfilePage> {
     // m53225 C3：退出登录时许可缓存属于上一个账号，一并清掉（device_id 保留）。
     await clearLicenseCache();
     await saveApiToken('');
-    // P0 F3/T5：退出登录不再以空 key 切库——保留当前真实库，避免回落到
-    // default 空库造成"数据消失"；真正切库发生在下次登录（同账号不切、换账号
-    // 由 switchApiToken 按新 id 切到新库）。
-    await LocalDb.instance.switchToUserIfIdentified('');
-    if (!mounted) return;
-
-    setState(() {
-      _stats = null;
-      _summary = null;
-    });
-    // push 而不是 pushAndRemoveUntil：本页只是 Tab 根页，把 RootTabs 从根
-    // Navigator 上剥掉之后就再也回不来（本页无权重建 ApiTokenGate）。
-    // 保存新 token 后自动回到本页 —— 与「换一个凭证继续用」的预期一致。
-    await Navigator.of(context).push<void>(
-      appRoute<void>(
-        context,
-        ApiTokenPage(
-          onSaved: () {
-            Navigator.of(context).pop();
-          },
-        ),
-      ),
-    );
-    if (!mounted) return;
-    await _refresh();
+    // A2 + A1（阶段6）：退出登录真正切回 default 库（activeUserKey==''），
+    // 并把 kDemoUserId 重置为默认 id（内存 + 落盘），最后统一 revision++。
+    // 账号代次 ++ 后根门禁重建 RootTabs（A3）：三个 Tab 的 Navigator 连同
+    // 保活详情页一起销毁；token 已清空 → 门禁落到 ApiTokenPage（登录页）。
+    await resetCurrentUser();
   }
 
   /// 切换 Token 失败时的报错弹窗。

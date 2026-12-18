@@ -55,6 +55,7 @@ import '../widgets/log_export_sheet.dart' show kLogExportIcon, kLogExportLabel;
 import '../widgets/toast_overlay.dart';
 import 'api_token_page.dart';
 import 'device_manage_page.dart';
+import 'question_import_page.dart';
 
 /// Token 在 shared_preferences 里的键名。
 ///
@@ -459,6 +460,23 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         CupertinoListTile(
           leading: const Icon(
+            CupertinoIcons.arrow_down_doc,
+            color: AppColors.accent,
+          ),
+          title: const Text('导入/恢复备份'),
+          subtitle: const Text(
+            '从 .tillroad 或 .json 文件恢复题库与本地历史',
+            style: TextStyle(
+              fontFamily: kFontFamily,
+              fontSize: 12,
+              color: AppColors.secondaryLabel,
+            ),
+          ),
+          trailing: const CupertinoListTileChevron(),
+          onTap: _openImport,
+        ),
+        CupertinoListTile(
+          leading: const Icon(
             CupertinoIcons.folder_badge_plus,
             color: AppColors.accent,
           ),
@@ -729,6 +747,15 @@ class _SettingsPageState extends State<SettingsPage> {
   void _openDeviceManage() {
     Navigator.of(context).push<void>(
       CupertinoPageRoute<void>(builder: (BuildContext ctx) => const DeviceManagePage()),
+    );
+  }
+
+  /// 导入/恢复备份（阶段6-A A5）：push 到 QuestionImportPage。
+  /// 该文件选择器已放开 .json / .tillroad 两种扩展名（见 kSupportedExtensions），
+  /// .tillroad 走全量恢复（含目录表 + 7 张本地历史表），.json 走普通题库导入。
+  void _openImport() {
+    Navigator.of(context).push<void>(
+      appRoute<void>(context, const QuestionImportPage()),
     );
   }
 

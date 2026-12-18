@@ -57,6 +57,7 @@ class PracticeQuestion {
     this.isSubjective = false,
     this.isMine = false,
     this.hasAnswer = false,
+    this.answerSpec,
   });
 
   final String id;
@@ -77,6 +78,10 @@ class PracticeQuestion {
 
   /// 是否有标准答案 → false 时前端要「请自评」。
   final bool hasAnswer;
+
+  /// 这道题的判分规格原始值（questions.answer_spec 解析后的 Map）。
+  /// 空 / 未审核时判分引擎自动回退自评，绝不误判。
+  final Object? answerSpec;
 
   /// 题型标签（跟题库页保持同一套说法）。
   String get typeLabel {
@@ -252,6 +257,7 @@ class PracticeAnswerRecord {
     this.durationMs,
     this.options = const <PracticeOption>[],
     this.isMine = false,
+    this.gradeMeta,
   });
 
   final String questionId;
@@ -272,6 +278,9 @@ class PracticeAnswerRecord {
 
   /// 是否是自己的题。
   final bool isMine;
+
+  /// 判分快照原始值（attempts.grade_meta）。历史读它展示，不重算。
+  final Object? gradeMeta;
 
   bool get isWrong => isCorrect == false;
 }
@@ -310,6 +319,7 @@ class PracticeLocalAnswer {
     this.correctAnswer,
     this.isCorrect,
     this.hasAnswer = false,
+    this.gradeMeta,
   });
 
   final String questionId;
@@ -325,6 +335,10 @@ class PracticeLocalAnswer {
 
   /// 是否有标准答案（false = 公共题，只能自评）。
   final bool hasAnswer;
+
+  /// 本引擎产出的判分快照（GradeMeta.toJson() 的 Map），提交时随作答一起落库。
+  /// null = 未走引擎（理论上不会发生；保留兼容旧调用方）。
+  final Map<String, Object?>? gradeMeta;
 
   bool get isWrong => isCorrect == false;
 }

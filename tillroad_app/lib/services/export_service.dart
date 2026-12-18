@@ -315,6 +315,9 @@ class ExportService {
           'tags': question.tags.isEmpty ? null : question.tags,
           'is_subjective': question.isSubjective,
           'content_hash': question.contentHash,
+          'answer_spec': question.answerSpec.isEmpty
+              ? null
+              : jsonEncode(question.answerSpec),
           'created_at': question.createdAt,
         },
     ];
@@ -366,6 +369,7 @@ class ExportService {
           'duration_ms': row['duration_ms'],
           'answer_text': row['answer_text'],
           'mock_exam_id': row['mock_exam_id'],
+          'grade_meta': row['grade_meta'],
           'created_at': row['created_at'],
           'updated_at': row['updated_at'],
           'version': row['version'],

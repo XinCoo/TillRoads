@@ -214,6 +214,32 @@ class LocalDb {
             }
           }
 
+          // v8 → v9（阶段5 判分引擎）：questions.answer_spec / attempts.grade_meta。
+          // 纯加列、可空 TEXT，历史行安全；严禁 DROP / DELETE / rebuild。
+          // 用 PRAGMA 探查保证幂等（升级只发生一次，但测试可能重复跑迁移）。
+          if (from < 9) {
+            final List<Map<String, Object?>> qCols =
+                await db.rawQuery("PRAGMA table_info(questions)");
+            if (!qCols.any((Map<String, Object?> c) =>
+                c['name'] == 'answer_spec')) {
+              await db.execute(
+                'ALTER TABLE questions ADD COLUMN answer_spec TEXT',
+              );
+            }
+            final List<Map<String, Object?>> aCols =
+                await db.rawQuery("PRAGMA table_info(attempts)");
+            if (!aCols.any((Map<String, Object?> c) =>
+                c['name'] == 'grade_meta')) {
+              await db.execute(
+                'ALTER TABLE attempts ADD COLUMN grade_meta TEXT',
+              );
+            }
+            AppLogger.instance.info(
+              'LOCAL',
+              '判分列升级 v$from→v$to（answer_spec / grade_meta，仅加列）',
+            );
+          }
+
           assert(from < to, 'onUpgrade 只在版本上升时触发');
         },
       ),

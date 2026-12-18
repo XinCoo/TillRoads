@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # TillRoad release 构建（Git Bash）。
 # 用法：bash scripts/build-release.sh
-# 构建号自动取当前分支的 git commit count；版本名取 pubspec.yaml 的 version: 前半段。
+# 版本口径（阶段6-C C1）：versionName = 2.<yy>.<MMDD>.<letter>，letter 由当日
+# 已有产物探测自动递增；versionCode = <yy><MMDD><两位序号>，单调递增可覆盖安装。
 # App 运行时经 package_info_plus 读取版本名 + 构建号，无需手改 app_info.dart。
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,17 +21,51 @@ else
   FLUTTER=(flutter)
 fi
 
-BUILD_NUMBER=$(git rev-list --count HEAD)
-# 任务 P0.1：构建指纹（与 build-release.ps1 同口径）。核对线上包以短 SHA
-# 为准——versionName（pubspec）常落后于实际代码，指纹不会。
 BUILD_SHA=$(git rev-parse --short=7 HEAD)
 BUILD_CHANNEL=release
-VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: //' | cut -d'+' -f1)
-echo "构建版本：${VERSION}+${BUILD_NUMBER}（${BUILD_SHA} ${BUILD_CHANNEL}）"
+
+# ── 阶段6-C C1：版本号当日字母自动递增 ──────────────────────────────────
+# 探测口径：扫描当日产物 output-metadata.json 的 elements[].versionName，
+# 取当日前缀 `2.<yy>.<MMDD>.` 下的最大字母 +1（当日首次构建 = a）。
+# 探测必须在 flutter clean 之前——clean 会删掉 build 目录里的产物 metadata，
+# 而每次 build 结束会重新生成它，供下一次构建探测。
+YY=$(date +%y)
+MMDD=$(date +%m%d)
+NAME_PREFIX="2.${YY}.${MMDD}."
+META_PATH="build/app/outputs/apk/release/output-metadata.json"
+NEXT_INDEX=0
+ALPHABET=abcdefghijklmnopqrstuvwxyz
+if [ -f "$META_PATH" ]; then
+  while IFS= read -r vn; do
+    case "$vn" in
+      "$NAME_PREFIX"*)
+        suffix=${vn#"$NAME_PREFIX"}
+        ch=${suffix:0:1}
+        case "$ch" in
+          [a-z])
+            idx=$(( $(printf '%d' "'$ch") - $(printf '%d' "'a") + 1 ))
+            if [ "$idx" -gt "$NEXT_INDEX" ]; then NEXT_INDEX=$idx; fi
+            ;;
+        esac
+        ;;
+    esac
+  done < <(grep -o '"versionName"[[:space:]]*:[[:space:]]*"[^"]*"' "$META_PATH" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/' || true)
+fi
+if [ "$NEXT_INDEX" -gt 25 ]; then
+  echo "当日字母已排到 z 之后（探测到序号 $NEXT_INDEX），请检查探测口径" >&2
+  exit 1
+fi
+LETTER=${ALPHABET:$NEXT_INDEX:1}
+BUILD_NAME="${NAME_PREFIX}${LETTER}"
+SEQ=$(( NEXT_INDEX + 1 ))
+BUILD_NUMBER=$(printf '%s%s%02d' "$YY" "$MMDD" "$SEQ")
+
+echo "构建版本：versionName=$BUILD_NAME versionCode=$BUILD_NUMBER git=$BUILD_SHA channel=$BUILD_CHANNEL"
 
 "${FLUTTER[@]}" clean
 "${FLUTTER[@]}" pub get
 "${FLUTTER[@]}" build apk --release \
+  --build-name="${BUILD_NAME}" \
   --build-number="${BUILD_NUMBER}" \
   --dart-define=API_BASE_URL=https://tillroads-production.up.railway.app \
   --dart-define=BUILD_SHA=${BUILD_SHA} \
@@ -46,5 +81,5 @@ if [ ! -f "${APK_PATH}" ]; then
   echo "APK 未生成：${APK_PATH}" >&2
   exit 1
 fi
+echo "最终版本：versionName=$BUILD_NAME versionCode=$BUILD_NUMBER git=$BUILD_SHA channel=$BUILD_CHANNEL"
 echo "APK: ${APK_PATH}"
-echo "版本：${VERSION}+${BUILD_NUMBER}（${BUILD_SHA} ${BUILD_CHANNEL}）"

@@ -36,6 +36,8 @@ import '../api/question_api.dart' show QuestionDetail, QuestionOption;
 import '../config/api_config.dart';
 import '../theme/app_theme.dart';
 import '../widgets/form_field.dart';
+import '../local/grading_engine.dart'
+    show AnswerSpec, BlankSpec, RubricPoint, kDefaultPassRatio, parseAnswerSpec;
 
 /// 可选题型（与后端 `QUESTION_TYPES` 同口径）。
 const List<String> kQuestionTypeOptions = <String>[
@@ -64,7 +66,11 @@ const Map<String, String> kQuestionTypeLabels = <String, String>{
 };
 
 /// 可选难度（与后端 `DIFFICULTIES` 同口径）。
-const List<String> kQuestionDifficultyOptions = <String>['easy', 'medium', 'hard'];
+const List<String> kQuestionDifficultyOptions = <String>[
+  'easy',
+  'medium',
+  'hard',
+];
 
 /// 难度中文名。
 const Map<String, String> kQuestionDifficultyLabels = <String, String>{
@@ -119,6 +125,30 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
   /// 编辑模式的原始 version（乐观锁基准）。
   int _version = 1;
 
+  // ── 阶段5：判分规格（高级编辑器）────────────────────────────────────────
+  String _answerMode = 'subjective';
+  List<_BlankDraft> _blanks = <_BlankDraft>[];
+  bool _blanksUnordered = false;
+  List<_PointDraft> _rubricPoints = <_PointDraft>[];
+  double _passRatio = kDefaultPassRatio;
+  String _reviewStatus = 'pending';
+  final TextEditingController _passRatioController = TextEditingController(
+    text: '$kDefaultPassRatio',
+  );
+  bool _specExpanded = false;
+
+  static const TextStyle _specLabelStyle = TextStyle(
+    fontFamily: kFontFamily,
+    fontSize: 13,
+    fontWeight: FontWeight.w600,
+    color: AppColors.label,
+  );
+  static const TextStyle _specHintStyle = TextStyle(
+    fontFamily: kFontFamily,
+    fontSize: 12,
+    color: AppColors.tertiaryLabel,
+  );
+
   bool get _isEditing => widget.existing != null;
 
   @override
@@ -140,6 +170,15 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
       _options = existing.options
           .map((QuestionOption o) => _OptionDraft(key: o.key, text: o.text))
           .toList();
+      // QuestionDetail 目前不带 answer_spec；先按兼容方式尝试读取，
+      // 真正的回填在 _load() 里从本地行补上（避免编辑保存时清空已有规格）。
+      Object? rawSpec;
+      try {
+        rawSpec = (existing as dynamic).answerSpec;
+      } catch (_) {
+        rawSpec = null;
+      }
+      _fillAnswerSpec(parseAnswerSpec(rawSpec));
     }
     _load();
   }
@@ -154,13 +193,37 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
     for (final _OptionDraft o in _options) {
       o.dispose();
     }
+    for (final _BlankDraft b in _blanks) {
+      b.dispose();
+    }
+    for (final _PointDraft p in _rubricPoints) {
+      p.dispose();
+    }
+    _passRatioController.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
     try {
-      final List<Map<String, Object?>> profiles =
-          await loadExamProfiles(kDemoUserId);
+      if (_isEditing) {
+        // QuestionDetail 不带 answer_spec，只有本地行才有已存的规格。
+        // 读不到就保持默认值，绝不让一次无关的编辑把规格抹掉。
+        try {
+          final db = await LocalDb.instance.database;
+          final LocalQuestion? local = await const QuestionDao().getByIdentity(
+            db,
+            widget.existing!.id,
+          );
+          if (mounted && local != null) {
+            _fillAnswerSpec(parseAnswerSpec(local.answerSpec));
+          }
+        } catch (_) {
+          // 规格读取失败不影响页面其它字段。
+        }
+      }
+      final List<Map<String, Object?>> profiles = await loadExamProfiles(
+        kDemoUserId,
+      );
       if (!mounted) return;
       setState(() {
         _profiles = profiles;
@@ -175,7 +238,6 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
     }
   }
 
-
   Future<void> _pickSubject(String subjectId) async {
     setState(() {
       _subjectId = subjectId;
@@ -184,8 +246,9 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
     });
     if (subjectId.isEmpty) return;
     try {
-      final List<Map<String, Object?>> nodes =
-          await loadKnowledgeNodes(subjectId);
+      final List<Map<String, Object?>> nodes = await loadKnowledgeNodes(
+        subjectId,
+      );
       if (!mounted) return;
       setState(() => _nodes = nodes);
     } catch (_) {
@@ -195,7 +258,9 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
 
   void _addOption() {
     final String key = String.fromCharCode(65 + _options.length);
-    setState(() => _options = <_OptionDraft>[..._options, _OptionDraft(key: key)]);
+    setState(
+      () => _options = <_OptionDraft>[..._options, _OptionDraft(key: key)],
+    );
   }
 
   void _removeOption(int index) {
@@ -224,6 +289,99 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
         .toList(growable: false);
   }
 
+  // ── 判分规格（阶段5）────────────────────────────────────────────────────
+
+  /// 用解析后的规格回填高级编辑器；null = 没有规格，保持当前默认值。
+  void _fillAnswerSpec(AnswerSpec? spec) {
+    if (spec == null) return;
+    for (final _BlankDraft b in _blanks) {
+      b.dispose();
+    }
+    for (final _PointDraft p in _rubricPoints) {
+      p.dispose();
+    }
+    _answerMode = spec.answerMode;
+    _blanks = spec.blanks
+        .map(
+          (BlankSpec b) => _BlankDraft(
+            canonical: b.canonical,
+            accept: b.accept,
+            tokens: b.tokens,
+            unorderedItems: b.unorderedItems,
+          ),
+        )
+        .toList();
+    _blanksUnordered = spec.blanksUnordered;
+    _rubricPoints = (spec.rubric?.points ?? const <RubricPoint>[])
+        .map(
+          (RubricPoint p) =>
+              _PointDraft(key: p.key, tokens: p.tokens, required: p.required),
+        )
+        .toList();
+    _passRatio = spec.rubric?.passRatio ?? kDefaultPassRatio;
+    _passRatioController.text = '$_passRatio';
+    _reviewStatus = spec.reviewStatus;
+  }
+
+  /// 组装落库的 answer_spec；默认的空主观规格返回空 Map（写 NULL）。
+  Map<String, Object?> _buildAnswerSpec() {
+    final List<Map<String, Object?>> blanks = _blanks
+        .map(
+          (_BlankDraft b) => <String, Object?>{
+            'canonical': b.canonical,
+            'accept': b.accept,
+            'tokens': b.tokens,
+            'unordered_items': b.unorderedItems,
+          },
+        )
+        .toList();
+    final List<Map<String, Object?>> points = _rubricPoints
+        .map(
+          (_PointDraft p) => <String, Object?>{
+            'key': p.key,
+            'tokens': p.tokens,
+            'required': p.required,
+          },
+        )
+        .toList();
+
+    if (_answerMode == 'subjective' &&
+        blanks.isEmpty &&
+        points.isEmpty &&
+        !_blanksUnordered &&
+        _reviewStatus == 'pending' &&
+        _passRatio == kDefaultPassRatio) {
+      return const <String, Object?>{};
+    }
+
+    return <String, Object?>{
+      'answer_mode': _answerMode,
+      'blanks': blanks,
+      'blanks_unordered': _blanksUnordered,
+      'rubric': <String, Object?>{'points': points, 'pass_ratio': _passRatio},
+      'review_status': _reviewStatus,
+    };
+  }
+
+  void _addBlank() =>
+      setState(() => _blanks = <_BlankDraft>[..._blanks, _BlankDraft()]);
+
+  void _removeBlank(int index) {
+    final List<_BlankDraft> next = List<_BlankDraft>.from(_blanks);
+    next.removeAt(index).dispose();
+    setState(() => _blanks = next);
+  }
+
+  void _addPoint() => setState(
+    () => _rubricPoints = <_PointDraft>[..._rubricPoints, _PointDraft()],
+  );
+
+  void _removePoint(int index) {
+    final List<_PointDraft> next = List<_PointDraft>.from(_rubricPoints);
+    next.removeAt(index).dispose();
+    setState(() => _rubricPoints = next);
+  }
+
   bool _validate() {
     final Map<String, String> errors = <String, String>{};
     if (_stem.text.trim().isEmpty) {
@@ -232,7 +390,11 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
     if (kTypesWithOptions.contains(_type) && _buildOptions().length < 2) {
       errors['options'] = '选择题至少要有两个选项';
     }
-    setState(() => _errors..clear()..addAll(errors));
+    setState(
+      () => _errors
+        ..clear()
+        ..addAll(errors),
+    );
     return errors.isEmpty;
   }
 
@@ -253,28 +415,30 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
       final String analysis = _analysis.text.trim();
       final String formula = _formula.text.trim();
       final String? subjectId = _subjectId.isEmpty ? null : _subjectId;
-      final String? knowledgeNodeId =
-          _knowledgeNodeId.isEmpty ? null : _knowledgeNodeId;
+      final String? knowledgeNodeId = _knowledgeNodeId.isEmpty
+          ? null
+          : _knowledgeNodeId;
       final List<LocalQuestionOption> localOptions = options
           .map(
-            (Map<String, String> o) => LocalQuestionOption(
-              key: o['key'] ?? '',
-              text: o['text'] ?? '',
-            ),
+            (Map<String, String> o) =>
+                LocalQuestionOption(key: o['key'] ?? '', text: o['text'] ?? ''),
           )
           .toList(growable: false);
       final String optionsJson = jsonEncode(
         localOptions.map((LocalQuestionOption o) => o.toJson()).toList(),
       );
       final String? tagsJson = tags.isEmpty ? null : jsonEncode(tags);
+      final Map<String, Object?> spec = _buildAnswerSpec();
 
       final db = await LocalDb.instance.database;
       const QuestionDao dao = QuestionDao();
 
       if (_isEditing) {
         // 展示 id 可能是 server_id 也可能是 local_id，交给 DAO 兼容解析。
-        final LocalQuestion? current =
-            await dao.getByIdentity(db, widget.existing!.id);
+        final LocalQuestion? current = await dao.getByIdentity(
+          db,
+          widget.existing!.id,
+        );
         if (current == null) {
           if (!mounted) return;
           setState(() {
@@ -298,6 +462,7 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
           'subject_id': subjectId,
           'knowledge_node_id': knowledgeNodeId,
           'version': _version + 1,
+          'answer_spec': spec.isEmpty ? null : spec,
         });
       } else {
         final String now = nowIso();
@@ -324,6 +489,7 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
           createdAt: now,
           updatedAt: now,
           version: 1,
+          answerSpec: spec,
         );
         await dao.insertQuestion(db, question);
       }
@@ -338,7 +504,6 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
       });
     }
   }
-
 
   @override
   Widget build(BuildContext context) {
@@ -360,7 +525,11 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
       ),
       children: <Widget>[
         if (_bannerError != null)
-          FormErrorBanner(message: _bannerError!, actionLabel: '重试', onAction: _submit),
+          FormErrorBanner(
+            message: _bannerError!,
+            actionLabel: '重试',
+            onAction: _submit,
+          ),
         FormFieldGroup(
           label: '题型',
           required: true,
@@ -434,7 +603,10 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
         FormFieldGroup(
           label: '公式（可选）',
           hint: r'LaTeX 文本，如 $\frac{a}{b}$',
-          child: FormTextField(controller: _formula, placeholder: r'$\frac{a}{b}$'),
+          child: FormTextField(
+            controller: _formula,
+            placeholder: r'$\frac{a}{b}$',
+          ),
         ),
         FormFieldGroup(
           label: '难度',
@@ -474,6 +646,105 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
                 activeTrackColor: AppColors.accent,
                 onChanged: (bool v) => setState(() => _isSubjective = v),
               ),
+            ],
+          ),
+        ),
+        FormFieldGroup(
+          label: '判分规格（高级）',
+          hint: '配置填空 / 要点判分规则；未审核的规格不会启用自动判分',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              GestureDetector(
+                onTap: () => setState(() => _specExpanded = !_specExpanded),
+                child: Row(
+                  children: <Widget>[
+                    Text(
+                      _specExpanded ? '收起规格配置' : '展开规格配置',
+                      style: const TextStyle(
+                        fontFamily: kFontFamily,
+                        fontSize: 14,
+                        color: AppColors.accent,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      _specExpanded
+                          ? CupertinoIcons.chevron_up
+                          : CupertinoIcons.chevron_down,
+                      size: 16,
+                      color: AppColors.accent,
+                    ),
+                  ],
+                ),
+              ),
+              if (_specExpanded) ...<Widget>[
+                const SizedBox(height: 12),
+                Text('判分模式', style: _specLabelStyle),
+                const SizedBox(height: 6),
+                FormChipGroup(
+                  options: const <String>['subjective', 'objective'],
+                  selected: _answerMode,
+                  labelOf: (String v) =>
+                      v == 'objective' ? '客观（自动判分）' : '主观（自评）',
+                  onChanged: (String v) => setState(() => _answerMode = v),
+                ),
+                if (_answerMode == 'objective') ...<Widget>[
+                  const SizedBox(height: 14),
+                  Text(
+                    '填空位（canonical / accept / tokens）',
+                    style: _specLabelStyle,
+                  ),
+                  const SizedBox(height: 6),
+                  _buildBlanksEditor(),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: <Widget>[
+                      const Text('空位整体可乱序', style: _specLabelStyle),
+                      const Spacer(),
+                      CupertinoSwitch(
+                        value: _blanksUnordered,
+                        activeTrackColor: AppColors.accent,
+                        onChanged: (bool v) =>
+                            setState(() => _blanksUnordered = v),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Text('rubric 要点（自动判分用）', style: _specLabelStyle),
+                  const SizedBox(height: 6),
+                  _buildPointsEditor(),
+                  const SizedBox(height: 12),
+                  Text('通过率 pass_ratio（0–1）', style: _specLabelStyle),
+                  const SizedBox(height: 6),
+                  FormTextField(
+                    controller: _passRatioController,
+                    placeholder: '0.8',
+                    onChanged: (String v) {
+                      final double? parsed = double.tryParse(v.trim());
+                      if (parsed != null) {
+                        _passRatio = parsed.clamp(0.0, 1.0).toDouble();
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '当前：${_passRatio.toStringAsFixed(2)}',
+                    style: _specHintStyle,
+                  ),
+                ],
+                const SizedBox(height: 14),
+                Text('审核状态', style: _specLabelStyle),
+                const SizedBox(height: 6),
+                FormChipGroup(
+                  options: const <String>['pending', 'approved'],
+                  selected: _reviewStatus,
+                  labelOf: (String v) => v == 'approved' ? '已审核' : '待审核',
+                  onChanged: (String v) => setState(() => _reviewStatus = v),
+                ),
+                const SizedBox(height: 6),
+                const Text('未审核的规格不会启用自动判分，会回退自评。', style: _specHintStyle),
+              ],
             ],
           ),
         ),
@@ -573,6 +844,161 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
     );
   }
 
+  /// 填空位编辑区（高级判分规格）。
+  Widget _buildBlanksEditor() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        for (int i = 0; i < _blanks.length; i++)
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: AppColors.card,
+              borderRadius: BorderRadius.circular(AppRadii.chip),
+              border: Border.all(color: AppColors.separator, width: 0.5),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Text('空位 ${i + 1}', style: _specLabelStyle),
+                    const Spacer(),
+                    CupertinoButton(
+                      padding: EdgeInsets.zero,
+                      minimumSize: Size.zero,
+                      onPressed: () => _removeBlank(i),
+                      child: const Icon(
+                        CupertinoIcons.minus_circle,
+                        size: 18,
+                        color: AppColors.overdue,
+                      ),
+                    ),
+                  ],
+                ),
+                FormTextField(
+                  controller: _blanks[i].canonicalController,
+                  placeholder: '标准答案 canonical',
+                ),
+                const SizedBox(height: 6),
+                FormTextField(
+                  controller: _blanks[i].acceptController,
+                  placeholder: '可接受答案，逗号分隔',
+                ),
+                const SizedBox(height: 6),
+                FormTextField(
+                  controller: _blanks[i].tokensController,
+                  placeholder: '命中关键词 tokens，逗号分隔',
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: <Widget>[
+                    const Text('空内乱序', style: _specHintStyle),
+                    const Spacer(),
+                    CupertinoSwitch(
+                      value: _blanks[i].unorderedItems,
+                      activeTrackColor: AppColors.accent,
+                      onChanged: (bool v) =>
+                          setState(() => _blanks[i].unorderedItems = v),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        CupertinoButton(
+          padding: EdgeInsets.zero,
+          minimumSize: Size.zero,
+          onPressed: _addBlank,
+          child: const Text(
+            '+ 添加空位',
+            style: TextStyle(
+              fontFamily: kFontFamily,
+              fontSize: 14,
+              color: AppColors.accent,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// rubric 要点编辑区（高级判分规格）。
+  Widget _buildPointsEditor() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        for (int i = 0; i < _rubricPoints.length; i++)
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: AppColors.card,
+              borderRadius: BorderRadius.circular(AppRadii.chip),
+              border: Border.all(color: AppColors.separator, width: 0.5),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Text('要点 ${i + 1}', style: _specLabelStyle),
+                    const Spacer(),
+                    CupertinoButton(
+                      padding: EdgeInsets.zero,
+                      minimumSize: Size.zero,
+                      onPressed: () => _removePoint(i),
+                      child: const Icon(
+                        CupertinoIcons.minus_circle,
+                        size: 18,
+                        color: AppColors.overdue,
+                      ),
+                    ),
+                  ],
+                ),
+                FormTextField(
+                  controller: _rubricPoints[i].keyController,
+                  placeholder: '要点 key',
+                ),
+                const SizedBox(height: 6),
+                FormTextField(
+                  controller: _rubricPoints[i].tokensController,
+                  placeholder: '命中关键词 tokens，逗号分隔',
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: <Widget>[
+                    const Text('必需命中', style: _specHintStyle),
+                    const Spacer(),
+                    CupertinoSwitch(
+                      value: _rubricPoints[i].required,
+                      activeTrackColor: AppColors.accent,
+                      onChanged: (bool v) =>
+                          setState(() => _rubricPoints[i].required = v),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        CupertinoButton(
+          padding: EdgeInsets.zero,
+          minimumSize: Size.zero,
+          onPressed: _addPoint,
+          child: const Text(
+            '+ 添加要点',
+            style: TextStyle(
+              fontFamily: kFontFamily,
+              fontSize: 14,
+              color: AppColors.accent,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   /// 科目选择（按考试档案分组）。
   Widget _buildSubjectPicker() {
     if (_profiles.isEmpty) {
@@ -649,8 +1075,9 @@ class _QuestionEditPageState extends State<QuestionEditPage> {
     final List<Map<String, Object?>>? cached = _subjectCache[profileId];
     if (cached != null) return cached;
     try {
-      final List<Map<String, Object?>> list =
-          await loadPracticeSubjects(profileId);
+      final List<Map<String, Object?>> list = await loadPracticeSubjects(
+        profileId,
+      );
       _subjectCache[profileId] = list;
       return list;
     } catch (_) {
@@ -688,6 +1115,64 @@ class _OptionDraft {
   final TextEditingController text;
 
   void dispose() => text.dispose();
+}
+
+/// 逗号 / 顿号分隔的文本 → 去空字符串列表。
+List<String> _splitSpecList(String raw) {
+  return raw
+      .split(RegExp(r'[,，、;；]+'))
+      .map((String s) => s.trim())
+      .where((String s) => s.isNotEmpty)
+      .toList(growable: false);
+}
+
+/// 一个填空位草稿。
+class _BlankDraft {
+  _BlankDraft({
+    String canonical = '',
+    List<String> accept = const <String>[],
+    List<String> tokens = const <String>[],
+    this.unorderedItems = false,
+  }) : canonicalController = TextEditingController(text: canonical),
+       acceptController = TextEditingController(text: accept.join(',')),
+       tokensController = TextEditingController(text: tokens.join(','));
+
+  final TextEditingController canonicalController;
+  final TextEditingController acceptController;
+  final TextEditingController tokensController;
+  bool unorderedItems;
+
+  String get canonical => canonicalController.text.trim();
+  List<String> get accept => _splitSpecList(acceptController.text);
+  List<String> get tokens => _splitSpecList(tokensController.text);
+
+  void dispose() {
+    canonicalController.dispose();
+    acceptController.dispose();
+    tokensController.dispose();
+  }
+}
+
+/// rubric 的一个要点草稿。
+class _PointDraft {
+  _PointDraft({
+    String key = '',
+    List<String> tokens = const <String>[],
+    this.required = false,
+  }) : keyController = TextEditingController(text: key),
+       tokensController = TextEditingController(text: tokens.join(','));
+
+  final TextEditingController keyController;
+  final TextEditingController tokensController;
+  bool required;
+
+  String get key => keyController.text.trim();
+  List<String> get tokens => _splitSpecList(tokensController.text);
+
+  void dispose() {
+    keyController.dispose();
+    tokensController.dispose();
+  }
 }
 
 /// 小圆角 chip（科目 / 考点选择用）。
